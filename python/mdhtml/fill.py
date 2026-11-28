@@ -30,6 +30,7 @@ from fastcore.script import call_parse
 from fastcore.xtras import strloader
 from fastcore.nbio import nb_frontmatter, cell_frontmatter, deep_merge
 from aihist.hist import dlg2md
+from aidialog.dialog import BaseDialog
 from aidialog.ipynb import read_ipynb
 from fast5ever import parse_fragment
 from ._native import blocks as _blocks, inlines as _inlines, parse_md as _parse_md, split_frontmatter
@@ -324,7 +325,7 @@ def instantiate(
 
 
 def instantiate_nb(
-    fname,  # Notebook or dialog `.ipynb` path: its code cells are the template's executable blocks
+    fname,  # Notebook/dialog `.ipynb` path or `Dialog`: its code cells are the template's executable blocks
     data: dict | None = None,  # Per-matter values, merged over frontmatter `formdata:`
     strict: bool = True,  # Raise on missing/unused fields and ill-formed ranges (else defer and warn)?
     dest=None,  # Optional path to also write the result to
@@ -332,7 +333,7 @@ def instantiate_nb(
     templates=None,  # `TemplateDelimiter`s, default `mdhtml.mustache.MUSTACHE`
 ) -> Md:
     "Instantiate a dialog: run its participating code cells (the `eval` cascade, opt-in by default), weave their outputs, fill tokens"
-    d = read_ipynb(fname)
+    d = fname if isinstance(fname, BaseDialog) else read_ipynb(fname)
     fd = nb_frontmatter(d, strvals=True).get("formdata")
     merged = deep_merge(fd if isinstance(fd, dict) else {}, data or {})
     shell = _capture_shell()

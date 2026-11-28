@@ -1,7 +1,7 @@
 import pytest
 
 from mdhtml.fill import instantiate, fill_md, tokens
-from helpers import mk_dlg, run_cli
+from helpers import run_cli
 
 
 def test_offer_template():
@@ -104,18 +104,18 @@ def test_fill_cli(tmp_path):
     assert res.stdout == "Hi Sam, 1000 shares.\n" and res.stderr == ""
 
 
-def test_instantiate_nb(tmp_path):
-    from aidialog.dialog import Message, snote, sraw
+def test_instantiate_nb():
+    from aidialog.dialog import Dialog, Message, snote, sraw
     from mdhtml.fill import instantiate_nb
-    p = mk_dlg(tmp_path, [
+    dlg = lambda msgs: Dialog(name='doc', messages=msgs)
+    res = instantiate_nb(dlg([
         Message("---\neval: true\nformdata:\n  who: Alice\n---", msg_type=sraw),
         Message("# Report for {{who}}", msg_type=snote),
         Message("x = 6*7"),
         Message('f"Result: {x}"'),
         Message('__data__["when"] = "today"'),
         Message('#| eval: false\nraise Exception("must not run")'),
-        Message("Generated {{when}}.", msg_type=snote)])
-    res = instantiate_nb(p)
+        Message("Generated {{when}}.", msg_type=snote)]))
     assert "# Report for Alice" in res
     assert "Result: 42" in res
     assert "Generated today." in res
@@ -123,31 +123,30 @@ def test_instantiate_nb(tmp_path):
 
     stale = Message("'lawyer scratch'")
     stale.output = [dict(output_type='stream', name='stdout', text='stale output\n')]
-    p = mk_dlg(tmp_path, [Message('---\nformdata:\n  who: Alice\n---', msg_type=sraw),
-        Message('Hi {{who}}:', msg_type=snote), stale, Message('#| eval: true\n"fresh"')])
-    res = instantiate_nb(p)
+    res = instantiate_nb(dlg([Message('---\nformdata:\n  who: Alice\n---', msg_type=sraw),
+        Message('Hi {{who}}:', msg_type=snote), stale, Message('#| eval: true\n"fresh"')]))
     assert 'Hi Alice:' in res and 'fresh' in res
     assert 'stale output' not in res and 'lawyer scratch' not in res
     hidden = Message('hidden', msg_type=snote)
     hidden.pinned = True
     note = Message('kept', msg_type=snote)
-    assert instantiate_nb(mk_dlg(tmp_path, [note, hidden])).strip() == 'kept'
+    assert instantiate_nb(dlg([note, hidden])).strip() == 'kept'
     selected = Message('selected', msg_type=snote)
     selected.meta_exported = selected.pinned = True
-    assert instantiate_nb(mk_dlg(tmp_path, [note, selected])).strip() == 'selected'
+    assert instantiate_nb(dlg([note, selected])).strip() == 'selected'
     bad = Message('#| eval: true\n1/0')
-    with pytest.raises(ZeroDivisionError) as error: instantiate_nb(mk_dlg(tmp_path, [bad]))
+    with pytest.raises(ZeroDivisionError) as error: instantiate_nb(dlg([bad]))
     assert any(bad.id in note for note in error.value.__notes__)
 
 
-def test_nested_formdata_merge(tmp_path):
-    from aidialog.dialog import Message, snote, sraw
+def test_nested_formdata_merge():
+    from aidialog.dialog import Dialog, Message, snote, sraw
     from mdhtml.fill import instantiate_nb
     fm = ("---\nformdata:\n  company:\n    name: ''\n    signatory:\n      name: ''\n      title: CEO\n"
           "    signature: '`{{signature, r1}}`'\n  extra:\n    note: keep\n  drop: unused\n---\n")
     body = "{{company.name}} / {{company.signatory.name}} ({{company.signatory.title}}) {{company.signature}}{{#extra}} {{note}}{{/extra}}\n"
     data = dict(company=dict(name="Acme", signatory=dict(name="Rachel")), extra=False, drop=None)
     assert instantiate(fm + "\n" + body, data) == "Acme / Rachel (CEO) `{{signature, r1}}`\n"
-    p = mk_dlg(tmp_path, [Message(fm.strip(), msg_type=sraw), Message(body, msg_type=snote)])
-    assert instantiate_nb(p, data).strip() == "Acme / Rachel (CEO) `{{signature, r1}}`"
+    d = Dialog(name='doc', messages=[Message(fm.strip(), msg_type=sraw), Message(body, msg_type=snote)])
+    assert instantiate_nb(d, data).strip() == "Acme / Rachel (CEO) `{{signature, r1}}`"
     assert data == dict(company=dict(name="Acme", signatory=dict(name="Rachel")), extra=False, drop=None)
