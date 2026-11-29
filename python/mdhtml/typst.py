@@ -245,11 +245,7 @@ def mdhtml2typst(
 
 
 @delegates(mdhtml2typst)
-def mdhtml2pdf(
-    src,               # `Document`, symbolic MDHTML string, or `fast5ever` DOM
-    dest: str | Path,  # Output PDF path (relative image paths resolve against `dest.parent`)
-    **kwargs,          # Forwarded to `mdhtml2typst`
-) -> Typst:            # Intermediate `Typst` markup carrying `.warnings`
+def mdhtml2pdf(src, dest: str | Path, **kwargs) -> Typst:
     "Compile `src` to a PDF at `dest` by rendering `mdhtml2typst` and running the `typst` CLI on `PATH`."
     dest = Path(dest)
     t = mdhtml2typst(src, **kwargs)
@@ -263,11 +259,7 @@ def mdhtml2pdf(
 class Typst(str):
     "Exported Typst markup (`str` subclass) carrying the export's `.warnings` list."
 
-    def __new__(
-        cls,
-        s: str,         # Generated Typst markup
-        warnings: list, # Export warning strings
-    ):
+    def __new__(cls, s: str, warnings: list):
         self = super().__new__(cls, s)
         self.warnings = warnings
         return self

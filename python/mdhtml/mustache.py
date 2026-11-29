@@ -20,10 +20,7 @@ __all__ = ["MUSTACHE", "mustache_pill", "mustache_text", "mustache_code"]
 MUSTACHE = (TemplateDelimiter("mustache", "{{", "}}", sigils=("#", "^", "/")),)
 
 
-def mustache_pill(
-    node: dict, # Semantic operation dict (`syntax`, `action`, `name`, `form`, optional `columns`)
-    html: str,  # Default MDHTML for the node (unused; required by the `callbacks['operation']` signature)
-) -> str | None:# Styled HTML `<span>` (or `<tr>` for row operations), or `None` for non-Mustache operations
+def mustache_pill(node: dict, html: str) -> str | None:
     "Render a Mustache operation as a styled HTML pill in previews."
     if node['syntax'] != 'mustache': return None
     kind = 'sect' if node['action'] in ('section', 'inverted', 'end') else 'var'
@@ -32,17 +29,13 @@ def mustache_pill(
     return pill
 
 
-def mustache_text(
-    node: dict, # Semantic operation dict (`action`, `name`)
-) -> str:       # Canonical Mustache token text (e.g. `'{{name}}'` or `'{{#items}}'`)
+def mustache_text(node: dict) -> str:
     "Render a semantic Mustache operation in canonical Mustache spelling."
     sigil = dict(section='#', inverted='^', end='/').get(node['action'], '')
     return '{{' + sigil + node['name'] + '}}'
 
 
-def mustache_code(
-    node: dict, # Semantic operation dict (`action`, `name`)
-) -> str:       # Markdown inline code span wrapping `mustache_text(node)`
+def mustache_code(node: dict) -> str:
     "Render a semantic Mustache operation as a literal Markdown code span."
     return code_span(mustache_text(node))
 

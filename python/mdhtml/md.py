@@ -105,11 +105,7 @@ def mdhtml2gfm(
 class Md(str):
     "Exported Markdown (`str` subclass) carrying the export's `.warnings` list."
 
-    def __new__(
-        cls,
-        s: str,         # Exported Markdown text
-        warnings: list, # Export warning strings
-    ):
+    def __new__(cls, s: str, warnings: list):
         self = super().__new__(cls, s)
         self.warnings = warnings
         return self

@@ -113,12 +113,7 @@ def md2mdhtml(
 class Mdhtml(str):
     "An MDHTML fragment (`str` subclass) carrying `.warnings`, raw `.frontmatter`, and a read-only `.meta` mapping."
 
-    def __new__(
-        cls,
-        s: str,           # Canonical MDHTML HTML fragment
-        warnings: list,   # Parse warnings collected for the fragment
-        frontmatter: str, # Raw leading YAML frontmatter string
-    ):
+    def __new__(cls, s: str, warnings: list, frontmatter: str):
         self = super().__new__(cls, s)
         self.warnings, self.frontmatter = warnings, frontmatter
         return self
@@ -131,17 +126,13 @@ class Mdhtml(str):
     def __getnewargs__(self): return (str(self), self.warnings, self.frontmatter)
 
 
-def mdhtml2md(
-    src: str | Document | Node, # Canonical MDHTML string, `Document`, or `fast5ever` DOM node
-) -> str:                       # Deterministic `md` dialect source with frontmatter retained
+def mdhtml2md(src: str | Document | Node) -> str:
     "Serialize MDHTML or a `Document` to normalized `md` dialect source, retaining attached frontmatter."
     from .export import import_mdhtml
     return import_mdhtml(src).markdown()
 
 
-def wiki2mdhtml(
-    wikitext: str, # MediaWiki source text
-) -> Mdhtml:       # Canonical MDHTML fragment carrying `.warnings` and `.frontmatter`
+def wiki2mdhtml(wikitext: str) -> Mdhtml:
     "Render MediaWiki source to canonical MDHTML, preserving expansion-dependent constructs as semantic instructions or raw wikitext."
     document = parse_wiki(wikitext)
     return Mdhtml(document.mdhtml(), document.warnings, document.frontmatter)
@@ -236,9 +227,7 @@ def rewrite(
     return markdown
 
 
-def replacements(
-    *pairs: tuple[str, str], # `(regex_pattern, replacement)` pairs applied sequentially to plain-text runs
-):
+def replacements(*pairs: tuple[str, str]):
     "Build a `text` render callback applying regex/replacement `pairs` to plain text, e.g. `callbacks={'text': replacements(*DASHES)}`."
     pats = [(re.compile(p), r) for p, r in pairs]
     def cb(node, html):

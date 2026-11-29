@@ -79,11 +79,7 @@ def mdhtml2html(
 class Html(str):
     "Exported HTML (`str` subclass) carrying the export's `.warnings` list."
 
-    def __new__(
-        cls,
-        s: str,         # Rendered HTML text
-        warnings: list, # Export warning strings
-    ):
+    def __new__(cls, s: str, warnings: list):
         self = super().__new__(cls, s)
         self.warnings = warnings
         return self
@@ -105,9 +101,7 @@ def bake_mdhtml(
     return Mdhtml(document.mdhtml(), document.warnings, document.frontmatter)
 
 
-def import_mdhtml(
-    src: str | Document, # Existing `Document`, canonical MDHTML string, or `fast5ever` DOM node
-) -> Document:           # Semantic `Document` (returned unchanged when already a `Document`)
+def import_mdhtml(src: str | Document) -> Document:
     "Import symbolic MDHTML (or a `fast5ever` DOM) into a semantic `Document`, returning an existing `Document` unchanged."
     if isinstance(src, Document): return src
     return Document.from_mdhtml(src if isinstance(src, str) else src.to_html(),
@@ -117,17 +111,12 @@ def import_mdhtml(
 from ._native import dialect_css
 
 
-def math_js(
-    fn: str | None = None, # Optional JS function name to emit (omit to render the whole document immediately)
-    **opts,                # Extra `katex.render` options merged into the call (e.g. `minRuleThickness=0.06`)
-) -> str:                  # JavaScript source rendering MDHTML math carriers with a preloaded `katex` global
-    "Emit JavaScript that renders MDHTML math carriers in place using KaTeX, guarded against re-rendering."
+def math_js(fn: str | None = None, **opts) -> str:
+    "Emit JavaScript rendering MDHTML math carriers with KaTeX (optional `fn` function name; extra `opts` forwarded to `katex.render`)."
     return _math_js(fn, "".join(f", {k}: {json.dumps(v)}" for k, v in opts.items()))
 
 
-def meta_table(
-    meta: dict[str, str], # Frontmatter key/value mapping (e.g. `Mdhtml.meta` or `Document.meta`)
-) -> str:                 # HTML `<table class="frontmatter">` snippet
+def meta_table(meta: dict[str, str]) -> str:
     "Render a frontmatter `meta` dict as an HTML `<table class=\"frontmatter\">` for prepending to a page."
     rows = "".join(f"<tr><th>{escape(k)}</th><td>{escape(v)}</td></tr>" for k, v in meta.items())
     return f'<table class="frontmatter">{rows}</table>'
