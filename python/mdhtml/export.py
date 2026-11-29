@@ -111,8 +111,11 @@ def import_mdhtml(src: str | Document) -> Document:
 from ._native import dialect_css
 
 
-def math_js(fn: str | None = None, **opts) -> str:
-    "Emit JavaScript rendering MDHTML math carriers with KaTeX (optional `fn` function name; extra `opts` forwarded to `katex.render`)."
+def math_js(
+    fn: str | None = None, # Optional JS function name to emit (omit to render the whole document immediately)
+    **opts,                # Extra `katex.render` options merged into the call (e.g. `minRuleThickness=0.06`)
+) -> str:                  # JavaScript source rendering MDHTML math carriers with a preloaded `katex` global
+    "Emit JavaScript that renders MDHTML math carriers in place using KaTeX, guarded against re-rendering."
     return _math_js(fn, "".join(f", {k}: {json.dumps(v)}" for k, v in opts.items()))
 
 

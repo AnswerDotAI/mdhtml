@@ -245,7 +245,11 @@ def mdhtml2typst(
 
 
 @delegates(mdhtml2typst)
-def mdhtml2pdf(src, dest: str | Path, **kwargs) -> Typst:
+def mdhtml2pdf(
+    src,               # `Document`, symbolic MDHTML string, or `fast5ever` DOM
+    dest: str | Path,  # Output PDF path (relative image paths resolve against `dest.parent`)
+    **kwargs,          # Forwarded to `mdhtml2typst`
+) -> Typst:            # Intermediate `Typst` markup carrying `.warnings`
     "Compile `src` to a PDF at `dest` by rendering `mdhtml2typst` and running the `typst` CLI on `PATH`."
     dest = Path(dest)
     t = mdhtml2typst(src, **kwargs)

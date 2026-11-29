@@ -78,7 +78,10 @@ def _groups(norm, tmpls, n):
     return els if len(els) == n else None
 
 
-def tokens(src: str, templates=None) -> list:
+def tokens(
+    src: str,  # Markdown source (spans index its newline-normalized text)
+    templates=None,  # `TemplateDelimiter`s, default `mdhtml.mustache.MUSTACHE`
+) -> list:
     "Every template token in `src`, in document order: one dict per token with `start`/`end` byte span, `line` (1-based), `syntax`, `source`, `body`, `kind`, `name`, `inverted`, `block` form, `extent` (the span grown to the whole line for a standalone marker line), and `group` (an id shared by tokens whose carrier elements are DOM siblings, `None` when placement is unknown). The shared inventory behind fill, previews, and docx field binding: tokens map 1:1 in document order to the rendered fragment's carrier elements."
     tmpls = _tmpl_args(templates)
     norm, _ = _normalize_offsets(src)
@@ -251,7 +254,7 @@ def _frontmatter(src):
 
 
 def frontmatter_data(src: str) -> dict:
-    "Extract the `formdata:` mapping from a leading YAML frontmatter block with string-preserving scalars."
+    "Extract the `formdata:` mapping from a leading YAML frontmatter block (scalars kept as `str` except `bool`; returns `{}` when absent)."
     meta, _ = _frontmatter(src)
     fd = meta.get("formdata")
     return fd if isinstance(fd, dict) else {}

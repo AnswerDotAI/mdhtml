@@ -40,7 +40,10 @@ def _visible_words(markdown):
     return len(text(parse_fragment(html)).split())
 
 
-def md_chunks_structural(markdown: str, target_words: int = 700) -> list[dict]:
+def md_chunks_structural(
+    markdown: str,          # Markdown document text
+    target_words: int = 700,# Target visible word count per chunk (must be positive)
+) -> list[dict]:            # List of `{'md': str, 'start': str}` chunk dicts (`start` is `'h1'`..`'h6'` or `'body'`)
     "Split `markdown` hierarchically, cutting only at parsed top-level block boundaries."
     return [dict(md=md, start=start) for md,start in _md_chunks_structural(markdown, target_words)]
 
@@ -64,7 +67,10 @@ def md_chunks_greedy(
     return [dict(md=md, start=start) for md,start in _md_chunks_greedy(markdown, target_words, length_scale)]
 
 
-def md_chunks(markdown: str, target_words: int = 700) -> list[dict]:
+def md_chunks(
+    markdown: str,          # Markdown document text
+    target_words: int = 700,# Target visible word count per chunk
+) -> list[dict]:            # List of `{'md': str, 'start': str}` chunk dicts
     "Split `markdown` hierarchically using the original heading/paragraph algorithm."
     return [dict(md=md, start=start) for md,start in _md_chunks(markdown, target_words)]
 
