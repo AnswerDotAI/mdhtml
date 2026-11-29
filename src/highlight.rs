@@ -31,8 +31,7 @@ const PUNCT: &str = "punctuation-special";
 const LABEL: &str = "label";
 const COMMENT: &str = "comment";
 
-/// Highlight `src` as `md`, returning `<span class="{prefix}{scope}">`
-/// markup with HTML-escaped text, for splicing inside a `<code>` element.
+/// Highlight `src` as `md`, returning `<span class="{prefix}{scope}">` markup with HTML-escaped text, for splicing inside a `<code>` element.
 pub fn highlight_md(src: &str, prefix: &str) -> String {
     let options = Options::default();
     let src = src.replace("\r\n", "\n").replace('\r', "\n");
@@ -81,8 +80,7 @@ fn scope_class(scope: SyntaxScope) -> &'static str {
     match scope { SyntaxScope::Punct => PUNCT, SyntaxScope::Label => LABEL, SyntaxScope::Attr => ATTR, SyntaxScope::Link => LINK }
 }
 
-/// Non-whitespace runs within a known-syntax prefix (quote markers,
-/// bullets): the range is already classified, this only skips the indent.
+/// Non-whitespace runs within a known-syntax prefix (quote markers, bullets): the range is already classified, this only skips the indent.
 fn punct_runs(prefix: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut run: Option<usize> = None;
@@ -93,9 +91,7 @@ fn punct_runs(prefix: &str) -> Vec<(usize, usize)> {
     out
 }
 
-/// Scan one inline unit - `segments` joined with `\n`, exactly the text the
-/// parser parsed - and map each event back to source coordinates, splitting
-/// events that cross a segment boundary so syntax bytes stay outside.
+/// Scan one inline unit - `segments` joined with `\n`, exactly the text the parser parsed - and map each event back to source coordinates, splitting events that cross a segment boundary so syntax bytes stay outside.
 fn scan_unit(src: &str, segments: &[(usize, usize)], ctx: &InlineContext<'_>, spans: &mut Vec<(usize, usize, &'static str)>) {
     if segments.is_empty() { return; }
     let mut text = String::new();
@@ -132,9 +128,7 @@ fn style_frontmatter(fm: &str, spans: &mut Vec<(usize, usize, &'static str)>) {
         off += line.len() + 1;
     }
 }
-/// Emit `text` with the styled ranges as nested spans, HTML-escaped.
-/// Ranges must nest or be disjoint; a range that partially overlaps an open
-/// one is dropped.
+/// Emit `text` with the styled ranges as nested spans, HTML-escaped. Ranges must nest or be disjoint; a range that partially overlaps an open one is dropped.
 fn render_spans(text: &str, mut spans: Vec<(usize, usize, &'static str)>, prefix: &str) -> String {
     spans.retain(|&(s, e, _)| s < e && e <= text.len() && text.is_char_boundary(s) && text.is_char_boundary(e));
     spans.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));

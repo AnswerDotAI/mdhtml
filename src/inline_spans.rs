@@ -1,5 +1,4 @@
-//! Inline nodes in source coordinates: each prose unit the parser scanned,
-//! mapped back through container prefixes and recorded line syntax.
+//! Inline nodes in source coordinates: each prose unit the parser scanned, mapped back through container prefixes and recorded line syntax.
 
 use crate::block::{BlockSpan, Event, Parsed, RegionKind, SyntaxScope, Trace, TraceLevel, parse_source};
 use crate::inline::{InlineContext, InlineData, InlineNode, inline_nodes};
@@ -9,16 +8,14 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::ops::Range;
 
-/// One source construct, with uniform UTF-8 byte ranges into normalized input.
-/// Block metadata retains its line-based fields; inline metadata is unchanged.
+/// One source construct, with uniform UTF-8 byte ranges into normalized input. Block metadata retains its line-based fields; inline metadata is unchanged.
 pub enum SourceNode { Block { span: BlockSpan, range: Range<usize> }, Inline(InlineNode) }
 
 impl SourceNode {
     fn range(&self) -> &Range<usize> { match self { Self::Block { range, .. } => range, Self::Inline(node) => &node.range } }
 }
 
-/// Per-line geometry of a parsed source: where each line starts, where its
-/// container syntax ends, and the block-syntax ranges recorded inside it.
+/// Per-line geometry of a parsed source: where each line starts, where its container syntax ends, and the block-syntax ranges recorded inside it.
 pub(crate) struct LineMap<'s> {
     pub lines: Vec<&'s str>,
     pub starts: Vec<usize>,
@@ -54,8 +51,7 @@ impl<'s> LineMap<'s> {
 
     pub fn line_end(&self, i: usize) -> usize { self.starts[i] + self.lines[i].len() }
 
-    /// Content bytes of line `i`: content start to line end, minus recorded
-    /// syntax ranges, as absolute segments.
+    /// Content bytes of line `i`: content start to line end, minus recorded syntax ranges, as absolute segments.
     pub fn segments(&self, i: usize) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
         let mut pos = self.content[i];
@@ -67,8 +63,7 @@ impl<'s> LineMap<'s> {
         out
     }
 
-    /// Each prose unit's segments, in trace order. One inline parse saw
-    /// exactly a unit's segments joined with `\n`.
+    /// Each prose unit's segments, in trace order. One inline parse saw exactly a unit's segments joined with `\n`.
     pub fn units(&self, trace: &Trace) -> Vec<Vec<(usize, usize)>> {
         let mut out = Vec::new();
         let opaque: HashSet<_> = trace.spans.iter().filter(|span| span.token_form == Some(TemplateForm::Block)).flat_map(|span| span.start..span.end).collect();
@@ -97,17 +92,14 @@ impl<'s> LineMap<'s> {
     }
 }
 
-/// Every inline node of `src` in document order, with byte ranges into
-/// `src`, which must use `\n` line ends. A construct's range may cross a
-/// container prefix; a text run never includes one.
+/// Every inline node of `src` in document order, with byte ranges into `src`, which must use `\n` line ends. A construct's range may cross a container prefix; a text run never includes one.
 pub fn inline_spans(src: &str, options: &Options) -> Vec<InlineNode> {
     let parsed = parse_source(src, options, TraceLevel::Full);
     let map = LineMap::new(src, &parsed.trace);
     collect_inlines(src, options, &parsed, &map)
 }
 
-/// Every block and inline source construct from one parser trace, parents first.
-/// `src` must use `\n` line ends. Whole-line block ranges include the last newline.
+/// Every block and inline source construct from one parser trace, parents first. `src` must use `\n` line ends. Whole-line block ranges include the last newline.
 pub fn source_nodes(src: &str, options: &Options) -> Vec<SourceNode> {
     let parsed = parse_source(src, options, TraceLevel::Full);
     let map = LineMap::new(src, &parsed.trace);

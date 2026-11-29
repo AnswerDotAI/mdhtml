@@ -1,9 +1,4 @@
-"""Instantiate legal_demo.md and typeset the result: `instantiate` gathers data, runs the template's
-`{python}` block (computing the tranche total), resolves variables and sections by value type (the
-grants list repeats its table row per tranche), and returns symbolic Markdown - refs, ids, and all
-other dialect machinery intact - so the normal exporters take it from there. `signature_date` is
-deliberately left out: with `strict=False` the unfilled token survives (reported in `.warnings`),
-ready for a later fill pass at signing time."""
+"""Instantiate legal_demo.md and typeset the result: `instantiate` gathers data, runs the template's `{python}` block (computing the tranche total), resolves variables and sections by value type (the grants list repeats its table row per tranche), and returns symbolic Markdown - refs, ids, and all other dialect machinery intact - so the normal exporters take it from there. `signature_date` is deliberately left out: with `strict=False` the unfilled token survives (reported in `.warnings`), ready for a later fill pass at signing time."""
 from pathlib import Path
 from mdhtml import instantiate, md2mdhtml, mdhtml2pdf
 from mdhtml.mustache import MUSTACHE

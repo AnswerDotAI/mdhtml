@@ -1,9 +1,6 @@
-//! `cargo wasm` builds the browser module and writes the npm package `@answerdotai/mdhtml` into `wasm/pkg/`. The package holds the module,
-//! the loader `mdhtml.js`, `package.json` and `README.md`. By default it builds with the incremental `release` profile.
-//! `cargo wasm --profile wasm` builds the smaller module, which is the one published to npm.
+//! `cargo wasm` builds the browser module and writes the npm package `@answerdotai/mdhtml` into `wasm/pkg/`. The package holds the module, the loader `mdhtml.js`, `package.json` and `README.md`. By default it builds with the incremental `release` profile. `cargo wasm --profile wasm` builds the smaller module, which is the one published to npm.
 //!
-//! `package.json` takes its version from the workspace. Its description, licence, repository and README come from `pyproject.toml`'s
-//! `[project]` table, which PyPI also reads.
+//! `package.json` takes its version from the workspace. Its description, licence, repository and README come from `pyproject.toml`'s `[project]` table, which PyPI also reads.
 use std::{env, fs, path::Path, process::Command};
 
 const TARGET: &str = "wasm32-unknown-unknown";

@@ -1,5 +1,4 @@
-//! Fast hierarchical Markdown chunking, following the existing Wikipedia
-//! pipeline's H2, H3, H4, then paragraph passes.
+//! Fast hierarchical Markdown chunking, following the existing Wikipedia pipeline's H2, H3, H4, then paragraph passes.
 
 use crate::block::parse_block_boundaries;
 use crate::{Block, Document, Options};
@@ -16,8 +15,7 @@ impl ChunkStart {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MdChunk { pub md: String, pub start: ChunkStart }
 
-/// A chunk represented without copying its source text. `range` indexes the
-/// UTF-8 bytes of `render_md(document)`; repeated heading context stays separate.
+/// A chunk represented without copying its source text. `range` indexes the UTF-8 bytes of `render_md(document)`; repeated heading context stays separate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MdChunkRange { pub range: Range<usize>, pub prefix: String, pub start: ChunkStart }
 
@@ -88,8 +86,7 @@ fn trim_trailing_material(text: &str) -> &str {
     if let Some(end) = text.rfind('.') { &text[..end] } else if let Some((end, _)) = text.char_indices().next_back() { &text[..end] } else { text }
 }
 
-/// Split Markdown into roughly `target_words` chunks, preferring successively
-/// H2, H3, H4, then paragraph boundaries and carrying heading breadcrumbs.
+/// Split Markdown into roughly `target_words` chunks, preferring successively H2, H3, H4, then paragraph boundaries and carrying heading breadcrumbs.
 pub fn md_chunks(markdown: &str, target_words: usize) -> Vec<MdChunk> {
     assert!(target_words > 0, "target_words must be positive");
     let source = trim_trailing_material(markdown);
@@ -135,8 +132,7 @@ fn boundaries(source: &str) -> Vec<Boundary> {
     result
 }
 
-/// Greedily choose parsed top-level block boundaries using length error plus
-/// the penalty of the next chunk's starting boundary.
+/// Greedily choose parsed top-level block boundaries using length error plus the penalty of the next chunk's starting boundary.
 pub fn md_chunks_greedy(markdown: &str, target_words: usize, length_scale: usize) -> Vec<MdChunk> {
     assert!(target_words > 0, "target_words must be positive");
     assert!(length_scale > 0, "length_scale must be positive");
@@ -200,8 +196,7 @@ fn split_structural(range: StructuralRange, level: Option<u8>, target: usize, st
     result
 }
 
-/// Apply the established H2, H3, H4, then fallback packing passes using only
-/// parsed top-level block boundaries.
+/// Apply the established H2, H3, H4, then fallback packing passes using only parsed top-level block boundaries.
 pub fn md_chunks_structural(markdown: &str, target_words: usize) -> Vec<MdChunk> {
     assert!(target_words > 0, "target_words must be positive");
     if markdown.is_empty() { return Vec::new(); }
@@ -231,8 +226,7 @@ pub fn md_chunks_structural(markdown: &str, target_words: usize) -> Vec<MdChunk>
     }).collect()
 }
 
-/// Serialize a Document once and return `(md, chunks)` with UTF-8 byte ranges and heading prefixes.
-/// The md retains frontmatter and footnotes; chunk ranges exclude footnote definitions.
+/// Serialize a Document once and return `(md, chunks)` with UTF-8 byte ranges and heading prefixes. The md retains frontmatter and footnotes; chunk ranges exclude footnote definitions.
 pub fn document_chunk_ranges_structural(document: &Document, target_words: usize) -> (String, Vec<MdChunkRange>) {
     assert!(target_words > 0, "target_words must be positive");
     let (source, block_ranges) = crate::write_md::render_md_with_blocks(document);
@@ -270,8 +264,7 @@ pub fn document_chunk_ranges_structural(document: &Document, target_words: usize
     (source, chunks)
 }
 
-/// Apply structural chunking directly to an already parsed document, avoiding
-/// a parse round-trip. Returned chunks are serialized to `md`.
+/// Apply structural chunking directly to an already parsed document, avoiding a parse round-trip. Returned chunks are serialized to `md`.
 pub fn document_chunks_structural(document: &Document, target_words: usize) -> Vec<MdChunk> {
     let (source, chunks) = document_chunk_ranges_structural(document, target_words);
     chunks.into_iter().map(|chunk| MdChunk { md: chunk.prefix + &source[chunk.range], start: chunk.start }).collect()

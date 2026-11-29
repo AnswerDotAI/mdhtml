@@ -4,8 +4,7 @@ use crate::inline::{InlineContext, InlineEventKind, inline_events};
 use std::mem;
 use std::ops::Range;
 
-/// Reflow paragraph source without changing non-prose blocks. `None` unwraps
-/// each paragraph; a width counts its Markdown container prefix.
+/// Reflow paragraph source without changing non-prose blocks. `None` unwraps each paragraph; a width counts its Markdown container prefix.
 pub fn wrap_md(src: &str, width: Option<usize>) -> String {
     assert!(width.is_none_or(|n| n > 0), "width must be positive");
     let crlf = src.contains("\r\n");

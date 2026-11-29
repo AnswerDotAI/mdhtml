@@ -1,7 +1,6 @@
 //! HTML5 named and numeric character reference decoding, plus backslash unescaping.
 //!
-//! `entity_table.bin` encodes all 2,125 semicolon-terminated WHATWG HTML5 named entities sorted by ASCII name, grouped into 32-entry
-//! front-coded blocks indexed by `ENTITY_BLOCKS`. Each entry is:
+//! `entity_table.bin` encodes all 2,125 semicolon-terminated WHATWG HTML5 named entities sorted by ASCII name, grouped into 32-entry front-coded blocks indexed by `ENTITY_BLOCKS`. Each entry is:
 //! - 1 header byte: `(shared_prefix_len << 3) | (utf8_value_len - 1)`
 //! - `>= 1` ASCII name suffix bytes, with bit 7 (`0x80`) set on the final byte
 //! - `utf8_value_len` UTF-8 bytes of the decoded replacement text
@@ -40,10 +39,7 @@ pub fn decode_entities(s: &str) -> String {
     out
 }
 
-/// Resolve backslash escapes (`\!` for ASCII punctuation; other pairs kept
-/// verbatim), then decode entities: the one transform for text captured
-/// from raw source - link destinations and titles, attr values, fence info
-/// tokens.
+/// Resolve backslash escapes (`\!` for ASCII punctuation; other pairs kept verbatim), then decode entities: the one transform for text captured from raw source - link destinations and titles, attr values, fence info tokens.
 pub fn decode_escaped(s: &str) -> String { decode_entities(&unescape_backslash_punctuation(s)) }
 
 pub fn unescape_backslash_punctuation(s: &str) -> String {

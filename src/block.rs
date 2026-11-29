@@ -53,8 +53,7 @@ pub(crate) fn parse_source(src: &str, options: &Options, level: TraceLevel) -> P
     Parsed { link_defs: parser.link_defs, footnote_defs: parser.footnote_defs, trace: parser.trace, frontmatter_len: parser.source.frontmatter_len }
 }
 
-/// Everything parse post-passes need: the event trace and the link/footnote
-/// tables for building an `InlineContext` over trace regions.
+/// Everything parse post-passes need: the event trace and the link/footnote tables for building an `InlineContext` over trace regions.
 pub(crate) struct Parsed {
     pub trace: Trace,
     pub link_defs: HashMap<String, LinkRef>,
@@ -63,9 +62,7 @@ pub(crate) struct Parsed {
     pub frontmatter_len: usize,
 }
 
-/// How much the parser's trace records. `Warnings` is the default pipeline's
-/// only cost; `Boundaries` records structural locations, `Blocks` adds
-/// construct metadata for `blocks()`, and `Full` adds editable regions.
+/// How much the parser's trace records. `Warnings` is the default pipeline's only cost; `Boundaries` records structural locations, `Blocks` adds construct metadata for `blocks()`, and `Full` adds editable regions.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum TraceLevel { Warnings, Boundaries, Blocks, Full }
 
@@ -73,9 +70,7 @@ pub(crate) enum TraceLevel { Warnings, Boundaries, Blocks, Full }
 #[derive(Clone, Copy)]
 pub(crate) enum SyntaxScope { Punct, Label, Attr, Link }
 
-/// One parse-time observation, in absolute source coordinates: an editable
-/// region, a syntax range, or an unclosed construct. Warnings, inline spans,
-/// and the `md` highlighter are post-passes over these events.
+/// One parse-time observation, in absolute source coordinates: an editable region, a syntax range, or an unclosed construct. Warnings, inline spans, and the `md` highlighter are post-passes over these events.
 pub(crate) enum Event {
     Region { kind: RegionKind, start: usize, end: usize, body_start: usize, body_end: usize, prefix: String },
     Unclosed { line: usize, what: &'static str, expected: String },
@@ -89,8 +84,7 @@ pub(crate) struct Trace {
     pub events: Vec<Event>,
     /// Block spans in source order, each with its depth (`Boundaries` level and up).
     pub spans: Vec<BlockSpan>,
-    /// Per line, the byte offset where container syntax ends (`Full` level
-    /// only; empty otherwise). Lines the builder never fed stay 0.
+    /// Per line, the byte offset where container syntax ends (`Full` level only; empty otherwise). Lines the builder never fed stay 0.
     pub content_starts: Vec<usize>,
     level: TraceLevel,
 }
@@ -109,9 +103,7 @@ impl Trace {
         if self.level >= TraceLevel::Full { self.events.push(Event::Region { kind, start, end, body_start, body_end, prefix }); }
     }
 
-    /// Record one whole line as syntax (`Full` level only): the end is
-    /// `usize::MAX`, clamped to the line length by consumers. Used at
-    /// finalize time, when the consuming code no longer holds the raw line.
+    /// Record one whole line as syntax (`Full` level only): the end is `usize::MAX`, clamped to the line length by consumers. Used at finalize time, when the consuming code no longer holds the raw line.
     fn line_syntax(&mut self, line: usize, scope: SyntaxScope) {
         if self.level >= TraceLevel::Full {
             self.events.push(Event::Syntax { line, start: self.content_starts.get(line).copied().unwrap_or(0), end: usize::MAX, scope });
@@ -130,8 +122,7 @@ impl Trace {
         found.into_iter().map(|(_, diagnostic)| diagnostic).collect()
     }
 
-    /// Top-level block spans in source order; `nested` includes all contents,
-    /// each after its container.
+    /// Top-level block spans in source order; `nested` includes all contents, each after its container.
     pub(crate) fn into_spans(self, nested: bool) -> Vec<BlockSpan> { self.spans.into_iter().filter(|span| span.depth == 0 || nested).collect() }
 }
 
@@ -160,8 +151,7 @@ impl<'a> Source<'a> {
 
 struct Parser<'a> { source: Source<'a>, i: usize, options: Options, link_defs: HashMap<String, LinkRef>, footnote_defs: HashSet<String>, trace: Trace }
 
-/// What an edit region's text is: Markdown prose that `inlines` scans, or a
-/// raw HTML block scanned only for template tokens.
+/// What an edit region's text is: Markdown prose that `inlines` scans, or a raw HTML block scanned only for template tokens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum RegionKind {
     Prose,
@@ -198,8 +188,7 @@ fn draft_inline_table_row(cells: Vec<String>, aligns: &[Align]) -> DraftTableRow
             .map(|(i, content)| DraftTableCell { attrs: Attr::default(), align: aligns.get(i).copied().unwrap_or_default(), content }).collect() }
 }
 
-/// A draft block and its source span. Each pass that reshapes drafts keeps
-/// `span.start`/`span.end` covering the block's source lines.
+/// A draft block and its source span. Each pass that reshapes drafts keeps `span.start`/`span.end` covering the block's source lines.
 #[derive(Clone)]
 struct Draft { span: BlockSpan, block: DraftBlock }
 
@@ -439,9 +428,7 @@ impl Parser<'_> {
     }
 }
 
-/// Append the spans of `blocks` and everything nested in them to `out`,
-/// parents before children: each draft's span with its depth and the kind
-/// its final block reports. A heading that opens a panel is its title.
+/// Append the spans of `blocks` and everything nested in them to `out`, parents before children: each draft's span with its depth and the kind its final block reports. A heading that opens a panel is its title.
 fn draft_spans(blocks: &mut [Draft], depth: usize, out: &mut Vec<BlockSpan>, ctx: &InlineContext<'_>) {
     for draft in blocks {
         let mut span = draft.span.clone();
@@ -524,12 +511,7 @@ fn block_span(kind: &BuildKind, start: usize, end: usize, details: bool) -> Bloc
     span
 }
 
-/// A block's source location: `kind` names the block type and `start`/`end`
-/// are half-open 0-based line indices into the source. Code and math blocks
-/// also carry their inner `text` (and `info`/`lang` for fences); headings
-/// carry `level`, `id`, and attr-stripped `text`, tables `id` and `caption`,
-/// implicit figures `id`, `text` (the alt), `url`, and `title`, and template
-/// tokens `syntax` and `body`.
+/// A block's source location: `kind` names the block type and `start`/`end` are half-open 0-based line indices into the source. Code and math blocks also carry their inner `text` (and `info`/`lang` for fences); headings carry `level`, `id`, and attr-stripped `text`, tables `id` and `caption`, implicit figures `id`, `text` (the alt), `url`, and `title`, and template tokens `syntax` and `body`.
 #[derive(Clone, Debug)]
 pub struct BlockSpan {
     /// Parsed attributes for blocks that carry them.
@@ -561,8 +543,7 @@ pub struct BlockSpan {
     pub token_name: Option<String>,
     /// The grammar's owner: auto tokens have inline source spans; block-only tokens do not.
     pub(crate) token_form: Option<TemplateForm>,
-    /// Containers around the block: 0 at top level, plus one for each
-    /// enclosing block quote, list, div, footnote, or markdown container.
+    /// Containers around the block: 0 at top level, plus one for each enclosing block quote, list, div, footnote, or markdown container.
     pub depth: usize,
 }
 
@@ -574,8 +555,7 @@ impl BlockSpan {
     }
 }
 
-/// A glued `: caption` line for the table it directly follows: one colon (not a
-/// fenced-div `:::`), then whitespace, then non-empty caption text.
+/// A glued `: caption` line for the table it directly follows: one colon (not a fenced-div `:::`), then whitespace, then non-empty caption text.
 fn table_caption_line(line: &str) -> Option<String> {
     let rest = line.trim_start().strip_prefix(':')?;
     if rest.starts_with(':') || !rest.starts_with(char::is_whitespace) { return None; }
@@ -585,8 +565,7 @@ fn table_caption_line(line: &str) -> Option<String> {
 
 fn is_sep_line(line: &str) -> bool { let t = line.trim(); t.is_empty() || t == "^" }
 
-/// Emit unbound (isolated) block-IAL lines as a literal paragraph: an IAL binds
-/// only by gluing, so one with blank lines on both sides is ordinary text.
+/// Emit unbound (isolated) block-IAL lines as a literal paragraph: an IAL binds only by gluing, so one with blank lines on both sides is ordinary text.
 fn literalize_pending(source: &Source<'_>, blocks: &mut Vec<Draft>, pending: &mut Attr, pending_lines: &mut Vec<usize>, pending_start: &mut Option<usize>) {
     if pending_lines.is_empty() { return; }
     let text = pending_lines.iter().map(|i| source.line(*i).trim().to_string()).collect::<Vec<_>>().join("\n");
@@ -596,8 +575,7 @@ fn literalize_pending(source: &Source<'_>, blocks: &mut Vec<Draft>, pending: &mu
     *pending_start = None;
 }
 
-/// Emit any pending block-IAL lines as their own `attr_def` span ending at
-/// `end`, so a span that can't absorb them never swallows or leapfrogs them.
+/// Emit any pending block-IAL lines as their own `attr_def` span ending at `end`, so a span that can't absorb them never swallows or leapfrogs them.
 fn flush_pending(trace: &mut Trace, pending_start: &mut Option<usize>, end: usize) {
     if let Some(start) = pending_start.take() { trace.span(BlockSpan::plain("attr_def", start, end)); }
 }
@@ -638,18 +616,10 @@ fn append_blocks(blocks: &mut Vec<Draft>, parsed: Vec<Draft>) {
     }
 }
 
-/// A resumable numbered-list chain within one block sequence: the last
-/// item number, the latest segment's position, the section level when the
-/// chain opened, and whether the chain spans more than one segment.
+/// A resumable numbered-list chain within one block sequence: the last item number, the latest segment's position, the section level when the chain opened, and whether the chain spans more than one segment.
 struct OlChain { last_num: usize, seg: usize, section_level: u8, chained: bool }
 
-/// Enforce the dialect's numbered-list rules on a block sequence, recursing
-/// into containers first. A numbered list opens only at 1; a segment whose
-/// first number continues the live chain (== or +1 vs its last item)
-/// resumes it; any other opener reverts to paragraph text, as
-/// does a chain holding a single item in total. A chain stops being
-/// resumable at a heading at or above the section level where it opened,
-/// or when another list takes its place.
+/// Enforce the dialect's numbered-list rules on a block sequence, recursing into containers first. A numbered list opens only at 1; a segment whose first number continues the live chain (== or +1 vs its last item) resumes it; any other opener reverts to paragraph text, as does a chain holding a single item in total. A chain stops being resumable at a heading at or above the section level where it opened, or when another list takes its place.
 fn enforce_ordered_lists(blocks: &mut Vec<Draft>) {
     for draft in blocks.iter_mut() {
         let tight = matches!(draft.block, DraftBlock::List { tight: true, .. });
@@ -701,8 +671,7 @@ fn end_chain(chain: Option<OlChain>, blocks: &[Draft], revert: &mut Vec<usize>) 
     if let Some(c) = chain && !c.chained && let DraftBlock::List { items, .. } = &blocks[c.seg].block && items.len() == 1 { revert.push(c.seg); }
 }
 
-/// Give reverted items back their markers as paragraph text. In a tight
-/// list the lines were adjacent, so they read as one paragraph.
+/// Give reverted items back their markers as paragraph text. In a tight list the lines were adjacent, so they read as one paragraph.
 fn revert_list(items: Vec<DraftListItem>, tight: bool) -> Vec<Draft> {
     let mut out: Vec<Draft> = items.into_iter().flat_map(revert_item).collect();
     if tight { merge_adjacent_paragraphs(&mut out); }
@@ -722,9 +691,7 @@ fn merge_adjacent_paragraphs(blocks: &mut Vec<Draft>) {
     }
 }
 
-/// Give a reverted item back its marker. A paragraph that starts on the
-/// marker line takes the raw first line in place of its stripped one;
-/// otherwise the marker line becomes a paragraph of its own.
+/// Give a reverted item back its marker. A paragraph that starts on the marker line takes the raw first line in place of its stripped one; otherwise the marker line becomes a paragraph of its own.
 fn revert_item(item: DraftListItem) -> Vec<Draft> {
     let mut blocks = item.blocks.into_iter().peekable();
     let mut out = Vec::new();
@@ -757,13 +724,11 @@ enum BuildKind {
     HtmlContainer {
         /// Element name; a lone `</tag>` line closes the container.
         tag: String,
-        /// Attr-stripped open tag, emitted as a raw chunk at finish (unused
-        /// when `resume` is set: suspension writes the tag into the raw block).
+        /// Attr-stripped open tag, emitted as a raw chunk at finish (unused when `resume` is set: suspension writes the tag into the raw block).
         open: String,
         /// The `</tag>` line; `None` while open or when the input ends first.
         close_line: Option<usize>,
-        /// Set when the container suspends a balanced raw HTML block
-        /// (`<td markdown="1">`): the tag and its depth, resumed on close.
+        /// Set when the container suspends a balanced raw HTML block (`<td markdown="1">`): the tag and its depth, resumed on close.
         resume: Option<(String, usize)>,
     },
     Root,
@@ -792,10 +757,7 @@ impl<'a> ContainerBuilder<'a> {
             pending_blank_items: Vec::new(), cur_line: 0, record_trace: record, cur_offset: 0, content_starts: Vec::new(), syntax: Vec::new() }
     }
 
-    /// Record where content starts on the current raw line, from the
-    /// stripped remainder: syntax coloring and scan segments both key off
-    /// it. Suffix-matched; a tab-expanded indent (not a suffix) rounds down
-    /// to the straddling tab, erring toward scanning a harmless space.
+    /// Record where content starts on the current raw line, from the stripped remainder: syntax coloring and scan segments both key off it. Suffix-matched; a tab-expanded indent (not a suffix) rounds down to the straddling tab, erring toward scanning a harmless space.
     fn note_content(&mut self, line: &str, content: &str) {
         if !self.record_trace { return; }
         let cs = if content.is_empty() { line.len() } else if line.ends_with(content) { line.len() - content.len() } else { line.find('\t').unwrap_or(0) };
@@ -803,15 +765,12 @@ impl<'a> ContainerBuilder<'a> {
         self.content_starts.push((self.cur_line, cs));
     }
 
-    /// Record a classified syntax range at in-line offsets on the current
-    /// line. Callers pass offsets relative to the string they hold plus
-    /// `self.cur_offset`.
+    /// Record a classified syntax range at in-line offsets on the current line. Callers pass offsets relative to the string they hold plus `self.cur_offset`.
     fn note_syntax(&mut self, start: usize, end: usize, scope: SyntaxScope) {
         if self.record_trace && start < end { self.syntax.push((self.cur_line, start, end, scope)); }
     }
 
-    /// The recorded content start for an earlier line this pass (0 when
-    /// never fed, matching the trace default).
+    /// The recorded content start for an earlier line this pass (0 when never fed, matching the trace default).
     fn recorded_cs(&self, line: usize) -> usize { self.content_starts.iter().rev().find(|&&(l, _)| l == line).map(|&(_, cs)| cs).unwrap_or(0) }
 
     fn feed_line(&mut self, line: &str, next_nonblank: Option<&str>) -> bool {
@@ -1157,10 +1116,7 @@ impl<'a> ContainerBuilder<'a> {
         true
     }
 
-    /// A `:::` line closes its fenced div even when a list or other container
-    /// is still open inside it (innermost matching div wins), but never while
-    /// an open leaf (e.g. a code fence) owns the line: this runs after the
-    /// leaf feeders in `feed_line`.
+    /// A `:::` line closes its fenced div even when a list or other container is still open inside it (innermost matching div wins), but never while an open leaf (e.g. a code fence) owns the line: this runs after the leaf feeders in `feed_line`.
     fn feed_closing_div(&mut self, line: &str) -> bool {
         let Some(depth) = self.stack.iter().rposition(|&idx| {
             matches!(&self.nodes[idx].kind,
@@ -1174,13 +1130,7 @@ impl<'a> ContainerBuilder<'a> {
         true
     }
 
-    /// A line that is exactly one subset container open tag carrying
-    /// `markdown="1"` opens a markdown container: the attribute is consumed,
-    /// interior lines parse as ordinary Markdown (per-element and
-    /// non-inheriting: nested raw HTML stays raw unless it opts in itself),
-    /// and a lone `</tag>` line closes it. The tag survives as raw HTML
-    /// around the parsed content. A tag closed on its own line stays part of
-    /// an ordinary raw block.
+    /// A line that is exactly one subset container open tag carrying `markdown="1"` opens a markdown container: the attribute is consumed, interior lines parse as ordinary Markdown (per-element and non-inheriting: nested raw HTML stays raw unless it opts in itself), and a lone `</tag>` line closes it. The tag survives as raw HTML around the parsed content. A tag closed on its own line stays part of an ordinary raw block.
     fn open_html_container(&mut self, line: &str) -> bool {
         if self.container_depth() >= self.options.max_block_depth { return false; }
         let Some((tag, open)) = markdown_open_tag(line.trim()) else { return false };
@@ -1191,10 +1141,7 @@ impl<'a> ContainerBuilder<'a> {
         true
     }
 
-    /// `</tag>` closes the innermost markdown container. A container opened
-    /// at a raw HTML suspension point (`<td markdown="1">`) accepts trailing
-    /// raw content on the close line (`</td></tr>`) and resumes the suspended
-    /// balanced block, the closer itself rejoining the raw text.
+    /// `</tag>` closes the innermost markdown container. A container opened at a raw HTML suspension point (`<td markdown="1">`) accepts trailing raw content on the close line (`</td></tr>`) and resumes the suspended balanced block, the closer itself rejoining the raw text.
     fn feed_closing_html_container(&mut self, line: &str) -> bool {
         let Some(depth) = self.stack.iter().rposition(|&idx| matches!(self.nodes[idx].kind, BuildKind::HtmlContainer { .. })) else { return false };
         let idx = self.stack[depth];
@@ -1224,10 +1171,7 @@ impl<'a> ContainerBuilder<'a> {
         true
     }
 
-    /// Record `Unclosed` events for constructs whose explicit closer never
-    /// arrived: the containers still on the stack when input ran out, plus
-    /// the leaf still open under the stack tip. A leaf terminated earlier by
-    /// a container close is legal CommonMark and not reported.
+    /// Record `Unclosed` events for constructs whose explicit closer never arrived: the containers still on the stack when input ran out, plus the leaf still open under the stack tip. A leaf terminated earlier by a container close is legal CommonMark and not reported.
     fn trace_unclosed(&self, trace: &mut Trace) {
         for &idx in self.stack.iter().skip(1) {
             let line = self.nodes[idx].start_line;
@@ -1602,9 +1546,7 @@ impl<'a> ContainerBuilder<'a> {
     /// Where child `n` of `siblings` ends: at the next sibling's start, or at `end` for the last.
     fn sibling_end(&self, siblings: &[usize], n: usize, end: usize) -> usize { siblings.get(n + 1).map_or(end, |&next| self.nodes[next].start_line) }
 
-    /// Drafts for the children of node `idx`, whose content ends at line
-    /// `end`. Each span runs from the child's start to the next sibling's (or
-    /// `end`), cut after a closing fence or `</tag>` line and back over blank lines.
+    /// Drafts for the children of node `idx`, whose content ends at line `end`. Each span runs from the child's start to the next sibling's (or `end`), cut after a closing fence or `</tag>` line and back over blank lines.
     fn finish_children(&self, idx: usize, end: usize, parser: &mut Parser<'_>) -> Vec<Draft> {
         let children = &self.nodes[idx].children;
         let mut out = Vec::new();
@@ -1642,8 +1584,7 @@ impl<'a> ContainerBuilder<'a> {
         }
     }
 
-    /// The draft for node `idx`, whose content ends at line `end`. A paragraph
-    /// holding only link reference definitions has none.
+    /// The draft for node `idx`, whose content ends at line `end`. A paragraph holding only link reference definitions has none.
     fn finish_node(&self, idx: usize, end: usize, parser: &mut Parser<'_>) -> Option<DraftBlock> {
         let block = match &self.nodes[idx].kind {
             BuildKind::Root | BuildKind::ListItem { .. } => unreachable!("`finish` takes the root and the List arm takes its items"),
@@ -2017,9 +1958,7 @@ fn html_tag_name(line: &str) -> Option<String> {
     if next.is_whitespace() || next == '>' || next == '/' { Some(rest[..end].to_ascii_lowercase()) } else { None }
 }
 
-/// Subset tags that render as blocks. These open HTML blocks eagerly (with
-/// trailing content on the line) and interrupt paragraphs, like CommonMark's
-/// type-6 condition; other subset tags need a complete tag line.
+/// Subset tags that render as blocks. These open HTML blocks eagerly (with trailing content on the line) and interrupt paragraphs, like CommonMark's type-6 condition; other subset tags need a complete tag line.
 fn is_md_block_html_tag(tag: &str) -> bool {
     matches!(
         tag, "blockquote" | "caption" | "dd" | "div" | "dl" | "dt" | "figcaption" | "figure" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "hr" | "li" | "ol"
@@ -2027,20 +1966,14 @@ fn is_md_block_html_tag(tag: &str) -> bool {
     )
 }
 
-/// The `md` raw-HTML subset: the vocabulary pure `md` can emit (minus the
-/// internal `script` carrier), the conventional phrasing tags (`u`, `kbd`,
-/// `b`, `i`, `ins`, `s`), and custom elements (any name containing `-`).
-/// Author-written tags outside this set are literal text.
+/// The `md` raw-HTML subset: the vocabulary pure `md` can emit (minus the internal `script` carrier), the conventional phrasing tags (`u`, `kbd`, `b`, `i`, `ins`, `s`), and custom elements (any name containing `-`). Author-written tags outside this set are literal text.
 pub(crate) fn is_md_html_tag(tag: &str) -> bool {
     tag.contains('-') || is_md_block_html_tag(tag) || matches!(
         tag, "a" | "abbr" | "b" | "br" | "code" | "del" | "em" | "i" | "img" | "input" | "ins" | "kbd" | "mark" | "s" | "span" | "strong" | "sub" | "sup" | "u"
     )
 }
 
-/// Parse `candidate` as exactly one open tag carrying `markdown="1"` (double,
-/// single, or unquoted value `1`) on a balanced subset container element, with
-/// nothing after the closing `>`. Returns the tag name and the open tag text
-/// with the markdown attribute removed.
+/// Parse `candidate` as exactly one open tag carrying `markdown="1"` (double, single, or unquoted value `1`) on a balanced subset container element, with nothing after the closing `>`. Returns the tag name and the open tag text with the markdown attribute removed.
 fn markdown_open_tag(candidate: &str) -> Option<(String, String)> {
     let rest = candidate.strip_prefix('<')?;
     if rest.starts_with('/') || rest.starts_with('!') || rest.starts_with('?') { return None; }
@@ -2091,8 +2024,7 @@ fn balanced_html_block_start(line: &str) -> Option<(HtmlBlockEnd, bool)> {
     Some((HtmlBlockEnd::BalancedTag { tag: open.tag, depth }, depth == 0))
 }
 
-/// Subset container elements that open bareline balanced blocks: the
-/// containers `md` can emit, plus custom elements.
+/// Subset container elements that open bareline balanced blocks: the containers `md` can emit, plus custom elements.
 fn is_balanced_html_container_tag(tag: &str) -> bool {
     tag.contains('-') || matches!(
         tag, "blockquote" | "caption" | "dd" | "div" | "dl" | "dt" | "figcaption" | "figure" | "li" | "ol" | "pre" | "section" | "table" | "tbody" | "td"
@@ -2104,10 +2036,7 @@ fn is_void_html_tag(tag: &str) -> bool {
     matches!(tag, "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "param" | "source" | "track" | "wbr")
 }
 
-/// Advance the balanced-block scan across `line`, tracking `tag`'s nesting
-/// `depth`. Comments hide their content, and tags outside the `md` subset are
-/// read as text (matching `sanitize_raw_html`'s escapes), so a `</div>` inside
-/// a rejected tag's attributes still counts.
+/// Advance the balanced-block scan across `line`, tracking `tag`'s nesting `depth`. Comments hide their content, and tags outside the `md` subset are read as text (matching `sanitize_raw_html`'s escapes), so a `</div>` inside a rejected tag's attributes still counts.
 fn update_html_tag_depth(line: &str, tag: &str, depth: &mut usize) {
     let mut i = 0;
     while i < line.len() {
@@ -2129,21 +2058,11 @@ fn update_html_tag_depth(line: &str, tag: &str, depth: &mut usize) {
     }
 }
 
-/// One pass over a finished raw HTML block, applying the dialect's raw-region
-/// rules before template tokens are scanned (so token offsets index the final
-/// text):
+/// One pass over a finished raw HTML block, applying the dialect's raw-region rules before template tokens are scanned (so token offsets index the final text):
 ///
-/// - Tags outside the `md` subset (`is_md_html_tag`) become literal text: the
-///   `<` is escaped to `&lt;`, leaving the tag visible. This is what keeps
-///   raw-text elements (`<style>`, `<script>`, ...), and every other rejected
-///   element, inert even inside an accepted balanced block.
-/// - Bogus-comment openers become literal text too: `</` and `<!` not opening
-///   a real closing tag or comment, and any `<?`, are escaped to `&lt;`. An
-///   HTML parser would turn each into a comment that silently swallows text
-///   through the next `>`.
-/// - An unclosed `<!--` gets `-->` appended at block end plus a warning, since
-///   an HTML parser would otherwise read everything after it - to the end of
-///   the document - as comment text.
+/// - Tags outside the `md` subset (`is_md_html_tag`) become literal text: the `<` is escaped to `&lt;`, leaving the tag visible. This is what keeps raw-text elements (`<style>`, `<script>`, ...), and every other rejected element, inert even inside an accepted balanced block.
+/// - Bogus-comment openers become literal text too: `</` and `<!` not opening a real closing tag or comment, and any `<?`, are escaped to `&lt;`. An HTML parser would turn each into a comment that silently swallows text through the next `>`.
+/// - An unclosed `<!--` gets `-->` appended at block end plus a warning, since an HTML parser would otherwise read everything after it - to the end of the document - as comment text.
 ///
 /// `start_line` is the block's 0-based source line, for warning line numbers.
 fn sanitize_raw_html(raw: &str, start_line: usize) -> (String, Vec<usize>) {
@@ -2392,8 +2311,7 @@ fn split_table_cells(line: &str) -> Vec<String> {
     cells
 }
 
-/// Byte offsets of the unescaped `|` cell boundaries in a table row line,
-/// by the same escape rule `raw_table_cells` splits with.
+/// Byte offsets of the unescaped `|` cell boundaries in a table row line, by the same escape rule `raw_table_cells` splits with.
 fn table_pipe_offsets(line: &str) -> Vec<usize> {
     let mut out = Vec::new();
     let mut esc = false;

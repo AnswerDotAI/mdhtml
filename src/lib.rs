@@ -1,8 +1,4 @@
-//! `mdhtml` parses `md`, this project's Markdown dialect. It targets
-//! predictable, bounded-time parsing and a useful MDHTML tree rather than exact
-//! source round-tripping. The dialect draws on CommonMark and GFM, with
-//! Pandoc choices for fenced divs, math, attributes, footnotes,
-//! and definition lists when extension dialects disagree.
+//! `mdhtml` parses `md`, this project's Markdown dialect. It targets predictable, bounded-time parsing and a useful MDHTML tree rather than exact source round-tripping. The dialect draws on CommonMark and GFM, with Pandoc choices for fenced divs, math, attributes, footnotes, and definition lists when extension dialects disagree.
 
 pub mod ast;
 mod attrs;
@@ -69,8 +65,7 @@ pub struct TemplateDelimiter {
     pub close: String,
     pub balance: Option<(char, char)>,
     pub form: TemplateForm,
-    /// Range-marker sigil spellings `(open, inverted, close)`, e.g. mustache's
-    /// `("#", "^", "/")`. `None` means every token body is an opaque var.
+    /// Range-marker sigil spellings `(open, inverted, close)`, e.g. mustache's `("#", "^", "/")`. `None` means every token body is an opaque var.
     pub sigils: Option<(String, String, String)>,
 }
 
@@ -112,7 +107,5 @@ pub fn render(doc: &Document) -> String { render::render_document(doc) }
 /// Parse Markdown and serialize directly to an MDHTML fragment without collecting diagnostics.
 pub fn md2mdhtml(src: &str, options: &Options) -> String { render(&block::parse_document_without_diagnostics(src, options)) }
 
-/// Every inline construct and run of plain text in `src`, in document order,
-/// with byte ranges and nesting depth, plus the template tokens in raw HTML
-/// blocks. `src` must use `\n` line ends.
+/// Every inline construct and run of plain text in `src`, in document order, with byte ranges and nesting depth, plus the template tokens in raw HTML blocks. `src` must use `\n` line ends.
 pub fn inlines(src: &str, options: &Options) -> Vec<InlineNode> { inline_spans::inline_spans(src, options) }

@@ -7,8 +7,7 @@ pub fn parse_attr_line(line: &str) -> Option<Attr> {
     Some(parse_attrs_body(&t[2..t.len() - 1]))
 }
 
-/// The byte range of the trailing attr group `strip_trailing_attr` would
-/// consume from `src`, if its end-trimmed tail parses as one.
+/// The byte range of the trailing attr group `strip_trailing_attr` would consume from `src`, if its end-trimmed tail parses as one.
 pub fn trailing_attr_span(src: &str) -> Option<(usize, usize)> {
     let trimmed = src.trim_end();
     if !trimmed.ends_with('}') { return None; }
@@ -45,8 +44,7 @@ pub fn parse_braced_attr(src: &str) -> Option<(Attr, usize)> {
     None
 }
 
-/// A leading Pandoc-style raw attribute `{=format}`: the name is one or more
-/// ASCII alphanumerics, `-`, or `_`. Returns the name and bytes consumed.
+/// A leading Pandoc-style raw attribute `{=format}`: the name is one or more ASCII alphanumerics, `-`, or `_`. Returns the name and bytes consumed.
 pub fn raw_attr(src: &str) -> Option<(&str, usize)> {
     let rest = src.strip_prefix("{=")?;
     let end = rest.find('}')?;
@@ -55,9 +53,7 @@ pub fn raw_attr(src: &str) -> Option<(&str, usize)> {
     ok.then_some((name, end + 3))
 }
 
-/// The bare-word-braces active-code form `{lang}`: the whole (trimmed) info
-/// string is one braced ASCII-alphanumeric word, Quarto-style. `{.lang}`
-/// classes, `{=fmt}` raw fences, and any extra attrs are not this form.
+/// The bare-word-braces active-code form `{lang}`: the whole (trimmed) info string is one braced ASCII-alphanumeric word, Quarto-style. `{.lang}` classes, `{=fmt}` raw fences, and any extra attrs are not this form.
 pub fn script_fence_lang(info: &str) -> Option<&str> {
     let name = info.strip_prefix('{')?.strip_suffix('}')?;
     let ok = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric());
@@ -222,14 +218,7 @@ pub fn valid_link_label(label: &str, allow_empty: bool) -> bool {
     allow_empty || has_nonspace
 }
 
-/// Byte offset of the `{` opening the trailing attr block: the rightmost `{`
-/// whose quote-aware scan closes exactly at the final `}`. Each `{` starts a
-/// candidate parse in its own quote state, so a stray quote in prose cannot
-/// hide the opener (#23), while a quoted `{`/`}` inside an attr value still
-/// cannot end the block. One pass simulates every candidate: candidates in the
-/// same quote state at the same position share a future, so three slots
-/// (rightmost per state) are enough, and a quote char swaps the plain slot
-/// with that quote's slot.
+/// Byte offset of the `{` opening the trailing attr block: the rightmost `{` whose quote-aware scan closes exactly at the final `}`. Each `{` starts a candidate parse in its own quote state, so a stray quote in prose cannot hide the opener (#23), while a quoted `{`/`}` inside an attr value still cannot end the block. One pass simulates every candidate: candidates in the same quote state at the same position share a future, so three slots (rightmost per state) are enough, and a quote char swaps the plain slot with that quote's slot.
 fn last_attr_open(s: &str) -> Option<usize> {
     let mut esc = false;
     let (mut plain, mut single, mut double): (Option<usize>, Option<usize>, Option<usize>) = (None, None, None);

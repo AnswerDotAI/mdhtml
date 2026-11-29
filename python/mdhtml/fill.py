@@ -1,26 +1,7 @@
 """Template fill and render: the engine for the mdhtml template dialect.
 
-The semantics are mustache's data dispatch, spelled by `TemplateDelimiter` sigils: the type of a
-range's value decides conditional, iteration, and scoping; templates are inert data and nothing
-declarative executes. Evaluation operates on source text located by the parser (the MDHTML tree is
-representation only); its one tree consultation is legality: a range is legal exactly when its open
-and close markers are siblings in the parsed MDHTML DOM. Substituted values are re-rendered
-recursively (depth-capped), so a filled document is simply a document; a marker inside a value can
-only pair within that value. Output text is newline-normalized. `tokens` is the shared inventory
-every template tool builds on (fill, previews, docx field binding); `fill_md` is pure text to
-text; `instantiate` adds data gathering (frontmatter `formdata:` from the shared native splitter
-and string-preserving YAML loader: structure kept, every scalar a `str` except `true`/`True`/`false`/`False`,
-which are `bool`) and the one execution point for
-`{python}` blocks (an `execnb` shell, from the `fill` extra: IPython last-expression semantics, `_repr_markdown_`
-preferred over `str()`, stdout discarded). Dialog templates (`instantiate_nb`) run code opt-in:
-only cells marked `#| eval: true` participate (all but `eval: false` cells when the dialog's own
-frontmatter says `eval: true`), and a cell that doesn't participate contributes nothing to the
-document, not even its stored outputs. Trust model: scanning and previewing untrusted templates is
-safe; `instantiate` runs a template's code, so instantiating one is trusting it, and the execution
-surface is exactly the participating cells; data
-from untrusted sources must be sanitized upstream, since a value containing `{{other_field}}`
-resolves against the data (injected code never runs). A literal `{{` in prose belongs in a
-backtick code span, which the scanner never enters."""
+The semantics are mustache's data dispatch, spelled by `TemplateDelimiter` sigils: the type of a range's value decides conditional, iteration, and scoping; templates are inert data and nothing declarative executes. Evaluation operates on source text located by the parser (the MDHTML tree is representation only); its one tree consultation is legality: a range is legal exactly when its open and close markers are siblings in the parsed MDHTML DOM. Substituted values are re-rendered recursively (depth-capped), so a filled document is simply a document; a marker inside a value can only pair within that value. Output text is newline-normalized. `tokens` is the shared inventory every template tool builds on (fill, previews, docx field binding); `fill_md` is pure text to text; `instantiate` adds data gathering (frontmatter `formdata:` from the shared native splitter and string-preserving YAML loader: structure kept, every scalar a `str` except `true`/`True`/`false`/`False`, which are `bool`) and the one execution point for `{python}` blocks (an `execnb` shell, from the `fill` extra: IPython last-expression semantics, `_repr_markdown_` preferred over `str()`, stdout discarded). Dialog templates (`instantiate_nb`) run code opt-in:
+only cells marked `#| eval: true` participate (all but `eval: false` cells when the dialog's own frontmatter says `eval: true`), and a cell that doesn't participate contributes nothing to the document, not even its stored outputs. Trust model: scanning and previewing untrusted templates is safe; `instantiate` runs a template's code, so instantiating one is trusting it, and the execution surface is exactly the participating cells; data from untrusted sources must be sanitized upstream, since a value containing `{{other_field}}` resolves against the data (injected code never runs). A literal `{{` in prose belongs in a backtick code span, which the scanner never enters."""
 import yaml, sys
 from bisect import bisect_left
 from dataclasses import astuple, is_dataclass
@@ -91,12 +72,7 @@ def tokens(
     src: str,  # Markdown source (spans index its newline-normalized text)
     templates=None,  # `TemplateDelimiter`s, default `mdhtml.mustache.MUSTACHE`
 ) -> list:
-    """Every template token in `src`, in document order: one dict per token with `start`/`end` byte
-    span, `line` (1-based), `syntax`, `source`, `body`, `kind`, `name`, `inverted`, `block` form,
-    `extent` (the span grown to the whole line for a standalone marker line), and `group` (an id
-    shared by tokens whose carrier elements are DOM siblings, `None` when placement is unknown).
-    The shared inventory behind fill, previews, and docx field binding: tokens map 1:1 in document
-    order to the rendered fragment's carrier elements."""
+    """Every template token in `src`, in document order: one dict per token with `start`/`end` byte span, `line` (1-based), `syntax`, `source`, `body`, `kind`, `name`, `inverted`, `block` form, `extent` (the span grown to the whole line for a standalone marker line), and `group` (an id shared by tokens whose carrier elements are DOM siblings, `None` when placement is unknown). The shared inventory behind fill, previews, and docx field binding: tokens map 1:1 in document order to the rendered fragment's carrier elements."""
     tmpls = _tmpl_args(templates)
     norm, _ = _normalize_offsets(src)
     return _tokens(norm, tmpls)

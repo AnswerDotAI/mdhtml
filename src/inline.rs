@@ -27,10 +27,7 @@ impl InlineContext<'_> {
     }
 }
 
-/// One inline construct's source range, emitted by the top-level inline scan
-/// when an event sink is wired into the `InlineContext` (see
-/// `inline_events`). Ranges are byte offsets into the scanned `src`,
-/// delimiters included; the target kinds cover only the portion named.
+/// One inline construct's source range, emitted by the top-level inline scan when an event sink is wired into the `InlineContext` (see `inline_events`). Ranges are byte offsets into the scanned `src`, delimiters included; the target kinds cover only the portion named.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InlineEventKind {
     Em,
@@ -64,8 +61,7 @@ pub(crate) enum InlineEventKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InlineEvent { pub start: usize, pub end: usize, pub kind: InlineEventKind }
 
-/// Scan `src` with the real inline grammar, returning each construct's
-/// source range in start order.
+/// Scan `src` with the real inline grammar, returning each construct's source range in start order.
 pub(crate) fn inline_events(src: &str, ctx: &InlineContext<'_>) -> Vec<InlineEvent> {
     let sink = RefCell::new(Vec::new());
     let ctx =
@@ -76,9 +72,7 @@ pub(crate) fn inline_events(src: &str, ctx: &InlineContext<'_>) -> Vec<InlineEve
     events
 }
 
-/// One inline node: a construct, or a run of plain text (`kind` "text").
-/// `range` is a byte range, delimiters included; `depth` counts the
-/// constructs that enclose it.
+/// One inline node: a construct, or a run of plain text (`kind` "text"). `range` is a byte range, delimiters included; `depth` counts the constructs that enclose it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InlineNode { pub kind: &'static str, pub range: Range<usize>, pub depth: usize, pub data: InlineData }
 
@@ -86,8 +80,7 @@ pub struct InlineNode { pub kind: &'static str, pub range: Range<usize>, pub dep
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InlineData {
     None,
-    /// A link or image. `url_range` is the destination's source range, for
-    /// the inline form only; a reference link's URL comes from its definition.
+    /// A link or image. `url_range` is the destination's source range, for the inline form only; a reference link's URL comes from its definition.
     Link { reference: bool, url: String, title: Option<String>, url_range: Option<Range<usize>>, alt: Option<String> },
     Code { text: String },
     Math { delimiter: &'static str, tex: String },
@@ -99,9 +92,7 @@ pub enum InlineData {
     Autolink { url: String },
 }
 
-/// The nodes of one scanned unit: every construct, and each run of text
-/// outside their markup, in start order. Ranges are byte offsets into `src`.
-/// A leaf (code, math, raw, HTML, attributes, ...) reports no children.
+/// The nodes of one scanned unit: every construct, and each run of text outside their markup, in start order. Ranges are byte offsets into `src`. A leaf (code, math, raw, HTML, attributes, ...) reports no children.
 pub(crate) fn inline_nodes(src: &str, ctx: &InlineContext<'_>) -> Vec<InlineNode> {
     let mut is_text = vec![true; src.len()];
     let mut items = Vec::new();
@@ -131,8 +122,7 @@ pub(crate) fn inline_nodes(src: &str, ctx: &InlineContext<'_>) -> Vec<InlineNode
     out
 }
 
-/// A construct's node kind and the range its children occupy, `None` for a
-/// leaf. A link's target is part of its link, not a node of its own.
+/// A construct's node kind and the range its children occupy, `None` for a leaf. A link's target is part of its link, not a node of its own.
 fn node_shape(ev: &InlineEvent) -> Option<(&'static str, Option<Range<usize>>)> {
     use InlineEventKind as K;
     let (s, e) = (ev.start, ev.end);
@@ -482,8 +472,7 @@ impl InlineScanner<'_, '_> {
         next
     }
 
-    /// The event sink when this scan is emitting (a sink is wired and this
-    /// is the top-level scan, so offsets are absolute into `src`).
+    /// The event sink when this scan is emitting (a sink is wired and this is the top-level scan, so offsets are absolute into `src`).
     fn sink(&self) -> Option<&RefCell<Vec<InlineEvent>>> { if self.emit { self.ctx.events } else { None } }
 
     fn emit(&self, start: usize, end: usize, kind: InlineEventKind) {
@@ -798,11 +787,7 @@ fn wrap_delimiters(
 
 /// Attach trailing `{...}` attr groups after a fully-consumed closer run.
 ///
-/// `src` is the truth: groups are parsed at `delimiters[closer].pos` (the
-/// byte after the closing run), matching every other construct's trailing-
-/// attr handling. The following text node holds the scanner-decoded form of
-/// the same bytes, so it is drained by the decoded prefix; if it doesn't
-/// carry that prefix (an inner construct split it), nothing attaches.
+/// `src` is the truth: groups are parsed at `delimiters[closer].pos` (the byte after the closing run), matching every other construct's trailing- attr handling. The following text node holds the scanner-decoded form of the same bytes, so it is drained by the decoded prefix; if it doesn't carry that prefix (an inner construct split it), nothing attaches.
 fn attach_trailing_attrs(src: &str, nodes: &mut [Node], delimiters: &[Delimiter], target: usize, closer: usize, events: Option<&RefCell<Vec<InlineEvent>>>) {
     let next = delimiters[closer].node + 1;
     let start = delimiters[closer].pos;
@@ -822,9 +807,7 @@ fn attach_trailing_attrs(src: &str, nodes: &mut [Node], delimiters: &[Delimiter]
     if pos > start && let Some(sink) = events { sink.borrow_mut().push(InlineEvent { start, end: pos, kind: InlineEventKind::Attr }); }
 }
 
-/// The scanner's text transform for a raw `src` slice: backslash escapes
-/// resolve (as the main loop does) and entities decode (as `flush_text`
-/// does), giving the exact form the slice takes inside a text node.
+/// The scanner's text transform for a raw `src` slice: backslash escapes resolve (as the main loop does) and entities decode (as `flush_text` does), giving the exact form the slice takes inside a text node.
 fn scan_decoded(s: &str) -> String {
     let mut out = String::new();
     let mut esc = false;
@@ -874,8 +857,7 @@ fn following_link_label_blocks_shortcut(src: &str, after: usize) -> bool {
     label.is_empty() || valid_link_label(&label, false)
 }
 
-/// Cross-reference bracket group: `[@id]`, `[-@id]` (bare number), `[Prefix @id suffix]`
-/// (prefix and suffix text per item), or `[@a; @b]` groups.
+/// Cross-reference bracket group: `[@id]`, `[-@id]` (bare number), `[Prefix @id suffix]` (prefix and suffix text per item), or `[@a; @b]` groups.
 fn ref_item(label: &str) -> Option<Inline> { Some(Inline::Reference { attrs: Attr::default(), items: ref_segs(label)? }) }
 
 /// The items of a bracket group as references, or None when the group is not a cross-reference.
@@ -1222,11 +1204,7 @@ fn script_end(src: &str, mut i: usize, marker: char) -> Option<usize> {
     None
 }
 
-/// Positions from which a scan for a math closer already failed. A failed scan
-/// from `p` implies failure from any `p' >= p`: every scan starts right after a
-/// non-backslash delimiter char, so the escape state at `p'` is the same as the
-/// failed scan had when it passed `p'`. Memoizing the failure point keeps
-/// repeated unclosed openers linear instead of rescanning to end of input.
+/// Positions from which a scan for a math closer already failed. A failed scan from `p` implies failure from any `p' >= p`: every scan starts right after a non-backslash delimiter char, so the escape state at `p'` is the same as the failed scan had when it passed `p'`. Memoizing the failure point keeps repeated unclosed openers linear instead of rescanning to end of input.
 #[derive(Default)]
 struct FailedScans { bracket: FailedScan, paren: FailedScan, dollars: FailedScan, dollar: FailedScan }
 

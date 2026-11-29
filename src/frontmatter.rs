@@ -1,23 +1,14 @@
 //! Preserve a leading fenced YAML-style mapping header as document metadata.
 //!
-//! A header starts with `---` and closes with `---` or `...`. Its first
-//! nonblank, noncomment line must have a nonempty mapping key followed by a
-//! colon and whitespace or end of line. The remaining payload is opaque:
-//! this recognizer does not validate YAML. An unclosed header or a block
-//! starting with prose stays ordinary content.
+//! A header starts with `---` and closes with `---` or `...`. Its first nonblank, noncomment line must have a nonempty mapping key followed by a colon and whitespace or end of line. The remaining payload is opaque:
+//! this recognizer does not validate YAML. An unclosed header or a block starting with prose stays ordinary content.
 //!
-//! Flat metadata exposes simple unindented keys: an ASCII alphanumeric or
-//! `_`, followed by alphanumerics, `_`, `-`, `.`, or spaces. Values remain
-//! strings with one matching pair of surrounding quotes stripped. Other
-//! entries remain in the preserved header without joining the flat view.
+//! Flat metadata exposes simple unindented keys: an ASCII alphanumeric or `_`, followed by alphanumerics, `_`, `-`, `.`, or spaces. Values remain strings with one matching pair of surrounding quotes stripped. Other entries remain in the preserved header without joining the flat view.
 
-/// Extract a leading frontmatter block: `(meta, byte length of the block
-/// including the closing fence's newline)`, or `None` if the document does not
-/// open with a recognized header.
+/// Extract a leading frontmatter block: `(meta, byte length of the block including the closing fence's newline)`, or `None` if the document does not open with a recognized header.
 pub fn extract(src: &str) -> Option<(Vec<(String, String)>, usize)> { let parsed = scan(src)?; Some((parsed.meta, src.len() - parsed.body.len())) }
 
-/// The recognized YAML payload without fences and the remaining document.
-/// Without frontmatter, returns an empty payload and the original source.
+/// The recognized YAML payload without fences and the remaining document. Without frontmatter, returns an empty payload and the original source.
 pub fn split(src: &str) -> (&str, &str) { scan(src).map_or(("", src), |parsed| (parsed.payload, parsed.body)) }
 
 struct Parsed<'a> { meta: Vec<(String, String)>, payload: &'a str, body: &'a str }

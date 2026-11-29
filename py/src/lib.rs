@@ -180,8 +180,7 @@ fn reference_from_py(node: &Bound<'_, PyDict>) -> PyResult<Reference> {
 
 fn canonical_mdhtml(html: &str) -> String { mdhtml::fast5ever::parse_fragment(html, "body").to_html(mdhtml::fast5ever::DOCUMENT) }
 
-/// The flat `meta` pairs of a leading frontmatter block, by the dialect's rule,
-/// without parsing the document: `[]` when it opens with none.
+/// The flat `meta` pairs of a leading frontmatter block, by the dialect's rule, without parsing the document: `[]` when it opens with none.
 #[pyfunction]
 fn frontmatter_meta(src: &str) -> Meta { frontmatter::extract(&src.replace("\r\n", "\n").replace('\r', "\n")).map(|(m, _)| m).unwrap_or_default() }
 
@@ -260,10 +259,8 @@ fn parse_wiki(py: Python<'_>, wikitext: &str) -> PyResult<PyDocument> {
     Ok(PyDocument { doc: guard("parsing wikitext", || py.detach(|| mdhtml::parse_wikitext(wikitext)))? })
 }
 
-/// Run a panic-prone pure-Rust render step, converting any panic into a clean
-/// `RuntimeError` rather than aborting the interpreter or surfacing pyo3's
-/// `BaseException`-derived `PanicException`. The default panic hook still logs
-/// the panic location to stderr, which is what you want when reporting the bug.
+/// Run a panic-prone pure-Rust render step, converting any panic into a clean `RuntimeError` rather than aborting the interpreter or surfacing pyo3's
+/// `BaseException`-derived `PanicException`. The default panic hook still logs the panic location to stderr, which is what you want when reporting the bug.
 fn guard<T>(what: &str, f: impl FnOnce() -> T) -> PyResult<T> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| PyRuntimeError::new_err(format!("internal error in mdhtml while {what} (this is a bug, please report it)")))
 }
@@ -317,8 +314,7 @@ fn block_span_node(py: Python<'_>, span: BlockSpan, start: usize, end: usize) ->
     Ok(d.unbind())
 }
 
-/// Byte range of the trailing attribute group of `line`, or None: the group
-/// `strip_trailing_attr` would consume, as the dialect's own grammar judges it.
+/// Byte range of the trailing attribute group of `line`, or None: the group `strip_trailing_attr` would consume, as the dialect's own grammar judges it.
 #[pyfunction]
 fn trailing_attr_span(line: &str) -> Option<(usize, usize)> { mdhtml::trailing_attr_span(line) }
 fn xref_refs(py: Python<'_>, refs: Vec<Reference>) -> PyResult<Vec<Py<PyDict>>> {
@@ -427,8 +423,7 @@ fn math_js(func: Option<&str>, xtra: &str) -> String { resolve::math_js(func, xt
 fn dialect_css(preview: bool) -> String { resolve::dialect_css(preview) }
 
 /// Classed-span inner HTML highlighting `src` as the `md` dialect itself:
-/// the same shape `hl='spans'` produces for code languages, using the theme
-/// scopes documented in `highlight.rs`.
+/// the same shape `hl='spans'` produces for code languages, using the theme scopes documented in `highlight.rs`.
 #[pyfunction]
 #[pyo3(signature = (src, class_prefix="hl-"))]
 fn highlight_md(src: &str, class_prefix: &str) -> String { mdhtml::highlight_md(src, class_prefix) }
@@ -457,15 +452,13 @@ impl HeadingNums {
     #[getter]
     fn counts(&self) -> Vec<u32> { self.inner.counts.clone() }
 
-    /// Advance level `lvl` (0-based), resetting deeper levels; returns the
-    /// display number, or None beyond the scheme.
+    /// Advance level `lvl` (0-based), resetting deeper levels; returns the display number, or None beyond the scheme.
     fn bump(&mut self, lvl: usize) -> Option<String> { self.inner.bump(lvl) }
 
     /// The number as shown at a level-`lvl` heading.
     fn display(&self, lvl: usize) -> String { self.inner.display(lvl) }
 
-    /// Word-style full context: ancestor displays concatenated, unless
-    /// `lvl`'s own lvlText already includes them.
+    /// Word-style full context: ancestor displays concatenated, unless `lvl`'s own lvlText already includes them.
     fn full(&self, lvl: usize) -> String { self.inner.full(lvl) }
 }
 

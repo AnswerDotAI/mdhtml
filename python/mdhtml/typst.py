@@ -1,8 +1,6 @@
 """Typst exporter: lower MDHTML to Typst markup, compiled to PDF with the `typst` CLI.
 
-Cross-references, numbering, figures, tables, footnotes, and code all map to native live Typst
-constructs; LaTeX math renders through the mitex package; `{=typst}` raw payloads splice verbatim;
-template tokens render through a `tmpl` callable as in mdhtml2docx. A submodule of mdhtml for now."""
+Cross-references, numbering, figures, tables, footnotes, and code all map to native live Typst constructs; LaTeX math renders through the mitex package; `{=typst}` raw payloads splice verbatim; template tokens render through a `tmpl` callable as in mdhtml2docx. A submodule of mdhtml for now."""
 import re, subprocess, tempfile
 from pathlib import Path
 
@@ -217,12 +215,7 @@ def mdhtml2typst(src, dest=None, reftypes: dict | None = None, number_headings=N
     cite_style: str | None = None) -> Typst:
     r"""Export a Document or symbolic MDHTML as native Typst markup, without modifying the input.
 
-    References, numbering, figures, tables and footnotes remain live Typst constructs. LaTeX math uses mitex; `{=typst}` payloads pass through.
-    `tmpl(node)` renders semantic operations (`syntax`, `action`, `name`, `args`, `content`, `form`); without it, operations are omitted.
-    `number_headings` accepts a scheme name or dict; None uses metadata or automatic numbering for numeric references, and False disables numbering.
-    `cite_style` selects author-year or numeric citations; None inherits metadata. Citations are prepared linked text; other references remain live.
-    `table_styles` maps a custom-style name or class, case-insensitively, to Typst table arguments. Custom-style takes priority over classes.
-    `prelude` precedes generated setup. The returned Typst string carries warnings; `dest` also writes it to a file.
+    References, numbering, figures, tables and footnotes remain live Typst constructs. LaTeX math uses mitex; `{=typst}` payloads pass through. `tmpl(node)` renders semantic operations (`syntax`, `action`, `name`, `args`, `content`, `form`); without it, operations are omitted. `number_headings` accepts a scheme name or dict; None uses metadata or automatic numbering for numeric references, and False disables numbering. `cite_style` selects author-year or numeric citations; None inherits metadata. Citations are prepared linked text; other references remain live. `table_styles` maps a custom-style name or class, case-insensitively, to Typst table arguments. Custom-style takes priority over classes. `prelude` precedes generated setup. The returned Typst string carries warnings; `dest` also writes it to a file.
     """
     document, index = import_mdhtml(src).prepare(reftypes=reftypes, number_headings=number_headings, cite_style=cite_style)
     ex = _TypstExporter(document, index, tmpl, table_styles)
@@ -239,9 +232,7 @@ def mdhtml2typst(src, dest=None, reftypes: dict | None = None, number_headings=N
 
 
 def mdhtml2pdf(src, dest, **kw):
-    """Compile MDHTML to a PDF at `dest` by rendering `mdhtml2typst(src, **kw)` and running the `typst`
-    CLI (which must be on PATH). Relative image paths resolve against `dest`'s directory. Returns
-    the intermediate `Typst` markup with its `.warnings`."""
+    """Compile MDHTML to a PDF at `dest` by rendering `mdhtml2typst(src, **kw)` and running the `typst` CLI (which must be on PATH). Relative image paths resolve against `dest`'s directory. Returns the intermediate `Typst` markup with its `.warnings`."""
     dest = Path(dest)
     t = mdhtml2typst(src, **kw)
     with tempfile.NamedTemporaryFile("w", dir=dest.parent, suffix=".typ", delete_on_close=False) as f:

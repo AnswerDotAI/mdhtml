@@ -62,9 +62,7 @@ def mdhtml2gfm(src, dest=None, reftypes: dict | None = None, number_headings=Non
     raw: tuple = ("md", "gfm"), imgdir=None, link=None, cite_style=None) -> Md:
     r"""Export a Document or symbolic MDHTML as GitHub Markdown, with shared Rust numbering and reference text.
 
-    `raw` selects passthrough formats; other raw payloads are omitted. `tmpl(node)` renders semantic operations.
-    `imgdir` extracts data-URI images. `link(url)` rewrites other URLs. Complete YAML frontmatter is retained.
-    `cite_style` selects author-year or numeric citations; None inherits metadata, defaulting to author-year.
+    `raw` selects passthrough formats; other raw payloads are omitted. `tmpl(node)` renders semantic operations. `imgdir` extracts data-URI images. `link(url)` rewrites other URLs. Complete YAML frontmatter is retained. `cite_style` selects author-year or numeric citations; None inherits metadata, defaulting to author-year.
     """
     document = import_mdhtml(src)
     prepared = document.bake(reftypes=reftypes, number_headings=number_headings, links=False, cite_style=cite_style)

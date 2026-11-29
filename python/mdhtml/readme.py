@@ -1,8 +1,4 @@
-"""Generate README.md from a notebook: `nbdev-readme` without quarto. The notebook's stored
-outputs are used as found (nothing executes), `hide` cells drop, leading `#|` directive lines
-strip, a leading raw frontmatter message is consumed, and images embedded in outputs or
-attachments are extracted to a `{stem}_files/` directory the command owns and clears. A
-do-not-edit comment goes on top unless `head` replaces or suppresses it."""
+"""Generate README.md from a notebook: `nbdev-readme` without quarto. The notebook's stored outputs are used as found (nothing executes), `hide` cells drop, leading `#|` directive lines strip, a leading raw frontmatter message is consumed, and images embedded in outputs or attachments are extracted to a `{stem}_files/` directory the command owns and clears. A do-not-edit comment goes on top unless `head` replaces or suppresses it."""
 import sys, shutil, tomllib
 from pathlib import Path
 

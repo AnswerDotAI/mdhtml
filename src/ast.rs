@@ -42,8 +42,7 @@ impl fmt::Display for Align {
     }
 }
 
-/// Template token classification. Unknown syntax remains explicit so policy
-/// stays in the consuming renderer rather than the parser or shared IR.
+/// Template token classification. Unknown syntax remains explicit so policy stays in the consuming renderer rather than the parser or shared IR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind { Var, Open, OpenInverted, Close, Unknown }
 
@@ -135,8 +134,7 @@ impl Document {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Footnote { pub label: String, pub blocks: Vec<Block> }
 
-/// A semantic instruction carried by MDHTML, such as a MediaWiki template
-/// transclusion. Arguments retain their parsed inline structure.
+/// A semantic instruction carried by MDHTML, such as a MediaWiki template transclusion. Arguments retain their parsed inline structure.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Operation { pub syntax: String, pub action: String, pub name: String, pub args: Vec<OperationArg>, pub content: Option<usize> }
 
@@ -199,8 +197,7 @@ pub struct AssignedNumber { pub display: String, pub reference: String, pub leaf
 #[derive(Clone, Debug, PartialEq)]
 pub struct BibliographyEntry { pub attrs: Attr, pub author: Vec<Inline>, pub year: Option<String>, pub body: Vec<Block> }
 
-/// The block for a `bibliography` div: a `Bibliography` when its content is exactly one definition list with one
-/// term per item, else the div as written.
+/// The block for a `bibliography` div: a `Bibliography` when its content is exactly one definition list with one term per item, else the div as written.
 pub fn bibliography_block(mut attrs: Attr, children: Vec<Block>) -> Block {
     let entries = match children.as_slice() {
         [Block::DefinitionList { items, .. }] => items.iter().map(|item| match item.terms.as_slice() {

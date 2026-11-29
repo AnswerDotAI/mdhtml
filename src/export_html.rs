@@ -11,11 +11,7 @@ use crate::resolve::{BakeOptions, CiteStyle, HEADS, NumberHeadings, RefsMode, ba
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub enum HlMode { Spans, Api }
 
-/// Per-code-block hooks. Errors short-circuit the export; the pyo3 bridge
-/// stores the original Python exception and re-raises it. `HlHook` receives
-/// `(code, lang, mode)` and returns highlighted markup: inner spans or a whole
-/// `<pre><code>` block for `Spans`, `<hl-code toks=...>` component markup for
-/// `Api`. `None` leaves the block plain.
+/// Per-code-block hooks. Errors short-circuit the export; the pyo3 bridge stores the original Python exception and re-raises it. `HlHook` receives `(code, lang, mode)` and returns highlighted markup: inner spans or a whole `<pre><code>` block for `Spans`, `<hl-code toks=...>` component markup for `Api`. `None` leaves the block plain.
 pub type HlLangHook<'a> = &'a (dyn Fn(&str, Option<&str>) -> Result<Option<String>, String> + Send + Sync);
 pub type CodeWrapHook<'a> = &'a (dyn Fn(&str, Option<&str>, &str) -> Result<Option<String>, String> + Send + Sync);
 pub type HlHook<'a> = &'a (dyn Fn(&str, &str, HlMode) -> Result<Option<String>, String> + Send + Sync);
@@ -27,8 +23,7 @@ pub struct HtmlExportOptions<'a> {
     pub hl_fn: Option<HlHook<'a>>, pub auto_ids: bool, pub gh_ids: bool, pub cite_style: Option<CiteStyle>
 }
 
-/// Lower an MDHTML fragment to finished HTML; returns the markup and the
-/// export's warnings.
+/// Lower an MDHTML fragment to finished HTML; returns the markup and the export's warnings.
 pub fn export_html(src: &str, opts: &HtmlExportOptions) -> Result<(String, Vec<String>), String> { export_document(&import::from_mdhtml(src), opts) }
 
 /// Bake and export a semantic document; generated navigation ids are not symbolic reference targets.
@@ -82,14 +77,7 @@ fn slug(text: &str) -> String {
     if out.is_empty() { "section".to_string() } else { out }
 }
 
-/// Slug for automatic heading ids, GitHub's derivation rules, as
-/// `github-slugger` implements them. Its quirks are corpus-verified GitHub
-/// behavior, so keep them: only U+0020 hyphenates (other whitespace drops),
-/// no trim or collapse, and U+200D/U+FE0F survive to hold emoji sequences
-/// together. Uses `char::is_alphanumeric()` rather than full Unicode `Mark`
-/// tables (so non-alphabetic combining marks other than U+FE0F are dropped).
-/// An empty result mints no id (unaddressable, on GitHub too) but holds its
-/// dedupe slot, so repeats still take `-1`, `-2` in step with GitHub.
+/// Slug for automatic heading ids, GitHub's derivation rules, as `github-slugger` implements them. Its quirks are corpus-verified GitHub behavior, so keep them: only U+0020 hyphenates (other whitespace drops), no trim or collapse, and U+200D/U+FE0F survive to hold emoji sequences together. Uses `char::is_alphanumeric()` rather than full Unicode `Mark` tables (so non-alphabetic combining marks other than U+FE0F are dropped). An empty result mints no id (unaddressable, on GitHub too) but holds its dedupe slot, so repeats still take `-1`, `-2` in step with GitHub.
 fn slug_github(text: &str) -> String {
     let keep = |ch: char| ch == '-' || ch == '_' || ch == '\u{200D}' || ch == '\u{FE0F}' || ch.is_alphanumeric();
     text.to_lowercase().chars().filter(|&c| c == ' ' || keep(c)).map(|c| if c == ' ' { '-' } else { c }).collect()
@@ -146,10 +134,7 @@ impl Exporter {
         }
     }
 
-    /// Ids for headings without one: `slug` rules, or `slug_github` on the
-    /// verbatim text with `gh_ids`, since GitHub keeps leading and doubled
-    /// spaces significant. `-1` suffixes on duplicates; explicit ids join
-    /// duplicate detection and win.
+    /// Ids for headings without one: `slug` rules, or `slug_github` on the verbatim text with `gh_ids`, since GitHub keeps leading and doubled spaces significant. `-1` suffixes on duplicates; explicit ids join duplicate detection and win.
     fn auto_ids(&mut self, els: &[NodeId], opts: &HtmlExportOptions) {
         let mut taken: HashSet<String> = els.iter().filter_map(|&e| self.dom.attr(e, "id").map(str::to_string)).collect();
         for i in 0..self.heads.len() {
@@ -167,8 +152,7 @@ impl Exporter {
         }
     }
 
-    /// Namespace ids under `id_prefix`, plus links to in-fragment ids
-    /// (`data-id` already holds each authored id, unprefixed).
+    /// Namespace ids under `id_prefix`, plus links to in-fragment ids (`data-id` already holds each authored id, unprefixed).
     fn prefix_ids(&mut self, els: &[NodeId], refs: &HashSet<NodeId>, opts: &HtmlExportOptions) {
         if opts.id_prefix.is_empty() && opts.fn_salt.is_empty() { return; }
         let ids: HashSet<String> = els.iter().filter_map(|&e| self.dom.attr(e, "id").map(str::to_string)).collect();
@@ -183,8 +167,7 @@ impl Exporter {
         }
     }
 
-    /// Lower a `colwidths` attribute to a colgroup; `fr` values share the
-    /// width remaining after fixed lengths.
+    /// Lower a `colwidths` attribute to a colgroup; `fr` values share the width remaining after fixed lengths.
     fn colgroup(&mut self, el: NodeId) -> Result<(), String> {
         let toks: Vec<String> =
             self.dom.remove_attr(el, "colwidths").unwrap().expect("caller checked colwidths").split_whitespace().map(str::to_string).collect();
@@ -213,10 +196,7 @@ impl Exporter {
         Ok(())
     }
 
-    /// Lower a table `width` attribute to an inline style width. Runs after
-    /// `colgroup`, and appends last into any existing style, so an explicit
-    /// width beats `colwidths`' `width:100%`. A bare number means px,
-    /// mirroring image widths; an invalid value stays as a visible attribute.
+    /// Lower a table `width` attribute to an inline style width. Runs after `colgroup`, and appends last into any existing style, so an explicit width beats `colwidths`' `width:100%`. A bare number means px, mirroring image widths; an invalid value stays as a visible attribute.
     fn table_width(&mut self, el: NodeId) {
         let Some(w) = self.dom.attr(el, "width").map(str::to_string) else { return };
         let val = if w.parse::<f64>().is_ok() { format!("{w}px") } else { w };

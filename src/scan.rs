@@ -3,9 +3,7 @@ pub struct Balance { pub open: char, pub close: char, pub quoted: bool, pub esca
 
 impl Balance { pub const fn new(open: char, close: char) -> Self { Self { open, close, quoted: true, escaped: true } } }
 
-/// Find `close` while ignoring it inside balanced delimiters and optionally
-/// inside ordinary single/double-quoted strings. Returns the byte position at
-/// which `close` begins.
+/// Find `close` while ignoring it inside balanced delimiters and optionally inside ordinary single/double-quoted strings. Returns the byte position at which `close` begins.
 pub fn balanced_end(src: &str, start: usize, close: &str, balance: Balance) -> Option<usize> {
     let mut depth = 0usize;
     let mut quote = None;
@@ -33,8 +31,7 @@ pub fn find_unescaped(src: &str, mut start: usize, needle: &str) -> Option<usize
     None
 }
 
-/// Memoizes the earliest starting point from which a forward closer search
-/// failed, preventing repeated unclosed openers from rescanning to end of input.
+/// Memoizes the earliest starting point from which a forward closer search failed, preventing repeated unclosed openers from rescanning to end of input.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FailedScan(Option<usize>);
 

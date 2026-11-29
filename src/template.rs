@@ -1,8 +1,7 @@
 use crate::scan::{Balance, balanced_end};
 use crate::{TemplateDelimiter, TemplateForm};
 
-/// A token's classified kind. `Unknown` is a fact (unregistered sigil, empty
-/// body, or sigil without a name), not an error: policy lives in the engine.
+/// A token's classified kind. `Unknown` is a fact (unregistered sigil, empty body, or sigil without a name), not an error: policy lives in the engine.
 pub use crate::ast::TokenKind;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,12 +35,8 @@ fn scan(src: &str, start: usize, delimiter: &TemplateDelimiter) -> Option<(Templ
     ))
 }
 
-/// Classify a token body against a delimiter's sigil registration. With no
-/// sigils every body is an opaque var. With sigils, the trimmed body is
-/// `[sigil] name`: a registered sigil prefix picks the kind and the rest is the
-/// name; a bare name (or `.`, the implicit iterator) is a var; anything else
-/// (unregistered sigil, empty body, sigil without a name) is `Unknown`, left
-/// for the engine to judge.
+/// Classify a token body against a delimiter's sigil registration. With no sigils every body is an opaque var. With sigils, the trimmed body is
+/// `[sigil] name`: a registered sigil prefix picks the kind and the rest is the name; a bare name (or `.`, the implicit iterator) is a var; anything else (unregistered sigil, empty body, sigil without a name) is `Unknown`, left for the engine to judge.
 fn classify(body: &str, sigils: Option<&(String, String, String)>) -> (TokenKind, String) {
     let t = body.trim();
     let Some((open, inverted, close)) = sigils else { return (TokenKind::Var, t.to_string()) };
@@ -57,16 +52,10 @@ fn classify(body: &str, sigils: Option<&(String, String, String)>) -> (TokenKind
     (TokenKind::Var, t.to_string())
 }
 
-/// Raw-text elements whose content the WHATWG parser never treats as markup;
-/// template scanning skips their content along with tag internals and comments.
+/// Raw-text elements whose content the WHATWG parser never treats as markup; template scanning skips their content along with tag internals and comments.
 const RAW_TEXT_TAGS: [&str; 9] = ["title", "textarea", "style", "xmp", "iframe", "noembed", "noframes", "script", "plaintext"];
 
-/// Template tokens in the text between tags of raw HTML. Tag internals
-/// (including attribute values), comments, CDATA sections, declarations, and
-/// raw-text element content stay opaque. `row` on each token records whether
-/// the last real tag before it was table furniture (an open
-/// `table`/`tbody`/`thead`/`tfoot` or a close `tr`/`thead`/`tbody`/`tfoot`),
-/// i.e. the token sits between rows; comments and CDATA do not affect it.
+/// Template tokens in the text between tags of raw HTML. Tag internals (including attribute values), comments, CDATA sections, declarations, and raw-text element content stay opaque. `row` on each token records whether the last real tag before it was table furniture (an open `table`/`tbody`/`thead`/`tfoot` or a close `tr`/`thead`/`tbody`/`tfoot`), i.e. the token sits between rows; comments and CDATA do not affect it.
 pub(crate) fn html_tokens(src: &str, delimiters: &[TemplateDelimiter]) -> Vec<HtmlToken> {
     let mut out = Vec::new();
     if delimiters.is_empty() { return out; }
@@ -88,11 +77,7 @@ pub(crate) fn html_tokens(src: &str, delimiters: &[TemplateDelimiter]) -> Vec<Ht
     out
 }
 
-/// How the markup construct at `i` affects between-rows state: `None` for
-/// comments, CDATA, declarations, and bare `<` (no effect), else
-/// `Some(row)` from the tag: an open `table`/`tbody`/`thead`/`tfoot` or a
-/// close `tr`/`thead`/`tbody`/`tfoot` puts following text between rows, and
-/// any other tag takes it out.
+/// How the markup construct at `i` affects between-rows state: `None` for comments, CDATA, declarations, and bare `<` (no effect), else `Some(row)` from the tag: an open `table`/`tbody`/`thead`/`tfoot` or a close `tr`/`thead`/`tbody`/`tfoot` puts following text between rows, and any other tag takes it out.
 fn row_state_at(src: &str, i: usize) -> Option<bool> {
     let rest = &src[i + 1..];
     if rest.starts_with("!--") || rest.starts_with("![CDATA[") || rest.starts_with(['!', '?']) { return None; }
@@ -102,8 +87,7 @@ fn row_state_at(src: &str, i: usize) -> Option<bool> {
     Some(tracked.iter().any(|name| starts_with_tag_name(rest, name)))
 }
 
-/// Advance past the markup construct starting with the `<` at `i`, or past the
-/// bare `<` when nothing tag-like follows.
+/// Advance past the markup construct starting with the `<` at `i`, or past the bare `<` when nothing tag-like follows.
 fn skip_markup(src: &str, i: usize) -> usize {
     let rest = &src[i + 1..];
     if rest.starts_with("!--") { return find_from(src, i + 4, "-->").map_or(src.len(), |j| j + 3); }
@@ -124,8 +108,7 @@ fn skip_markup(src: &str, i: usize) -> usize {
 
 fn raw_text_tag(rest: &str) -> Option<&'static str> { RAW_TEXT_TAGS.iter().copied().find(|name| starts_with_tag_name(rest, name)) }
 
-/// ASCII-case-insensitive tag-name prefix test, byte-wise: `rest` may cut into
-/// multi-byte text (e.g. a literal `</…>`), where a str slice would panic.
+/// ASCII-case-insensitive tag-name prefix test, byte-wise: `rest` may cut into multi-byte text (e.g. a literal `</…>`), where a str slice would panic.
 fn starts_with_tag_name(rest: &str, name: &str) -> bool {
     let b = rest.as_bytes();
     b.len() >= name.len() && b[..name.len()].eq_ignore_ascii_case(name.as_bytes()) && !b.get(name.len()).is_some_and(|c| c.is_ascii_alphanumeric())

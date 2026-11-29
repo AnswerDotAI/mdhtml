@@ -54,11 +54,7 @@ pub fn number_headings(document: &Document, explicit: Option<NumberHeadings>) ->
     Ok(ReferenceIndex::new(document, None, explicit, None)?.number_headings)
 }
 
-/// The built-in `{lvlText: numFmt}` heading numbering schemes, in level order.
-/// Level 0 is the h1 document title: its empty lvlText shows no number, and
-/// bumping it resets every level below (Word's own rule), so `%2` is the h2
-/// counter and a file holding several documents, each opening with an h1,
-/// numbers each of them from 1.
+/// The built-in `{lvlText: numFmt}` heading numbering schemes, in level order. Level 0 is the h1 document title: its empty lvlText shows no number, and bumping it resets every level below (Word's own rule), so `%2` is the h2 counter and a file holding several documents, each opening with an h1, numbers each of them from 1.
 pub fn schemes() -> Vec<(&'static str, Vec<(String, String)>)> {
     let decimal = (0..7)
         .map(|i| ((2..=i + 1).map(|j| format!("%{j}.")).collect::<String>(), "decimal".to_string())) // "", "%2.", "%2.%3.": the trailing-dot caption form every corpus contract uses
@@ -101,8 +97,7 @@ fn ref_variant(tokens: &HashSet<String>) -> String {
     VARIANTS.iter().find(|v| tokens.contains(**v)).map(|v| v.to_string()).unwrap_or_else(|| "full".to_string())
 }
 
-/// Per-item `(separator, prefix?, plural?)` for a `data-refs` group: one
-/// pluralized prefix for a same-type group, per-item prefixes for mixed.
+/// Per-item `(separator, prefix?, plural?)` for a `data-refs` group: one pluralized prefix for a same-type group, per-item prefixes for mixed.
 fn group_plan(types: &[&str], individual: bool) -> Vec<(&'static str, bool, bool)> {
     let n = types.len();
     let mixed = individual || types.iter().collect::<HashSet<_>>().len() > 1;
@@ -112,8 +107,7 @@ fn group_plan(types: &[&str], individual: bool) -> Vec<(&'static str, bool, bool
     }).collect()
 }
 
-/// Decoded payload of an MDHTML raw-data script as `(payload, warning)`, one
-/// side `None`.
+/// Decoded payload of an MDHTML raw-data script as `(payload, warning)`, one side `None`.
 pub fn decode_raw(payload: &str, encoding: Option<&str>) -> (Option<String>, Option<String>) {
     match encoding {
         None => (Some(payload.to_string()), None),
@@ -160,9 +154,7 @@ fn format_num(fmt: &str, n: u32) -> String {
 pub struct HeadingNums { pub scheme: Vec<(String, String)>, pub counts: Vec<u32> }
 
 impl HeadingNums {
-    /// Build from explicit `(lvlText, numFmt)` pairs in level order,
-    /// validating formats and `%k` references eagerly (the Python original
-    /// failed lazily at display time).
+    /// Build from explicit `(lvlText, numFmt)` pairs in level order, validating formats and `%k` references eagerly (the Python original failed lazily at display time).
     pub fn new(scheme: Vec<(String, String)>) -> Result<HeadingNums, String> {
         let len = scheme.len();
         for (lvl_text, fmt) in &scheme {
@@ -179,8 +171,7 @@ impl HeadingNums {
             .ok_or_else(|| format!("unknown numbering scheme '{name}'"))
     }
 
-    /// Advance level `lvl` (0-based), resetting deeper levels; returns the
-    /// display number, or `None` beyond the scheme.
+    /// Advance level `lvl` (0-based), resetting deeper levels; returns the display number, or `None` beyond the scheme.
     pub fn bump(&mut self, lvl: usize) -> Option<String> {
         if lvl >= self.counts.len() { return None; }
         self.counts[lvl] += 1;
@@ -188,8 +179,7 @@ impl HeadingNums {
         Some(self.display(lvl))
     }
 
-    /// The number as shown at a level-`lvl` heading: its lvlText with each
-    /// `%k` formatted per level k's numFmt.
+    /// The number as shown at a level-`lvl` heading: its lvlText with each `%k` formatted per level k's numFmt.
     pub fn display(&self, lvl: usize) -> String {
         let text = &self.scheme[lvl].0;
         let mut out = String::new();
@@ -204,9 +194,7 @@ impl HeadingNums {
         out
     }
 
-    /// Word-style full context: ancestor displays concatenated, unless
-    /// `lvl`'s own lvlText already includes them (it carries `%2`, the top
-    /// visible counter).
+    /// Word-style full context: ancestor displays concatenated, unless `lvl`'s own lvlText already includes them (it carries `%2`, the top visible counter).
     pub fn full(&self, lvl: usize) -> String { if self.scheme[lvl].0.contains("%2") { return self.display(lvl); } (0..=lvl).map(|i| self.display(i)).collect() }
 }
 
@@ -640,8 +628,7 @@ impl Baker<'_> {
     }
 }
 
-/// JS rendering each MDHTML math carrier in place with KaTeX. `xtra` is
-/// extra `katex.render` options, pre-serialized as `, key: value` pairs.
+/// JS rendering each MDHTML math carrier in place with KaTeX. `xtra` is extra `katex.render` options, pre-serialized as `, key: value` pairs.
 pub fn math_js(func: Option<&str>, xtra: &str) -> String {
     let body = format!(
         "o => {{ for (const el of o.querySelectorAll('span.math:not([data-mathed]), div.math:not([data-mathed])')) {{ \
@@ -651,9 +638,7 @@ pub fn math_js(func: Option<&str>, xtra: &str) -> String {
     match func { Some(f) => format!("const {f} = {body};"), None => format!("({body})(document);") }
 }
 
-/// CSS for the dialect's own markup conventions, which no generic stylesheet
-/// knows: the template-token pills (`mdhtml.mustache.mustache_pill` and kin emit `.tmpl-tok` spans), plus, with
-/// `preview`, markers for the cross-reference links and definition sites of an
+/// CSS for the dialect's own markup conventions, which no generic stylesheet knows: the template-token pills (`mdhtml.mustache.mustache_pill` and kin emit `.tmpl-tok` spans), plus, with `preview`, markers for the cross-reference links and definition sites of an
 /// `ids`-mode export.
 pub fn dialect_css(preview: bool) -> String {
     let mut css = String::from(TMPL_CSS);
