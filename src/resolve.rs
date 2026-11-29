@@ -1,9 +1,7 @@
 //! Shared reference grammar, numbering, raw-payload decoding, and target resolution.
 
-#[cfg(feature = "dom")]
-use crate::import;
-#[cfg(feature = "dom")]
-use fast5ever::{Dom, NodeId};
+#[cfg(feature = "dom")] use crate::import;
+#[cfg(feature = "dom")] use fast5ever::{Dom, NodeId};
 use std::collections::{HashMap, HashSet};
 use std::mem;
 
@@ -75,8 +73,7 @@ pub fn reftypes() -> Vec<(&'static str, (&'static str, &'static str))> {
 }
 
 const VARIANTS: [&str; 4] = ["page", "text", "leaf", "rel"];
-#[cfg(feature = "dom")]
-pub(crate) const HEADS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
+#[cfg(feature = "dom")] pub(crate) const HEADS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
 
 fn quoted_list(mut items: Vec<&String>) -> String {
     items.sort();

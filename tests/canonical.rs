@@ -1,5 +1,4 @@
-#[cfg(feature = "dom")]
-use mdhtml::export_html::{HlMode, HtmlExportOptions, export_html};
+#[cfg(feature = "dom")] use mdhtml::export_html::{HlMode, HtmlExportOptions, export_html};
 use mdhtml::{Options, parse, render, render_md};
 
 #[test]

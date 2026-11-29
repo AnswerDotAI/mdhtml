@@ -1,4 +1,7 @@
-"Markdown viewer: `md2html`'s page plus a small JS layer - theme picker, sticky contents, copy buttons, collapsible sections. Also renders `.ipynb` notebooks, including solveit dialogs."
+"""Browser Markdown and notebook viewer CLI (`viewmd`) adding a theme picker, sticky table of contents, copy buttons, and collapsible sections.
+"""
+# - order: 9
+# - title: Browser viewer CLI (viewmd)
 import json, webbrowser
 from pathlib import Path
 from typing import Annotated
@@ -19,6 +22,8 @@ from ._cli import parse_args, read_src
 from . import meta_table
 from .md2html import CACHE, HlMode, NumMode, RefsMode, _code_wrap, _inline_imgs, page
 
+__all__ = ["main"]
+
 TYPROSE = "https://cdn.jsdelivr.net/npm/typrose@0.2.2/typrose.css"
 THEMES = [("VS Code", "vscode_light", "vscode_dark"), ("Xcode", "xcode_light", "xcode_dark"), ("One", "onelight", "onedark"), ("Rose Pine", "rosepine_dawn", "rosepine_moon"), ("Modus", "modus_operandi", "modus_vivendi")]
 
@@ -34,7 +39,7 @@ def _copy_wrap(html, lang, text):
     return f'<div class="vm-code">{html}<button class="vm-copy" type="button">Copy</button></div>'
 
 
-def assets():
+def _assets():
     "The viewer's stylesheet, controls, and script, as one blob appended to the page body"
     hl = "".join(_fastpylight().theme_css(t, f'[data-hl="{t}"] pre code') for _, lt, dk in THEMES for t in (lt, dk))
     opts = "".join(f'<option value="{lbl}">{lbl}</option>' for lbl, _, _ in THEMES)
@@ -82,7 +87,7 @@ def main(
     base = Path(file).resolve().parent if file else Path.cwd()
     if src.meta: html = meta_table(src.meta) + html
     title = src.meta.get("title") or (Path(file).stem if file else "mdhtml")
-    res = page(_inline_imgs(html, base) + assets(), title=title, preview=refs != RefsMode.resolve,
+    res = page(_inline_imgs(html, base) + _assets(), title=title, preview=refs != RefsMode.resolve,
         head=[f'<link rel="stylesheet" href="{TYPROSE}">', *(_head_section(f) for f in head or ())])
     dest = CACHE / f"{title}.html"
     dest.mk_write(res)

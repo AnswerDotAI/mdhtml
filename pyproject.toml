@@ -38,6 +38,9 @@ dev = ["fastship>=0.1.5", "maturin~=1.0", "mdhtml[test]"]
 [project.entry-points.fastaudit_safe_native]
 mdhtml = "mdhtml"
 
+[project.entry-points.nbdev]
+mdhtml = "mdhtml._modidx:d"
+
 [tool.maturin]
 manifest-path = "py/Cargo.toml"
 python-source = "python"
@@ -58,3 +61,6 @@ branch = "main"
 [tool.fastws]
 js-packages = ["lite"]
 wasm-package = { name = "@answerdotai/mdhtml", path = "wasm/pkg" }
+
+[tool.docs]
+exclude = ["api/mdhtml.md", "api/tools.md"]

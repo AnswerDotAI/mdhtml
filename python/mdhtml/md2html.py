@@ -1,4 +1,7 @@
-"Command-line interface rendering Markdown to a finished HTML page, in a browser or to a file."
+"""Command-line interface (`md2html`) and HTML5 page wrapper for rendering Markdown to standalone HTML pages.
+"""
+# - order: 8
+# - title: HTML page CLI (md2html)
 import sys, webbrowser
 from html import escape
 from pathlib import Path
@@ -14,6 +17,8 @@ from .export import _fastpylight
 from .mustache import MUSTACHE, mustache_pill
 from fast5ever import Element
 from ._cli import parse_args, read_src
+
+__all__ = ["page", "main"]
 
 RefsMode = str_enum('RefsMode', 'ids', 'lenient', 'resolve')
 HlMode = str_enum('HlMode', 'spans', 'api', 'off')
@@ -52,8 +57,16 @@ def _code_wrap(html, lang, text):
 
 
 
-def page(body, title="mdhtml", theme="vscode_light", dark_theme="vscode_dark", preview=False, math=True, head=()):
-    "A standalone HTML page around an exported `body` fragment, with the assets its features need; `head` chunks (`<style>`, `<script>`, `<link>`, ...) are inserted verbatim at the end of `<head>`"
+def page(
+    body: str,                        # Exported HTML body fragment (e.g. from `mdhtml2html`)
+    title: str = "mdhtml",            # HTML `<title>` text
+    theme: str = "vscode_light",      # Light-mode `fastpylight` theme name
+    dark_theme: str = "vscode_dark",  # Dark-mode `fastpylight` theme name
+    preview: bool = False,            # Include preview dialect CSS rules?
+    math: bool = True,                # Load KaTeX CSS/JS and `math_js()` for math rendering?
+    head: tuple[str, ...] = (),       # Extra verbatim `<style>`, `<script>`, or `<link>` strings for `<head>`
+) -> str:                             # Complete standalone HTML5 document
+    "Wrap an exported HTML `body` fragment in a standalone HTML5 page with dialect CSS, syntax theme CSS, and optional KaTeX and Mermaid scripts."
     hl = "".join(f"@media (prefers-color-scheme: {m}) {{\n{_fastpylight().theme_css(t, 'pre code')}}}\n" for m, t in (("light", theme), ("dark", dark_theme)))
     css = PAGE_CSS + dialect_css(preview=preview) + hl
     katex = (f'<link rel="stylesheet" href="{KATEX}/katex.min.css">\n'

@@ -1,7 +1,17 @@
-"""Template fill and render: the engine for the mdhtml template dialect.
+r"""Parse, fill, and instantiate Mustache-style Markdown and notebook templates.
 
-The semantics are mustache's data dispatch, spelled by `TemplateDelimiter` sigils: the type of a range's value decides conditional, iteration, and scoping; templates are inert data and nothing declarative executes. Evaluation operates on source text located by the parser (the MDHTML tree is representation only); its one tree consultation is legality: a range is legal exactly when its open and close markers are siblings in the parsed MDHTML DOM. Substituted values are re-rendered recursively (depth-capped), so a filled document is simply a document; a marker inside a value can only pair within that value. Output text is newline-normalized. `tokens` is the shared inventory every template tool builds on (fill, previews, docx field binding); `fill_md` is pure text to text; `instantiate` adds data gathering (frontmatter `formdata:` from the shared native splitter and string-preserving YAML loader: structure kept, every scalar a `str` except `true`/`True`/`false`/`False`, which are `bool`) and the one execution point for `{python}` blocks (an `execnb` shell, from the `fill` extra: IPython last-expression semantics, `_repr_markdown_` preferred over `str()`, stdout discarded). Dialog templates (`instantiate_nb`) run code opt-in:
-only cells marked `#| eval: true` participate (all but `eval: false` cells when the dialog's own frontmatter says `eval: true`), and a cell that doesn't participate contributes nothing to the document, not even its stored outputs. Trust model: scanning and previewing untrusted templates is safe; `instantiate` runs a template's code, so instantiating one is trusting it, and the execution surface is exactly the participating cells; data from untrusted sources must be sanitized upstream, since a value containing `{{other_field}}` resolves against the data (injected code never runs). A literal `{{` in prose belongs in a backtick code span, which the scanner never enters."""
+Template evaluation follows Mustache data dispatch spelled by `TemplateDelimiter` sigils (the value's type selects conditional, iteration, or scoping; declarative tokens never execute). A range is legal when its open and close markers are siblings in the parsed MDHTML DOM, and substituted values re-render recursively up to a depth cap.
+
+```{python}
+src = "Hello {{name}}:\n\n{{#items}}\n- {{.}}\n{{/items}}\n"
+assert len(tokens(src)) == 4
+assert fill_md(src, {"name": "Ada", "items": ["parse", "export"]}) == "Hello Ada:\n\n- parse\n- export\n"
+```
+
+`tokens` inventories every template token in document order; `fill_md` is a pure text-to-text renderer; `instantiate` loads frontmatter `formdata:` (preserving scalars as `str` except booleans) and executes `{python}` blocks in a shared `execnb` shell (`mdhtml[fill]`); `instantiate_nb` runs participating `#| eval: true` code cells of a notebook or dialog `.ipynb`. Scanning and previewing untrusted templates is safe, whereas `instantiate` and `instantiate_nb` execute participating code. Strict mode (`strict=True`) raises `ValueError` on missing/unused fields or ill-formed ranges; executing `{python}` blocks without `execnb` raises `ImportError`.
+"""
+# - order: 5
+# - title: Templates and filling
 import yaml, sys
 from bisect import bisect_left
 from dataclasses import astuple, is_dataclass
@@ -243,8 +253,10 @@ def _frontmatter(src):
     return (yaml.load(payload, Loader=strloader()) or {}) if payload else {}, body
 
 
-def frontmatter_data(src):
-    "The `formdata:` mapping from a leading frontmatter block: real YAML, structure kept, scalars `str` (bools excepted)."
+def frontmatter_data(
+    src: str, # Markdown source text with optional leading YAML frontmatter
+) -> dict:    # `formdata:` mapping (structure preserved; scalars kept as `str` except `bool`), or `{}`
+    "Extract the `formdata:` mapping from a leading YAML frontmatter block with string-preserving scalars."
     meta, _ = _frontmatter(src)
     fd = meta.get("formdata")
     return fd if isinstance(fd, dict) else {}

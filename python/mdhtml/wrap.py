@@ -1,10 +1,15 @@
-"Syntax-aware Markdown paragraph wrapping."
+"""Syntax-aware Markdown paragraph wrapping CLI (`mdhtml-wrap`).
+"""
+# - order: 11
+# - title: Paragraph wrapping CLI (mdhtml-wrap)
 import os, shutil, sys, tempfile
 from pathlib import Path
 
 from fastcore.script import call_parse
 
 from . import wrap_md
+
+__all__ = ["main"]
 
 
 def _replace(path, text, backup=None):

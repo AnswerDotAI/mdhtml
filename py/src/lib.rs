@@ -19,11 +19,13 @@ type TemplateArg = (String, String, String, Option<(String, String)>, String, Op
 /// Frontmatter key/value pairs in source order.
 type Meta = Vec<(String, String)>;
 
+/// Immutable semantic document parsed from `md`, MediaWiki, or MDHTML, shared by all exporters.
 #[pyclass(frozen, name = "Document", module = "mdhtml._native")]
 struct PyDocument { doc: Document }
 
 #[pymethods]
 impl PyDocument {
+    /// Parse canonical `mdhtml` into a `Document`, attaching optional `frontmatter` and `warnings`.
     #[staticmethod]
     #[pyo3(signature = (mdhtml, frontmatter="", warnings=None))]
     fn from_mdhtml(mdhtml: &str, frontmatter: &str, warnings: Option<Vec<String>>) -> Self {
@@ -32,25 +34,32 @@ impl PyDocument {
         doc.diagnostics.splice(0..0, warnings.unwrap_or_default().into_iter().map(|w| Diagnostic::warning("source", w)));
         Self { doc }
     }
+    /// Top-level semantic block dicts in document order.
     #[getter]
     fn blocks(&self, py: Python<'_>) -> PyResult<Vec<Py<PyDict>>> { block_nodes(py, &self.doc.blocks) }
+    /// Mapping of footnote label to list of parsed block dicts.
     #[getter]
     fn footnotes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let notes = PyDict::new(py);
         for note in &self.doc.footnotes { notes.set_item(&note.label, block_nodes(py, &note.blocks)?)?; }
         Ok(notes)
     }
+    /// Raw leading YAML frontmatter string, or `''` when absent.
     #[getter]
     fn frontmatter(&self) -> &str { &self.doc.frontmatter }
+    /// Leading frontmatter key/value metadata dict.
     #[getter]
     fn meta(&self) -> HashMap<String, String> { self.doc.meta().into_iter().collect() }
+    /// Parse and resolution warning messages collected for this document.
     #[getter]
     fn warnings(&self) -> Vec<String> { self.doc.diagnostics.iter().map(ToString::to_string).collect() }
+    /// Return a copy with URLs rewritten by `rewrite(url, is_image)` (return `None` to keep a URL unchanged).
     fn map_urls(&self, rewrite: &Bound<'_, PyAny>) -> PyResult<Self> {
         let mut doc = self.doc.clone();
         doc.map_urls(&mut |url, image| rewrite.call1((url, image))?.extract::<Option<String>>())?;
         Ok(Self { doc })
     }
+    /// Build a `ReferenceIndex` for this document without mutating or baking it.
     #[pyo3(signature = (reftypes=None, number_headings=None, cite_style=None))]
     fn index(
         &self, reftypes: Option<HashMap<String, (String, String)>>, number_headings: Option<&Bound<'_, PyAny>>, cite_style: Option<&str>
@@ -70,6 +79,7 @@ impl PyDocument {
         doc.diagnostics.extend(warnings.into_iter().map(|w| Diagnostic::warning("reference", w)));
         Ok((Self { doc }, PyReferenceIndex { inner }))
     }
+    /// Return a new `Document` with cross-references, numbering, captions, and citations resolved in place (`refs` is `'resolve'`, `'ids'`, or `'lenient'`).
     #[pyo3(signature = (reftypes=None, number_headings=None, refs="resolve", links=true, cite_style=None))]
     fn bake(
         &self, py: Python<'_>, reftypes: Option<HashMap<String, (String, String)>>, number_headings: Option<&Bound<'_, PyAny>>, refs: &str, links: bool,
@@ -81,6 +91,7 @@ impl PyDocument {
         doc.diagnostics.extend(warnings.into_iter().map(|w| Diagnostic::warning("reference", w)));
         Ok(Self { doc })
     }
+    /// Render this document to canonical MDHTML, optionally transforming nodes through `callbacks` keyed by node type.
     #[pyo3(signature = (callbacks=None))]
     fn mdhtml(&self, py: Python<'_>, callbacks: Option<&Bound<'_, PyDict>>) -> PyResult<String> {
         let Some(callbacks) = callbacks else { return Ok(canonical_mdhtml(&render_document(&self.doc))); };
@@ -97,6 +108,7 @@ impl PyDocument {
         if let Some(error) = error.into_inner() { return Err(error); }
         result.map(|html| canonical_mdhtml(&html)).map_err(vr)
     }
+    /// Serialize this document to `md` (or GitHub Markdown when `gfm=True`), passing through `raw` formats and rendering template operations via `tmpl`.
     #[pyo3(signature = (gfm=false, raw=None, tmpl=None))]
     fn markdown(&self, py: Python<'_>, gfm: bool, raw: Option<Vec<String>>, tmpl: Option<Bound<'_, PyAny>>) -> PyResult<String> {
         let error = RefCell::new(None);
@@ -116,11 +128,13 @@ impl PyDocument {
     }
 }
 
+/// Cross-reference, citation, and heading-numbering index computed from a `Document`.
 #[pyclass(frozen, name = "ReferenceIndex", module = "mdhtml._native")]
 struct PyReferenceIndex { inner: ReferenceIndex }
 
 #[pymethods]
 impl PyReferenceIndex {
+    /// Active heading numbering scheme (`None`, `False`, scheme name, or `{lvlText: numFmt}` dict).
     #[getter]
     fn number_headings(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(match &self.inner.number_headings {
@@ -134,8 +148,10 @@ impl PyReferenceIndex {
             }
         })
     }
+    /// Mapping of reference type prefixes (such as `'sec'`, `'fig'`, `'tbl'`) to `(singular, plural)` labels.
     #[getter]
     fn reftypes(&self) -> HashMap<String, (String, String)> { self.inner.reftypes.clone() }
+    /// Mapping of target ids to target metadata dicts (kind, title, number, text).
     #[getter]
     fn targets<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let targets = PyDict::new(py);
@@ -145,7 +161,9 @@ impl PyReferenceIndex {
         }
         Ok(targets)
     }
+    /// Validate a single `reference` dict against this index, raising `ValueError` on unresolved or invalid targets.
     fn validate(&self, reference: &Bound<'_, PyDict>) -> PyResult<()> { self.inner.validate(&reference_from_py(reference)?).map_err(vr) }
+    /// Plan how a reference group `items` renders into inline nodes and native `reference_field` dicts.
     fn plan(&self, py: Python<'_>, items: Vec<Bound<'_, PyDict>>) -> PyResult<Vec<Py<PyDict>>> {
         let items = items.iter().map(reference_from_py).collect::<PyResult<Vec<_>>>()?;
         let (parts, _) = self.inner.plan(&items, RefsMode::Resolve).map_err(vr)?;
@@ -162,6 +180,7 @@ impl PyReferenceIndex {
             }
         }).collect()
     }
+    /// Resolved citation style (`'author-year'` or `'numeric'`).
     #[getter]
     fn cite_style(&self) -> &'static str { match self.inner.cite_style { CiteStyle::AuthorYear => "author-year", CiteStyle::Numeric => "numeric" } }
     /// A reference group resolved to inline nodes in `resolve` mode: plain text, or links with `links=True`.
@@ -184,6 +203,7 @@ fn canonical_mdhtml(html: &str) -> String { mdhtml::fast5ever::parse_fragment(ht
 #[pyfunction]
 fn frontmatter_meta(src: &str) -> Meta { frontmatter::extract(&src.replace("\r\n", "\n").replace('\r', "\n")).map(|(m, _)| m).unwrap_or_default() }
 
+/// Split leading YAML frontmatter from `src`, returning `(payload, body)` with normalized `\n` line endings.
 #[pyfunction]
 fn split_frontmatter(src: &str) -> (String, String) {
     let source = src.replace("\r\n", "\n").replace('\r', "\n");
@@ -211,6 +231,7 @@ fn parse_md(
 /// Render canonical MDHTML as deterministic `md` dialect source.
 fn mdhtml2md(py: Python<'_>, mdhtml: &str) -> PyResult<String> { guard("rendering MDHTML as Markdown", || py.detach(|| mdhtml::mdhtml2md(mdhtml))) }
 
+/// Reflow `markdown` paragraphs to `width` columns without altering non-prose blocks; `width=None` unwraps paragraphs onto single lines.
 #[pyfunction]
 #[pyo3(signature = (markdown, width=None))]
 fn wrap_md(py: Python<'_>, markdown: &str, width: Option<usize>) -> PyResult<String> {
@@ -254,13 +275,13 @@ fn md_chunks_structural_batch(py: Python<'_>, markdown: Vec<PyBackedStr>, target
     })
 }
 
+/// Parse MediaWiki `wikitext` into an immutable semantic `Document`.
 #[pyfunction]
 fn parse_wiki(py: Python<'_>, wikitext: &str) -> PyResult<PyDocument> {
     Ok(PyDocument { doc: guard("parsing wikitext", || py.detach(|| mdhtml::parse_wikitext(wikitext)))? })
 }
 
-/// Run a panic-prone pure-Rust render step, converting any panic into a clean `RuntimeError` rather than aborting the interpreter or surfacing pyo3's
-/// `BaseException`-derived `PanicException`. The default panic hook still logs the panic location to stderr, which is what you want when reporting the bug.
+/// Run a panic-prone pure-Rust render step, converting any panic into a clean `RuntimeError` rather than aborting the interpreter or surfacing pyo3's `BaseException`-derived `PanicException`. The default panic hook still logs the panic location to stderr, which is what you want when reporting the bug.
 fn guard<T>(what: &str, f: impl FnOnce() -> T) -> PyResult<T> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| PyRuntimeError::new_err(format!("internal error in mdhtml while {what} (this is a bug, please report it)")))
 }
@@ -418,18 +439,17 @@ fn reftypes<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
 #[pyo3(signature = (func, xtra))]
 fn math_js(func: Option<&str>, xtra: &str) -> String { resolve::math_js(func, xtra) }
 
+/// Return the dialect stylesheet CSS for rendered MDHTML pages; set `preview=True` to include preview styles.
 #[pyfunction]
 #[pyo3(signature = (preview=false))]
 fn dialect_css(preview: bool) -> String { resolve::dialect_css(preview) }
 
-/// Classed-span inner HTML highlighting `src` as the `md` dialect itself:
-/// the same shape `hl='spans'` produces for code languages, using the theme scopes documented in `highlight.rs`.
+/// Return classed-span inner HTML highlighting `src` as the `md` dialect itself, matching `hl='spans'` theme scopes.
 #[pyfunction]
 #[pyo3(signature = (src, class_prefix="hl-"))]
 fn highlight_md(src: &str, class_prefix: &str) -> String { mdhtml::highlight_md(src, class_prefix) }
 
-/// Heading numbering per a `{lvlText: numFmt}` scheme (Word semantics):
-/// `bump` at each heading, then read its display or full-context number.
+/// Heading numbering per a `{lvlText: numFmt}` scheme (Word semantics): `bump` at each heading, then read its display or full-context number.
 #[pyclass(subclass, module = "mdhtml._native")]
 struct HeadingNums { inner: resolve::HeadingNums }
 
@@ -449,6 +469,7 @@ impl HeadingNums {
     #[getter]
     fn scheme(&self) -> Vec<(String, String)> { self.inner.scheme.clone() }
 
+    /// Current heading counter per level.
     #[getter]
     fn counts(&self) -> Vec<u32> { self.inner.counts.clone() }
 

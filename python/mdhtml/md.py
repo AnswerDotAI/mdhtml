@@ -1,13 +1,29 @@
-"Export MDHTML as normalized GitHub Markdown."
+r"""Export `md` source or semantic `Document` trees as GitHub-flavored Markdown (GFM).
+
+Both `md2gfm` and `mdhtml2gfm` resolve cross-references, numbering, captions, and citations through the shared Rust index without mutating their input, retaining complete YAML frontmatter.
+
+```{python}
+gfm = md2gfm("# Intro\n\nSee [@sec-a].\n\n## Details {#sec-a}\n\nDone.")
+assert "Details" in gfm and not gfm.warnings
+```
+
+Invalid reference targets, heading-numbering schemes, or `cite_style` values raise `ValueError`.
+"""
+# - order: 3
+# - title: GitHub Markdown export
+
+from __future__ import annotations
+
 import os
-from pathlib import Path
 from hashlib import sha256
+from pathlib import Path
+from typing import Literal
+
 from fastcore.xtras import from_data_url
 
 from .export import import_mdhtml
 
-__all__ = ["md2gfm", "mdhtml2gfm"]
-
+__all__ = ["md2gfm", "mdhtml2gfm", "Md"]
 
 
 def _normalize_offsets(src: str) -> tuple[str, list[int]]:
@@ -28,22 +44,8 @@ def _normalize_offsets(src: str) -> tuple[str, list[int]]:
     return "".join(out), offsets
 
 
-class Md(str):
-    "Exported Markdown, with the export's `warnings` attached."
-
-    def __new__(cls, s, warnings):
-        self = super().__new__(cls, s)
-        self.warnings = warnings
-        return self
-
-    def __getnewargs__(self): return (str(self), self.warnings)
-
-
-
-
 class _GfmFiles:
     def __init__(self, imgdir, imgbase, link): self.imgdir, self.imgbase, self.link = imgdir, imgbase, link
-
 
     def rewrite(self, url, image):
         if image and self.imgdir is not None and (parsed := from_data_url(url)): return self._extract_img(*parsed)
@@ -57,13 +59,39 @@ class _GfmFiles:
         return Path(os.path.relpath(path, self.imgbase)).as_posix()
 
 
+def md2gfm(
+    src: str,                                       # Source text in the `md` dialect
+    dest: str | Path | None = None,                 # Optional output file path
+    reftypes: dict | None = None,                   # Override reference-type prefixes
+    number_headings: str | dict | bool | None = None,# Heading numbering scheme, `False`, or `None`
+    math: Literal["brackets", "dollars", "off"] = "brackets", # Math syntax mode
+    implicit_figures: bool = False,                 # Promote image-only paragraphs to figures?
+    templates=None,                                 # Optional `TemplateDelimiter` sequence
+    tmpl=None,                                      # Optional `(node) -> str | None` renderer for semantic operations
+    raw: tuple[str, ...] = ("md", "gfm"),           # Raw block/inline formats to pass through verbatim
+    imgdir: str | Path | None = None,               # Optional directory to extract `data:` URI images into
+    link=None,                                      # Optional `(url) -> str | None` URL rewriter
+    cite_style: Literal["author-year", "numeric"] | None = None, # Citation style (`None` inherits metadata)
+) -> Md:                                            # Exported GFM (`str` subclass) carrying `.warnings`
+    "Convert `md` source directly to GitHub-flavored Markdown through the shared `Document` representation."
+    from .parse import parse_md
+    document = parse_md(src, math=math, implicit_figures=implicit_figures, templates=templates)
+    return mdhtml2gfm(document, dest=dest, reftypes=reftypes, number_headings=number_headings, tmpl=tmpl, raw=raw, imgdir=imgdir, link=link,
+        cite_style=cite_style)
 
-def mdhtml2gfm(src, dest=None, reftypes: dict | None = None, number_headings=None, tmpl=None,
-    raw: tuple = ("md", "gfm"), imgdir=None, link=None, cite_style=None) -> Md:
-    r"""Export a Document or symbolic MDHTML as GitHub Markdown, with shared Rust numbering and reference text.
 
-    `raw` selects passthrough formats; other raw payloads are omitted. `tmpl(node)` renders semantic operations. `imgdir` extracts data-URI images. `link(url)` rewrites other URLs. Complete YAML frontmatter is retained. `cite_style` selects author-year or numeric citations; None inherits metadata, defaulting to author-year.
-    """
+def mdhtml2gfm(
+    src,                                            # `Document`, symbolic MDHTML string, or `fast5ever` DOM
+    dest: str | Path | None = None,                 # Optional output file path
+    reftypes: dict | None = None,                   # Override reference-type prefixes
+    number_headings: str | dict | bool | None = None,# Heading numbering scheme, `False`, or `None`
+    tmpl=None,                                      # Optional `(node) -> str | None` renderer for semantic operations
+    raw: tuple[str, ...] = ("md", "gfm"),           # Raw block/inline formats to pass through verbatim; others are omitted
+    imgdir: str | Path | None = None,               # Optional directory to extract `data:` URI images into
+    link=None,                                      # Optional `(url) -> str | None` URL rewriter for non-extracted URLs
+    cite_style: Literal["author-year", "numeric"] | None = None, # Citation style (`None` inherits metadata, defaulting to `'author-year'`)
+) -> Md:                                            # Exported GFM (`str` subclass) carrying `.warnings`
+    "Export a `Document` or symbolic MDHTML as GitHub-flavored Markdown with shared Rust numbering, citations, and reference text."
     document = import_mdhtml(src)
     prepared = document.bake(reftypes=reftypes, number_headings=number_headings, links=False, cite_style=cite_style)
     if imgdir is not None or link is not None:
@@ -74,10 +102,17 @@ def mdhtml2gfm(src, dest=None, reftypes: dict | None = None, number_headings=Non
     return result
 
 
-def md2gfm(src, dest=None, reftypes: dict | None = None, number_headings=None, math: str = "brackets",
-    implicit_figures: bool = False, templates=None, tmpl=None, raw: tuple = ("md", "gfm"), imgdir=None, link=None, cite_style=None) -> Md:
-    "Convert md to GitHub Markdown through the shared MDHTML representation."
-    from . import parse_md
-    document = parse_md(src, math=math, implicit_figures=implicit_figures, templates=templates)
-    return mdhtml2gfm(document, dest=dest, reftypes=reftypes, number_headings=number_headings, tmpl=tmpl, raw=raw, imgdir=imgdir, link=link,
-        cite_style=cite_style)
+class Md(str):
+    "Exported Markdown (`str` subclass) carrying the export's `.warnings` list."
+
+    def __new__(
+        cls,
+        s: str,         # Exported Markdown text
+        warnings: list, # Export warning strings
+    ):
+        self = super().__new__(cls, s)
+        self.warnings = warnings
+        return self
+
+    def __getnewargs__(self): return (str(self), self.warnings)
+

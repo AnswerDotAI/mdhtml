@@ -1,12 +1,28 @@
-"""Typst exporter: lower MDHTML to Typst markup, compiled to PDF with the `typst` CLI.
+r"""Export semantic `Document` trees and MDHTML fragments to native Typst markup and compile PDFs via the `typst` CLI.
 
-Cross-references, numbering, figures, tables, footnotes, and code all map to native live Typst constructs; LaTeX math renders through the mitex package; `{=typst}` raw payloads splice verbatim; template tokens render through a `tmpl` callable as in mdhtml2docx. A submodule of mdhtml for now."""
+Cross-references, numbering, figures, tables, footnotes, and code map to live Typst constructs; LaTeX math renders through `mitex`; `{=typst}` raw payloads splice verbatim; and template tokens render through an optional `tmpl` callable.
+
+```{python}
+from mdhtml import parse_md
+typst_src = mdhtml2typst(parse_md("# Report\n\nSummary paragraph."))
+assert "= Report" in typst_src and not typst_src.warnings
+```
+
+`mdhtml2typst` raises `ValueError` on invalid reference targets or numbering schemes; `mdhtml2pdf` raises `FileNotFoundError` or `subprocess.CalledProcessError` if `typst` is missing or compilation fails.
+"""
+# - order: 4
+# - title: Typst and PDF export
+
+from __future__ import annotations
+
 import re, subprocess, tempfile
 from pathlib import Path
 
+from fastcore.meta import delegates
+
 from .export import HeadingNums, import_mdhtml
 
-__all__ = ["mdhtml2typst", "mdhtml2pdf"]
+__all__ = ["mdhtml2typst", "mdhtml2pdf", "Typst"]
 
 MITEX = "@preview/mitex:0.2.7"
 
@@ -45,17 +61,6 @@ def _numbering_code(scheme):
             for j, p in enumerate(parts) if j % 2 or p) or '""'   # the title level shows nothing
         out.append(f"  {'if' if i == 0 else 'else if'} n.len() == {i + 1} {{ {expr} }}")
     return "\n".join(out) + "\n}\n#set heading(numbering: mdhtml-numbering)"
-
-
-class Typst(str):
-    "Exported Typst markup, with the export's `warnings` attached."
-
-    def __new__(cls, s, warnings):
-        self = super().__new__(cls, s)
-        self.warnings = warnings
-        return self
-
-    def __getnewargs__(self): return (str(self), self.warnings)
 
 
 
@@ -211,11 +216,19 @@ class _TypstExporter:
         return f"#ref(<{target}>, {', '.join(args)})"
 
 
-def mdhtml2typst(src, dest=None, reftypes: dict | None = None, number_headings=None, tmpl=None, table_styles: dict | None = None, prelude: str = "",
-    cite_style: str | None = None) -> Typst:
-    r"""Export a Document or symbolic MDHTML as native Typst markup, without modifying the input.
+def mdhtml2typst(
+    src,                                            # `Document`, symbolic MDHTML string, or `fast5ever` DOM (never mutated)
+    dest: str | Path | None = None,                 # Optional `.typ` output file path
+    reftypes: dict | None = None,                   # Override reference-type prefixes
+    number_headings: str | dict | bool | None = None,# Scheme name, `{lvlText: numFmt}` dict, `False` to disable, or `None`
+    tmpl=None,                                      # Optional `(node) -> str | None` renderer for semantic operations
+    table_styles: dict | None = None,               # Case-insensitive mapping of `custom-style` or CSS class name to Typst `table(...)` args
+    prelude: str = "",                              # Typst preamble inserted before generated imports and setup
+    cite_style: str | None = None,                  # Citation style (`'author-year'`, `'numeric'`, or `None` to inherit metadata)
+) -> Typst:                                         # Exported Typst markup (`str` subclass) carrying `.warnings`
+    r"""Export a `Document` or symbolic MDHTML as native Typst markup without modifying the input.
 
-    References, numbering, figures, tables and footnotes remain live Typst constructs. LaTeX math uses mitex; `{=typst}` payloads pass through. `tmpl(node)` renders semantic operations (`syntax`, `action`, `name`, `args`, `content`, `form`); without it, operations are omitted. `number_headings` accepts a scheme name or dict; None uses metadata or automatic numbering for numeric references, and False disables numbering. `cite_style` selects author-year or numeric citations; None inherits metadata. Citations are prepared linked text; other references remain live. `table_styles` maps a custom-style name or class, case-insensitively, to Typst table arguments. Custom-style takes priority over classes. `prelude` precedes generated setup. The returned Typst string carries warnings; `dest` also writes it to a file.
+    References, numbering, figures, tables, and footnotes remain live Typst constructs; citations are prepared as linked text. LaTeX math uses `mitex`, `{=typst}` raw payloads pass through verbatim, and `custom-style` takes priority over CSS classes in `table_styles`.
     """
     document, index = import_mdhtml(src).prepare(reftypes=reftypes, number_headings=number_headings, cite_style=cite_style)
     ex = _TypstExporter(document, index, tmpl, table_styles)
@@ -231,12 +244,32 @@ def mdhtml2typst(src, dest=None, reftypes: dict | None = None, number_headings=N
     return res
 
 
-def mdhtml2pdf(src, dest, **kw):
-    """Compile MDHTML to a PDF at `dest` by rendering `mdhtml2typst(src, **kw)` and running the `typst` CLI (which must be on PATH). Relative image paths resolve against `dest`'s directory. Returns the intermediate `Typst` markup with its `.warnings`."""
+@delegates(mdhtml2typst)
+def mdhtml2pdf(
+    src,               # `Document`, symbolic MDHTML string, or `fast5ever` DOM
+    dest: str | Path,  # Output PDF path (relative image paths resolve against `dest.parent`)
+    **kwargs,          # Forwarded to `mdhtml2typst`
+) -> Typst:            # Intermediate `Typst` markup carrying `.warnings`
+    "Compile `src` to a PDF at `dest` by rendering `mdhtml2typst` and running the `typst` CLI on `PATH`."
     dest = Path(dest)
-    t = mdhtml2typst(src, **kw)
+    t = mdhtml2typst(src, **kwargs)
     with tempfile.NamedTemporaryFile("w", dir=dest.parent, suffix=".typ", delete_on_close=False) as f:
         f.write(t)
         f.close()
         subprocess.run(["typst", "compile", f.name, str(dest)], check=True)
     return t
+
+
+class Typst(str):
+    "Exported Typst markup (`str` subclass) carrying the export's `.warnings` list."
+
+    def __new__(
+        cls,
+        s: str,         # Generated Typst markup
+        warnings: list, # Export warning strings
+    ):
+        self = super().__new__(cls, s)
+        self.warnings = warnings
+        return self
+
+    def __getnewargs__(self): return (str(self), self.warnings)

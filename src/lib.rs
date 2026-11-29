@@ -6,19 +6,15 @@ mod block;
 pub mod chunk;
 pub mod diagnostic;
 mod entity;
-#[cfg(feature = "dom")]
-pub mod export_html;
+#[cfg(feature = "dom")] pub mod export_html;
 pub mod frontmatter;
 mod highlight;
-#[cfg(feature = "dom")]
-mod html;
-#[cfg(feature = "dom")]
-pub mod import;
+#[cfg(feature = "dom")] mod html;
+#[cfg(feature = "dom")] pub mod import;
 mod inline;
 mod inline_spans;
 mod line;
-#[cfg(feature = "dom")]
-pub mod markdown;
+#[cfg(feature = "dom")] pub mod markdown;
 pub mod render;
 pub mod resolve;
 pub mod scan;
@@ -38,14 +34,12 @@ pub use chunk::{
 };
 pub use diagnostic::{Diagnostic, Severity};
 pub use entity::decode_entities;
-#[cfg(feature = "dom")]
-pub use fast5ever;
+#[cfg(feature = "dom")] pub use fast5ever;
 pub use highlight::highlight_md;
 pub use inline::{InlineData, InlineNode};
 pub use inline_spans::{SourceNode, source_nodes};
 pub use line::{LineOffset, SourceLocation, SourceSpan};
-#[cfg(feature = "dom")]
-pub use markdown::{dom2md, mdhtml2md};
+#[cfg(feature = "dom")] pub use markdown::{dom2md, mdhtml2md};
 pub use render::{CODE_BLOCK_CLOSE, code_block_open, plain, render_block, render_inlines};
 pub use template::TokenKind;
 pub use wikitext::{parse as parse_wikitext, wiki2md, wiki2mdhtml};
@@ -94,9 +88,9 @@ pub fn parse(src: &str, options: &Options) -> Document { block::parse_document(s
 pub fn parse_spanned<'a>(src: &'a str, options: &Options) -> (Document, Vec<&'a str>) {
     let mut ranges = Vec::new();
     let doc = block::parse_document(src, options, Some(&mut ranges));
-    let starts: Vec<_> = std::iter::once(0).chain(src.match_indices(['\n', '\r']).filter_map(|(i, ch)| {
-        (ch == "\n" || src.as_bytes().get(i + 1) != Some(&b'\n')).then_some(i + 1)
-    })).chain([src.len()]).collect();
+    let starts: Vec<_> = std::iter::once(0)
+        .chain(src.match_indices(['\n', '\r']).filter_map(|(i, ch)| (ch == "\n" || src.as_bytes().get(i + 1) != Some(&b'\n')).then_some(i + 1)))
+        .chain([src.len()]).collect();
     (doc, ranges.iter().map(|r| &src[starts[r.start]..starts[r.end]]).collect())
 }
 pub fn block_spans(src: &str, options: &Options) -> Vec<BlockSpan> { block::parse_block_spans(src, options) }

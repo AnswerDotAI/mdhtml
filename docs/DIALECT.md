@@ -1,4 +1,8 @@
-# md and MDHTML dialects
+---
+title: md and MDHTML dialects
+description: Authoring reference for the md Markdown dialect and specification of MDHTML
+order: 1
+---
 
 MDHTML is the browser-readable HTML encoding of mdhtml's semantic Document. The Rust model is shared by md/wikitext importers, static HTML/GFM writers, and live-reference Typst/DOCX exporters. It preserves document concepts and attributes, not source spelling. A parsed MDHTML DOM is available for source-specific editing; exporters consume the typed model or its Python value projection.
 
