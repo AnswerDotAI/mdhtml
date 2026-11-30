@@ -18,13 +18,14 @@ from .mustache import MUSTACHE, mustache_pill
 from fast5ever import Element
 from ._cli import parse_args, read_src
 
-__all__ = ["page", "main"]
+__all__ = ["ANSWERUI_CSS", "page", "main"]
 
 RefsMode = str_enum('RefsMode', 'ids', 'lenient', 'resolve')
 HlMode = str_enum('HlMode', 'spans', 'api', 'off')
 NumMode = str_enum('NumMode', 'legal', 'decimal', 'false')
 KATEX = "https://cdn.jsdelivr.net/npm/katex@0.16.22/dist"
 MERMAID = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs"
+ANSWERUI_CSS = "https://cdn.jsdelivr.net/npm/@answerdotai/answerui@0/answerui/assets/styles.css"
 CACHE = Path.home() / ".cache" / "md2html"
 
 PAGE_CSS = (Path(__file__).parent/"page.css").read_text(encoding="utf-8")
@@ -68,7 +69,7 @@ def page(
 ) -> str:                             # Complete standalone HTML5 document
     "Wrap an exported HTML `body` fragment in a standalone HTML5 page with dialect CSS, syntax theme CSS, and optional KaTeX and Mermaid scripts."
     hl = "".join(f"@media (prefers-color-scheme: {m}) {{\n{_fastpylight().theme_css(t, 'pre code')}}}\n" for m, t in (("light", theme), ("dark", dark_theme)))
-    css = PAGE_CSS + dialect_css(preview=preview) + hl
+    css = dialect_css(preview=preview) + hl
     katex = (f'<link rel="stylesheet" href="{KATEX}/katex.min.css">\n'
         f'<script type="module">import katex from "{KATEX}/katex.mjs";\n{math_js()}</script>') if math else ""
     mermaid = (f'<script type="module">import mermaid from "{MERMAID}";\n'
@@ -121,7 +122,8 @@ def main(
     title = src.meta.get("title") or (Path(file).stem if file else "mdhtml")
     browse = out is None and sys.stdout.isatty()
     if browse and not fragment: html = _inline_imgs(html, Path(file).resolve().parent if file else Path.cwd())
-    res = html if fragment else page(html, title=title, theme=theme, dark_theme=dark_theme, preview=refs != RefsMode.resolve)
+    res = html if fragment else page(html, title=title, theme=theme, dark_theme=dark_theme, preview=refs != RefsMode.resolve,
+        head=(f"<style>{PAGE_CSS}</style>",))
     if not browse:
         if out in (None, "-"): sys.stdout.write(res)
         else: Path(out).write_text(res, encoding="utf-8")

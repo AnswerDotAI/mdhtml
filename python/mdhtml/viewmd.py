@@ -20,11 +20,10 @@ from .mustache import MUSTACHE, mustache_pill
 from .fill import instantiate, instantiate_nb
 from ._cli import parse_args, read_src
 from . import meta_table
-from .md2html import CACHE, HlMode, NumMode, RefsMode, _code_wrap, _inline_imgs, page
+from .md2html import ANSWERUI_CSS, CACHE, HlMode, NumMode, RefsMode, _code_wrap, _inline_imgs, page
 
 __all__ = ["main"]
 
-TYPROSE = "https://cdn.jsdelivr.net/npm/typrose@0.2.2/typrose.css"
 THEMES = [("VS Code", "vscode_light", "vscode_dark"), ("Xcode", "xcode_light", "xcode_dark"), ("One", "onelight", "onedark"), ("Rose Pine", "rosepine_dawn", "rosepine_moon"), ("Modus", "modus_operandi", "modus_vivendi")]
 
 _ASSETS = Path(__file__).parent
@@ -88,7 +87,7 @@ def main(
     if src.meta: html = meta_table(src.meta) + html
     title = src.meta.get("title") or (Path(file).stem if file else "mdhtml")
     res = page(_inline_imgs(html, base) + _assets(), title=title, preview=refs != RefsMode.resolve,
-        head=[f'<link rel="stylesheet" href="{TYPROSE}">', *(_head_section(f) for f in head or ())])
+        head=[f'<link rel="stylesheet" href="{ANSWERUI_CSS}">', *(_head_section(f) for f in head or ())])
     dest = CACHE / f"{title}.html"
     dest.mk_write(res)
     webbrowser.open(dest.as_uri())

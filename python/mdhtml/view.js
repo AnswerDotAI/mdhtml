@@ -4,10 +4,9 @@ const sel = document.getElementById('vm-theme'), modeBtn = document.getElementBy
 let fam = ls.getItem('vm-fam') || 'auto', mode = ls.getItem('vm-mode') || 'auto';
 
 const isDark = () => mode === 'auto' ? matchMedia('(prefers-color-scheme: dark)').matches : mode === 'dark';
+document.body.setAttribute('prose', '');
 function applyTheme() {
-    root.style.colorScheme = mode === 'auto' ? 'light dark' : mode;
-    document.body.classList.add('prose');
-    document.body.classList.toggle('prose-invert', isDark());
+    root.setAttribute('ui-theme', mode === 'auto' ? 'system' : mode);
     const t = THEMES.find(t => t[0] === fam);
     if (t) root.dataset.hl = isDark() ? t[2] : t[1]; else delete root.dataset.hl;
     modeBtn.textContent = mode === 'auto' ? '\u25d0' : isDark() ? '\u263e' : '\u2600';
