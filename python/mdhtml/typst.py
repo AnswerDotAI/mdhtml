@@ -253,10 +253,11 @@ def mdhtml2pdf(
     "Compile `src` to a PDF at `dest` by rendering `mdhtml2typst` and running the `typst` CLI on `PATH`."
     dest = Path(dest)
     t = mdhtml2typst(src, **kwargs)
-    with tempfile.NamedTemporaryFile("w", dir=dest.parent, suffix=".typ", delete_on_close=False) as f:
+    with tempfile.NamedTemporaryFile("w", dir=dest.parent, suffix=".typ", delete=False) as f:
         f.write(t)
-        f.close()
-        subprocess.run(["typst", "compile", f.name, str(dest)], check=True)
+        tmp = Path(f.name)
+    try: subprocess.run(["typst", "compile", str(tmp), str(dest)], check=True)
+    finally: tmp.unlink(missing_ok=True)
     return t
 
 

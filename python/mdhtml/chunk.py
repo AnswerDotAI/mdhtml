@@ -16,9 +16,9 @@ All functions raise `ValueError` on non-positive `target_words` or `length_scale
 from __future__ import annotations
 
 from collections.abc import Iterable
-from itertools import batched
 
 from fast5ever import Element, Text, parse_fragment
+from fastcore.basics import chunked
 
 from ._native import (md_chunks as _md_chunks, md_chunks_greedy as _md_chunks_greedy,
     md_chunks_structural as _md_chunks_structural, md_chunks_structural_batch as _md_chunks_structural_batch, parse_md as _parse_md)
@@ -54,7 +54,7 @@ def md_chunks_structural_batch(
     batch_size: int = 128,    # Documents processed per Rust GIL release
 ) -> list[list[dict]]:        # Per-document lists of `{'md': str, 'start': str}` chunk dicts
     "Chunk a batch of Markdown documents structurally with one GIL release per batch."
-    return [[dict(md=md, start=start) for md,start in chunks] for batch in batched(markdowns, batch_size)
+    return [[dict(md=md, start=start) for md,start in chunks] for batch in chunked(markdowns, batch_size)
         for chunks in _md_chunks_structural_batch(batch, target_words)]
 
 
