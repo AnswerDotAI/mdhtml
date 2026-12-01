@@ -82,7 +82,7 @@ class _TypstExporter:
     def _block(self, node):
         kind = node['type']
         if kind == 'heading': return '=' * node['level'] + ' ' + self._inline(node['children']) + self._label(node)
-        if kind == 'paragraph': return self._inline(node['children']) + self._label(node)
+        if kind in ('paragraph', 'plain'): return self._inline(node['children']) + self._label(node)
         if kind == 'panel':
             title = node['title']
             text = self._inline(title['children']) if title is not None else _esc(node['label'])

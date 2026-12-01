@@ -89,9 +89,12 @@ impl<'a> Renderer<'a> {
         match block {
             Block::Operation(_) => unreachable!(),
             Block::Element { tag, attrs, children } => {
+                let newline = !children.is_empty() && !crate::block::is_md_phrasing_html_tag(tag);
                 open_tag(tag, attrs, out);
+                if newline { out.push('\n'); }
                 self.blocks(children, out)?;
                 write_close(tag, out);
+                if newline { out.push('\n'); }
             }
             Block::Panel(panel) => {
                 open_tag("div", &panel_attrs(panel), out);
@@ -105,6 +108,10 @@ impl<'a> Renderer<'a> {
             }
             Block::Paragraph { attrs, children } => {
                 self.inline_element("p", attrs, children, out)?;
+                out.push('\n');
+            }
+            Block::Plain { children } => {
+                self.inlines(children, out)?;
                 out.push('\n');
             }
             Block::Heading { level, attrs, children, number } => {

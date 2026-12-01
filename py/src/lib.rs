@@ -592,6 +592,7 @@ fn block_node<'py>(py: Python<'py>, block: &Block) -> PyResult<Bound<'py, PyDict
     d.set_item("form", "block")?;
     let kind = match block {
         Block::Paragraph { children, .. } => { d.set_item("children", inline_nodes(py, children)?)?; "paragraph" }
+        Block::Plain { children } => { d.set_item("children", inline_nodes(py, children)?)?; "plain" }
         Block::Heading { level, children, number, .. } => {
             d.set_item("level", level)?;
             d.set_item("children", inline_nodes(py, children)?)?;

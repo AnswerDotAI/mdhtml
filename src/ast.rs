@@ -91,7 +91,7 @@ impl Document {
         fn blocks<E>(items: &mut [Block], transform: &mut impl FnMut(&mut Inline) -> Result<(), E>) -> Result<(), E> {
             for block in items {
                 match block {
-                    Block::Paragraph { children, .. } | Block::Heading { children, .. } => inlines(children, transform)?,
+                    Block::Paragraph { children, .. } | Block::Plain { children } | Block::Heading { children, .. } => inlines(children, transform)?,
                     Block::Panel(panel) => {
                         if let Some(title) = &mut panel.title { inlines(&mut title.children, transform)?; }
                         blocks(&mut panel.body, transform)?;
@@ -261,6 +261,7 @@ pub enum Block {
     Element { tag: String, attrs: Attr, children: Vec<Block> },
     Operation(Operation),
     Paragraph { attrs: Attr, children: Vec<Inline> },
+    Plain { children: Vec<Inline> },
     Heading { level: u8, attrs: Attr, children: Vec<Inline>, number: Option<AssignedNumber> },
     BlockQuote { attrs: Attr, children: Vec<Block> },
     List { attrs: Attr, ordered: bool, start: usize, tight: bool, items: Vec<ListItem> },
@@ -298,7 +299,7 @@ impl Block {
             | Self::Heading { attrs, .. } | Self::BlockQuote { attrs, .. } | Self::List { attrs, .. } | Self::DefinitionList { attrs, .. }
             | Self::Bibliography { attrs, .. } | Self::CodeBlock { attrs, .. } | Self::ThematicBreak { attrs } | Self::Table { attrs, .. }
             | Self::Div { attrs, .. } | Self::Math { attrs, .. } | Self::Figure { attrs, .. } => Some(attrs),
-            Self::Html { .. } | Self::Raw { .. } | Self::Script { .. } | Self::Operation(_) => None
+            Self::Plain { .. } | Self::Html { .. } | Self::Raw { .. } | Self::Script { .. } | Self::Operation(_) => None
         }
     }
 }

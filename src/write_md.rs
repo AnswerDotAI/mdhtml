@@ -68,6 +68,10 @@ impl Renderer<'_> {
                 self.out.push('\n');
                 if align.is_some() { self.out.push_str("</div>\n\n"); }
             }
+            Block::Plain { children } => {
+                self.inlines(children)?;
+                self.out.push_str("\n\n");
+            }
             Block::Heading { level, attrs, children, number } => {
                 write!(self.out, "{} ", "#".repeat(*level as usize)).unwrap();
                 if self.options.gfm && let Some(number) = number {
@@ -178,7 +182,8 @@ impl Renderer<'_> {
                 } else { self.html_block(block)?; }
             }
             Block::Div { attrs, children } => {
-                if self.options.gfm { self.blocks(children)?; } else {
+                if self.options.gfm { self.blocks(children)?; }
+                else if children.iter().any(|b| matches!(b, Block::Plain { .. })) { self.html_block(block)?; } else {
                     let body = self.capture_blocks(children, false)?;
                     fenced_div(attrs, &body, &mut self.out);
                 }
@@ -543,7 +548,9 @@ impl Renderer<'_> {
 }
 
 fn inline_body(blocks: &[Block]) -> Option<&[Inline]> {
-    match blocks { [] => Some(&[]), [Block::Paragraph { attrs, children }] if attrs.is_empty() => Some(children), _ => None }
+    match blocks {
+        [] => Some(&[]), [Block::Paragraph { attrs, children }] if attrs.is_empty() => Some(children), [Block::Plain { children }] => Some(children), _ => None
+    }
 }
 
 fn figure_image<'a>(body: &'a [Block], caption: &[Inline]) -> Option<&'a Inline> {
