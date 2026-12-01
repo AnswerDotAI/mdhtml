@@ -38,9 +38,8 @@ dev = ["fastship>=0.1.5", "maturin~=1.0", "mdhtml[test]"]
 [project.entry-points.fastaudit_safe_native]
 mdhtml = "mdhtml"
 
-[project.entry-points.nbdev]
+[project.entry-points.fastship]
 mdhtml = "mdhtml._modidx:d"
-
 [tool.maturin]
 manifest-path = "py/Cargo.toml"
 python-source = "python"
@@ -57,10 +56,10 @@ cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "py
 
 [tool.fastship]
 branch = "main"
+ship-path = "docs"
+llms-exclude = ["api/mdhtml.md", "api/tools.md"]
 
 [tool.fastws]
 js-packages = ["lite"]
 wasm-package = { name = "@answerdotai/mdhtml", path = "wasm/pkg" }
 
-[tool.docs]
-exclude = ["api/mdhtml.md", "api/tools.md"]
