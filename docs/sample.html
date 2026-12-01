@@ -263,9 +263,11 @@ A disclosure panel does not have to be a callout.
 &lt;p&gt;Raw HTML can stay open across blank lines until its matching close tag.&lt;/p&gt;
 &lt;/section&gt;
 </code></pre>
-<section class="raw-panel"><h3>Raw HTML section</h3>
+<section class="raw-panel">
+<h3>Raw HTML section</h3>
 <p>Raw HTML can stay open across blank lines until its matching close tag.</p>
-</section><h2>The HTML subset</h2>
+</section>
+<h2>The HTML subset</h2>
 <p>Raw HTML is a defined subset: the elements Markdown itself can produce, the conventional phrasing tags like <code>&lt;u&gt;</code> and <code>&lt;kbd&gt;</code>, and custom elements. Anything else — scripts, styles, frames, and the rest — renders as visible text instead of being parsed, so pasted markup can never restyle the page or swallow the document:</p>
 <pre><code class="language-markdown">Literal, not markup: &lt;blink&gt;old tags&lt;/blink&gt; and &lt;script&gt;alert(1)&lt;/script&gt;.
 

@@ -425,6 +425,7 @@ impl<'a> Scan<'a> {
                     self.target(attrs, TargetKind::Paragraph, crate::plain(children), None);
                     self.inlines(children);
                 }
+                Block::Plain { children } => self.inlines(children),
                 Block::Heading { attrs, children, number, .. } => {
                     self.target(attrs, TargetKind::Heading, crate::plain(children), number.as_ref());
                     self.inlines(children);

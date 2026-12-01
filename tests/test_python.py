@@ -95,7 +95,13 @@ def test_raw_html_subset_is_accepted():
     assert str(md2mdhtml('<x-widget>\n\n*md*\n\n</x-widget>\n')).startswith('<x-widget>')
     assert '<x-el>ok</x-el>' in md2mdhtml('para <x-el>ok</x-el>\n')
     assert '<x-note>after</x-note>' in md2mdhtml('<x-note/>after')
-    assert_html(md2mdhtml('<div>Hello<span> </span>world</div>'), '<div><p>Hello<span> </span>world</p></div>')
+    assert_html(md2mdhtml('<div>Hello<span> </span>world</div>'), '<div>Hello<span> </span>world</div>')
+    grid = '<div class="industry-grid"><img src="a.svg"><img src="b.svg"></div>'
+    mh = md2mdhtml(grid)
+    assert_html(mh, '<div class="industry-grid"><img src="a.svg" alt=""><img src="b.svg" alt=""></div>')
+    assert_html(md2mdhtml(str(mh)), str(mh))
+    assert_html(md2mdhtml(mdhtml2md(mh)), str(mh))
+    assert_html(md2mdhtml('<div><p>explicit</p></div>\n\n::: {.card}\nprose\n:::'), '<div><p>explicit</p></div><div class="card"><p>prose</p></div>')
     # raw table soup: the easy complex-table syntax
     assert '<td>a</td>' in md2mdhtml('<table>\n<tr><td>a</td></tr>\n</table>\n')
     # phrasing tags are inline-only: a lone complete-tag line is a paragraph, not a bare HTML block

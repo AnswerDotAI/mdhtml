@@ -43,11 +43,13 @@ impl<'a> Importer<'a> {
         if let Some(warning) = warning { self.diagnostics.push(Diagnostic::warning("raw", warning)); }
         value.unwrap_or_default()
     }
-    fn blocks(&mut self, id: NodeId) -> Vec<Block> { self.block_nodes(self.dom.children(id), matches!(self.dom.tag(id), Some("td" | "th"))) }
-    fn block_nodes(&mut self, ids: &[NodeId], inline_carriers: bool) -> Vec<Block> {
+    fn blocks(&mut self, id: NodeId) -> Vec<Block> { self.block_nodes(self.dom.children(id), matches!(self.dom.tag(id), Some("td" | "th")), false) }
+    fn flow_blocks(&mut self, id: NodeId) -> Vec<Block> { self.block_nodes(self.dom.children(id), false, true) }
+    fn block_nodes(&mut self, ids: &[NodeId], inline_carriers: bool, plain: bool) -> Vec<Block> {
         html::blocks(self.dom, ids, inline_carriers).into_iter().filter_map(|block| match block {
             html::Block::Node(id) => self.block(id),
-            html::Block::Paragraph(ids) => Some(Block::Paragraph { attrs: Attr::default(), children: self.prose(&ids) }),
+            html::Block::Paragraph(ids) => Some(if plain { Block::Plain { children: self.prose(&ids) } }
+            else { Block::Paragraph { attrs: Attr::default(), children: self.prose(&ids) } }),
         }).collect()
     }
     fn block(&mut self, id: NodeId) -> Option<Block> {
@@ -66,7 +68,7 @@ impl<'a> Importer<'a> {
                 let disclosure = match self.dom.attr(id, "data-disclosure") {
                     Some("open") => Disclosure::Open, Some("closed") => Disclosure::Closed, _ => Disclosure::Fixed
                 };
-                let body = self.block_nodes(&self.node(id).body(), false);
+                let body = self.block_nodes(&self.node(id).body(), false, false);
                 Block::Panel(Panel { attrs: self.attrs(id, &["data-panel", "data-callout", "data-disclosure"]), kind, disclosure, title, body })
             }
             "math" => Block::Math { attrs: self.math_attrs(id), tex: self.dom.to_text(id), number: None },
@@ -83,7 +85,7 @@ impl<'a> Importer<'a> {
                         children.remove(0);
                         self.dom.attr(id, "checked").is_some()
                     });
-                    ListItem { attrs: self.attrs(item, &[]), checked, blocks: self.block_nodes(&children, false) }
+                    ListItem { attrs: self.attrs(item, &[]), checked, blocks: self.block_nodes(&children, false, false) }
                 }).collect();
                 Block::List { attrs: self.attrs(id, &["start"]), ordered: kind == "ol",
                     start: self.dom.attr(id, "start").and_then(|s| s.parse().ok()).unwrap_or(1),
@@ -93,7 +95,7 @@ impl<'a> Importer<'a> {
             "table" => self.table(id),
             "figure" => {
                 let caption = self.node(id).title().map(|id| self.prose(self.dom.children(id))).unwrap_or_default();
-                Block::Figure { attrs, caption, body: self.block_nodes(&self.node(id).body(), false), number: None }
+                Block::Figure { attrs, caption, body: self.block_nodes(&self.node(id).body(), false, false), number: None }
             }
             "dl" => {
                 let mut items: Vec<DefinitionItem> = Vec::new();
@@ -120,10 +122,10 @@ impl<'a> Importer<'a> {
                 }
                 return None;
             }
-            "div" => Block::Div { attrs, children: self.blocks(id) },
+            "div" => Block::Div { attrs, children: self.flow_blocks(id) },
             "backref" => return None,
             "inert" => Block::Html { raw: self.dom.to_html(id) },
-            _ => Block::Element { tag: self.dom.tag(id).unwrap_or("div").into(), attrs, children: self.blocks(id) },
+            _ => Block::Element { tag: self.dom.tag(id).unwrap_or("div").into(), attrs, children: self.flow_blocks(id) },
         })
     }
     fn table(&mut self, id: NodeId) -> Block {

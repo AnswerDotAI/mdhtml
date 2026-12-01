@@ -2190,9 +2190,9 @@ Dialect deviation: raw HTML subset - elements outside the subset render as visib
          <foo><a>
 .
  <div>
-<p>  *hello*
+  *hello*
          &lt;foo&gt;<a>
-</a></p></div>
+</a></div>
 ````````````````````````````````
 
 
@@ -2217,7 +2217,7 @@ Here we have two HTML blocks with a Markdown paragraph between them:
 .
 <DIV CLASS="foo">
 
-<p>*Markdown*</p>
+*Markdown*
 
 </DIV>
 ````````````````````````````````
@@ -2255,9 +2255,9 @@ An open tag need not be closed:
 *bar*
 .
 <div>
-<p>*foo*
+*foo*
 
-*bar*</p></div>
+*bar*</div>
 ````````````````````````````````
 
 
@@ -2301,7 +2301,7 @@ itself:
 ```````````````````````````````` example
 <div><a href="bar">*foo*</a></div>
 .
-<div><p><a href="bar">*foo*</a></p></div>
+<div><a href="bar">*foo*</a></div>
 ````````````````````````````````
 
 
@@ -2517,7 +2517,7 @@ bar
 .
 <blockquote>
 <div>
-<p>foo</p></div>
+foo</div>
 </blockquote>
 <p>bar</p>
 ````````````````````````````````
@@ -2686,7 +2686,7 @@ bar
 .
 <p>Foo</p>
 <div>
-<p>bar</p>
+bar
 </div>
 ````````````````````````````````
 
@@ -2701,7 +2701,7 @@ bar
 *foo*
 .
 <div>
-<p>bar</p>
+bar
 </div>
 <p><em>foo</em></p>
 ````````````````````````````````
@@ -2754,7 +2754,7 @@ Compare:
 .
 <div>
 
-<p>*Emphasized* text.</p>
+*Emphasized* text.
 
 </div>
 ````````````````````````````````
@@ -2766,7 +2766,7 @@ Compare:
 </div>
 .
 <div>
-<p>*Emphasized* text.</p>
+*Emphasized* text.
 </div>
 ````````````````````````````````
 

@@ -286,7 +286,7 @@ Still inside the div.
 </div>
 .
 <div markdown="span">
-<p>**raw**</p>
+**raw**
 </div>
 ````````````````````````````````
 
@@ -332,7 +332,7 @@ Markdown inside it.
 </div>
 .
 <div>
-<p>indented after blank</p>
+indented after blank
 </div>
 ````````````````````````````````
 
@@ -343,7 +343,7 @@ Markdown inside it.
 </div>
 .
 <div>
-<p>**not bold**</p>
+**not bold**
 </div>
 ````````````````````````````````
 
@@ -366,8 +366,8 @@ after
 </div>
 .
 <div>
-<div><p>inner</p></div>
-<p>after</p>
+<div>inner</div>
+after
 </div>
 ````````````````````````````````
 
@@ -381,7 +381,7 @@ after
 <div>
 <section>
 </section>
-<p>after</p>
+after
 </div>
 ````````````````````````````````
 
@@ -391,6 +391,6 @@ content
 </x-panel>
 .
 <x-panel>
-<p>content</p>
+content
 </x-panel>
 ````````````````````````````````

@@ -1966,12 +1966,14 @@ fn is_md_block_html_tag(tag: &str) -> bool {
     )
 }
 
-/// The `md` raw-HTML subset: the vocabulary pure `md` can emit (minus the internal `script` carrier), the conventional phrasing tags (`u`, `kbd`, `b`, `i`, `ins`, `s`), and custom elements (any name containing `-`). Author-written tags outside this set are literal text.
-pub(crate) fn is_md_html_tag(tag: &str) -> bool {
-    tag.contains('-') || is_md_block_html_tag(tag) || matches!(
+pub(crate) fn is_md_phrasing_html_tag(tag: &str) -> bool {
+    matches!(
         tag, "a" | "abbr" | "b" | "br" | "code" | "del" | "em" | "i" | "img" | "input" | "ins" | "kbd" | "mark" | "s" | "span" | "strong" | "sub" | "sup" | "u"
     )
 }
+
+/// The `md` raw-HTML subset: the vocabulary pure `md` can emit (minus the internal `script` carrier), the conventional phrasing tags (`u`, `kbd`, `b`, `i`, `ins`, `s`), and custom elements (any name containing `-`). Author-written tags outside this set are literal text.
+pub(crate) fn is_md_html_tag(tag: &str) -> bool { tag.contains('-') || is_md_block_html_tag(tag) || is_md_phrasing_html_tag(tag) }
 
 /// Parse `candidate` as exactly one open tag carrying `markdown="1"` (double, single, or unquoted value `1`) on a balanced subset container element, with nothing after the closing `>`. Returns the tag name and the open tag text with the markdown attribute removed.
 fn markdown_open_tag(candidate: &str) -> Option<(String, String)> {
