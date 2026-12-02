@@ -586,8 +586,8 @@ Two hooks customize individual blocks. `hl_lang(text, lang)` can return a correc
 - `{=html}` raw data is decoded and inserted in place. Raw data for other formats is removed. Malformed payloads are omitted with a warning.
 - `colwidths` becomes a `<colgroup>`. Values in `fr` units divide the width remaining after fixed lengths.
 - A table's `width` attribute becomes an inline style. Bare numbers use pixels. Invalid values remain visible. This style is merged last and overrides the `width:100%` supplied by `colwidths`.
-- `toc=True` prepends a `<nav class="toc">` containing the headings.
-- `auto_ids` generates Pandoc-style ids for headings without authored ids. It is on by default and deduplicates ids per export. Pass `auto_ids=False` for fragments sharing a page.
+- `toc=True` prepends a `<nav class="toc">` containing the headings. Headings with class `unlisted` or inside an `.unlisted` ancestor are omitted.
+- `auto_ids` generates Pandoc-style ids for listed headings without authored ids. It is on by default and deduplicates ids per export. Headings with class `unlisted` or inside an `.unlisted` ancestor receive no automatic id (authored ids are kept). Pass `auto_ids=False` for fragments sharing a page.
 - A `div[data-panel]` becomes a fixed panel or `<details>` according to `data-disclosure`. Its title `header` becomes `summary` for disclosures and keeps its id. Titles are excluded from the TOC and numbering; real body headings are not. Callout kinds receive bundled styling. See [panels](docs/DIALECT.md#panels-callouts-and-disclosures).
 
 #### Styles and scripts

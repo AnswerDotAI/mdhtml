@@ -189,6 +189,15 @@ def test_gh_ids_dedup():
     assert ids('# Hello', gh_ids=True, auto_ids=False) == []        # gh_ids mints nothing alone
 
 
+def test_unlisted_headings():
+    src = '## Hidden {.unlisted}\n\n## Authored {#keep .unlisted}\n\n::: {.output .unlisted}\n### Install\n\n```{=html}\n<div><h4>Deep</h4></div>\n```\n:::\n\n## Install\n'
+    html = mdhtml2html(md2mdhtml(src), toc=True)
+    toc, body = html.split('</nav>', 1)
+    assert '<a href="#install">Install</a>' in toc and all(x not in toc for x in ('Hidden', 'Authored', 'Deep'))
+    assert '<h2 class="unlisted">Hidden</h2>' in body and 'id="keep"' in body
+    assert '<h3>Install</h3>' in body and '<h4>Deep</h4>' in body and '<h2 id="install">Install</h2>' in body
+
+
 def test_code_hooks():
     src = md2mdhtml('```\n%%sql\nSELECT 1\n```\n\n```mermaid\ngraph TD\n```\n')
     def wrap(html, lang, text):
