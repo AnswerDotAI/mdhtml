@@ -65,7 +65,7 @@ def mdhtml2html(
 ) -> Html:                                          # Rendered HTML (`str` subclass) carrying `.warnings`
     """Lower a `Document` or symbolic MDHTML fragment to finished HTML with resolved cross-references, numbering, captions, `{=html}` splicing, and optional code highlighting.
 
-    Open/closed disclosure panels (`div[data-panel]`) lower to `<details>` with their header as `<summary>`. Authored ids also carry `data-id`. Pass `auto_ids=False` when combining multiple fragments on one page to avoid derived-id collisions. `refs='ids'` emits target ids as `.xref` links without requiring targets in the fragment; `refs='lenient'` resolves known targets and falls back to `.xref` links with warnings for missing ones. Syntax highlighting uses optional `fastpylight` (`pip install 'mdhtml[hl]'`); when absent, code blocks render plain with a warning.
+    Open/closed disclosure panels (`div[data-panel]`) lower to `<details>` with their header as `<summary>`. Authored ids also carry `data-id`. Headings with class `unlisted` or inside an `.unlisted` ancestor are omitted from the TOC and automatic ids while keeping any authored id. Pass `auto_ids=False` when combining multiple fragments on one page to avoid derived-id collisions. `refs='ids'` emits target ids as `.xref` links without requiring targets in the fragment; `refs='lenient'` resolves known targets and falls back to `.xref` links with warnings for missing ones. Syntax highlighting uses optional `fastpylight` (`pip install 'mdhtml[hl]'`); when absent, code blocks render plain with a warning.
     """
     document = import_mdhtml(src)
     hl_fn = None if hl is None else _hl_fn(hl)

@@ -82,11 +82,21 @@ fn slug_github(text: &str) -> String {
     let keep = |ch: char| ch == '-' || ch == '_' || ch == '\u{200D}' || ch == '\u{FE0F}' || ch.is_alphanumeric();
     text.to_lowercase().chars().filter(|&c| c == ' ' || keep(c)).map(|c| if c == ' ' { '-' } else { c }).collect()
 }
+
+fn is_unlisted(dom: &Dom, mut el: NodeId) -> bool {
+    while el != DOCUMENT {
+        if dom.has_class(el, "unlisted") { return true; }
+        let Some(p) = dom.parent(el) else { break };
+        el = p;
+    }
+    false
+}
+
 impl Exporter {
     fn run(&mut self, opts: &HtmlExportOptions) -> Result<(), String> {
         self.lower_panels();
         let els = elements(&self.dom);
-        self.heads = els.iter().copied().filter(|&e| self.dom.tag(e).is_some_and(|n| HEADS.contains(&n))).collect();
+        self.heads = els.iter().copied().filter(|&e| self.dom.tag(e).is_some_and(|n| HEADS.contains(&n)) && !is_unlisted(&self.dom, e)).collect();
         // Authored ids (present before `auto_ids` mints any) get a `data-id`
         // marker, which anchor displays key on; auto ids stay unmarked.
         for &e in &els { if let Some(i) = self.dom.attr(e, "id").map(str::to_string) { self.dom.set_attr(e, "data-id", &i).unwrap(); } }
