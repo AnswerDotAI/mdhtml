@@ -146,7 +146,7 @@ fillmd report.ipynb --out report.md
 
 ### Notebook READMEs
 
-`mdhtml-readme` creates README.md from a notebook without requiring Quarto. It reads `nbs_path` and `readme_nb` from `[tool.nbdev]` in the nearest `pyproject.toml`. The default notebook path is `nbs/index.ipynb`.
+`mdhtml-readme` creates README.md from a notebook without requiring Quarto. It reads `ship-path` and `readme-nb` from `ship.toml` or `[tool.fastship]` (or `nbs_path` and `readme_nb` from `[tool.nbdev]`) in the nearest project config. The default notebook path is `ship/index.ipynb` (or `nbs/index.ipynb`).
 
 The command uses stored outputs and does not execute code. It omits `hide` cells and removes `#|` directive lines. Embedded images are saved beside the output in `README_files/`, with names based on their content hashes. Repeated runs produce identical bytes.
 
