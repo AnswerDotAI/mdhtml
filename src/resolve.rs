@@ -389,6 +389,8 @@ fn number_error(target: &str) -> String {
 
 fn normalized(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ") }
 
+fn is_unnumbered(attrs: &Attr) -> bool { attrs.classes.iter().any(|c| c == "unnumbered") }
+
 struct Scan<'a> { index: ReferenceIndex, references: Vec<&'a Reference>, entries: u32, errors: Vec<String> }
 
 impl<'a> Scan<'a> {
@@ -401,8 +403,8 @@ impl<'a> Scan<'a> {
         let mut scan = Self { index: ReferenceIndex::empty(reftypes, requested_number_headings(document, explicit)), references: Vec::new(), entries: 0,
             errors: Vec::new() };
         scan.index.cite_style = cite_style;
-        scan.blocks(&document.blocks);
-        for note in &document.footnotes { scan.blocks(&note.blocks); }
+        scan.blocks(&document.blocks, false);
+        for note in &document.footnotes { scan.blocks(&note.blocks, false); }
         if !scan.errors.is_empty() { return Err(scan.errors.join("; ")); }
         if auto && scan.index.number_headings.is_none() && scan.references.iter().any(|reference| {
             matches!(scan.index.checked(reference), Ok((target, tokens)) if target.kind == TargetKind::Heading
@@ -418,8 +420,9 @@ impl<'a> Scan<'a> {
         }
     }
 
-    fn blocks(&mut self, blocks: &'a [Block]) {
+    fn blocks(&mut self, blocks: &'a [Block], unnumbered: bool) {
         for block in blocks {
+            let unnumbered = unnumbered || block.attrs().is_some_and(is_unnumbered);
             match block {
                 Block::Paragraph { attrs, children } => {
                     self.target(attrs, TargetKind::Paragraph, crate::plain(children), None);
@@ -427,19 +430,20 @@ impl<'a> Scan<'a> {
                 }
                 Block::Plain { children } => self.inlines(children),
                 Block::Heading { attrs, children, number, .. } => {
-                    self.target(attrs, TargetKind::Heading, crate::plain(children), number.as_ref());
+                    let kind = if unnumbered { TargetKind::Text } else { TargetKind::Heading };
+                    self.target(attrs, kind, crate::plain(children), number.as_ref());
                     self.inlines(children);
                 }
                 Block::Figure { attrs, caption, body, number } => {
                     self.target(attrs, TargetKind::Figure, crate::plain(caption), number.as_ref());
                     self.inlines(caption);
-                    self.blocks(body);
+                    self.blocks(body, unnumbered);
                 }
                 Block::Table { attrs, caption, head, rows, foot, number, .. } => {
                     self.target(attrs, TargetKind::Table, crate::plain(caption), number.as_ref());
                     self.inlines(caption);
                     for entry in head.iter().chain(rows).chain(foot) {
-                        if let TableEntry::Row(row) = entry { for cell in &row.cells { self.blocks(&cell.content); } }
+                        if let TableEntry::Row(row) = entry { for cell in &row.cells { self.blocks(&cell.content, unnumbered); } }
                     }
                 }
                 Block::Math { attrs, tex, number } => self.target(attrs, TargetKind::Equation, tex.clone(), number.as_ref()),
@@ -448,7 +452,7 @@ impl<'a> Scan<'a> {
                         self.target(&title.attrs, TargetKind::Text, crate::plain(&title.children), None);
                         self.inlines(&title.children);
                     }
-                    self.blocks(&panel.body);
+                    self.blocks(&panel.body, unnumbered);
                 }
                 Block::DefinitionList { items, .. } => {
                     for item in items {
@@ -456,7 +460,7 @@ impl<'a> Scan<'a> {
                             self.target(&term.attrs, TargetKind::Text, crate::plain(&term.inlines), None);
                             self.inlines(&term.inlines);
                         }
-                        for definition in &item.definitions { self.blocks(definition); }
+                        for definition in &item.definitions { self.blocks(definition, unnumbered); }
                     }
                 }
                 Block::Bibliography { entries, .. } => {
@@ -472,14 +476,14 @@ impl<'a> Scan<'a> {
                         self.target(&entry.attrs, TargetKind::Citation, crate::plain(&entry.author), number.as_ref());
                         if let Some(target) = entry.attrs.id.as_ref().and_then(|id| self.index.targets.get_mut(id)) { target.year = entry.year.clone(); }
                         self.inlines(&entry.author);
-                        self.blocks(&entry.body);
+                        self.blocks(&entry.body, unnumbered);
                     }
                 }
                 Block::Div { attrs, .. } if attrs.classes.iter().any(|c| c == "bibliography") => {
                     self.errors.push("a bibliography requires one definition list, with one identified author term per entry".into());
                 }
-                Block::Element { children, .. } | Block::BlockQuote { children, .. } | Block::Div { children, .. } => self.blocks(children),
-                Block::List { items, .. } => { for item in items { self.blocks(&item.blocks); } }
+                Block::Element { children, .. } | Block::BlockQuote { children, .. } | Block::Div { children, .. } => self.blocks(children, unnumbered),
+                Block::List { items, .. } => { for item in items { self.blocks(&item.blocks, unnumbered || is_unnumbered(&item.attrs)); } }
                 Block::CodeBlock { .. } | Block::Html { .. } | Block::Raw { .. } | Block::Script { .. } | Block::ThematicBreak { .. } | Block::Operation(_) => {
                 }
             }
@@ -523,8 +527,8 @@ pub fn prepare_document(document: &mut Document, opts: &BakeOptions) -> Result<(
         Some(NumberHeadings::Name(name)) => Some(HeadingNums::named(&name)?), Some(NumberHeadings::Scheme(scheme)) => Some(HeadingNums::new(scheme)?)
     };
     let mut baker = Baker { index: scan.index, opts, headings, counts: HashMap::new() };
-    baker.number_blocks(&mut document.blocks);
-    for note in &mut document.footnotes { baker.number_blocks(&mut note.blocks); }
+    baker.number_blocks(&mut document.blocks, false);
+    for note in &mut document.footnotes { baker.number_blocks(&mut note.blocks, false); }
     let warnings = resolve_references(document, &baker.index, opts, true)?;
     Ok((baker.index, warnings))
 }
@@ -567,11 +571,12 @@ impl Baker<'_> {
         Some(AssignedNumber { display, reference: leaf.clone(), leaf })
     }
 
-    fn number_blocks(&mut self, blocks: &mut [Block]) {
+    fn number_blocks(&mut self, blocks: &mut [Block], unnumbered: bool) {
         for block in blocks {
+            let unnumbered = unnumbered || block.attrs().is_some_and(is_unnumbered);
             match block {
                 Block::Heading { attrs, level, number, .. } => {
-                    let assigned = self.headings.as_mut().and_then(|numbers| {
+                    let assigned = self.headings.as_mut().filter(|_| !unnumbered).and_then(|numbers| {
                         let level = usize::from(*level) - 1;
                         let display = numbers.bump(level).filter(|value| !value.is_empty())?;
                         let full = numbers.full(level);
@@ -609,15 +614,19 @@ impl Baker<'_> {
                 _ => {}
             }
             match block {
-                Block::Panel(panel) => self.number_blocks(&mut panel.body),
-                Block::Element { children, .. } | Block::BlockQuote { children, .. } | Block::Div { children, .. } => self.number_blocks(children),
-                Block::Figure { body, .. } => self.number_blocks(body),
-                Block::List { items, .. } => { for item in items { self.number_blocks(&mut item.blocks); } }
-                Block::DefinitionList { items, .. } => { for item in items { for definition in &mut item.definitions { self.number_blocks(definition); } } }
-                Block::Bibliography { entries, .. } => { for entry in entries { self.number_blocks(&mut entry.body); } }
+                Block::Panel(panel) => self.number_blocks(&mut panel.body, unnumbered),
+                Block::Element { children, .. } | Block::BlockQuote { children, .. } | Block::Div { children, .. } => {
+                    self.number_blocks(children, unnumbered);
+                }
+                Block::Figure { body, .. } => self.number_blocks(body, unnumbered),
+                Block::List { items, .. } => { for item in items { self.number_blocks(&mut item.blocks, unnumbered || is_unnumbered(&item.attrs)); } }
+                Block::DefinitionList { items, .. } => {
+                    for item in items { for definition in &mut item.definitions { self.number_blocks(definition, unnumbered); } }
+                }
+                Block::Bibliography { entries, .. } => { for entry in entries { self.number_blocks(&mut entry.body, unnumbered); } }
                 Block::Table { head, rows, foot, .. } => {
                     for entry in head.iter_mut().chain(rows).chain(foot) {
-                        if let TableEntry::Row(row) = entry { for cell in &mut row.cells { self.number_blocks(&mut cell.content); } }
+                        if let TableEntry::Row(row) = entry { for cell in &mut row.cells { self.number_blocks(&mut cell.content, unnumbered); } }
                     }
                 }
                 _ => {}
