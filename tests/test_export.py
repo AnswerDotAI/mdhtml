@@ -197,6 +197,26 @@ def test_unlisted_headings():
     assert '<h2 class="unlisted">Hidden</h2>' in body and 'id="keep"' in body
     assert '<h3>Install</h3>' in body and '<h4>Deep</h4>' in body and '<h2 id="install">Install</h2>' in body
 
+def test_unnumbered_headings():
+    src = (
+        '## Preface {#sec-pre .unnumbered}\n\n## Body {#sec-body}\n\n'
+        '::: {.output .unlisted .unnumbered}\n### Sub\n:::\n\n'
+        '## Appendix {#sec-app .unlisted}\n\nSee [@sec-pre], [@sec-body], and [@sec-app].\n'
+    )
+    html = mdhtml2html(md2mdhtml(src), toc=True, number_headings='decimal')
+    toc, body = html.split('</nav>', 1)
+    assert 'Preface' in toc and 'Body' in toc and 'Sub' not in toc and 'Appendix' not in toc
+    assert '<h2 id="sec-pre" class="unnumbered" data-id="sec-pre">Preface</h2>' in body
+    assert '<span class="heading-number">1.</span> Body' in body and '<span class="heading-number">2.</span> Appendix' in body
+    assert '<h3>Sub</h3>' in body and 'See <a href="#sec-pre">Preface</a>, <a href="#sec-body">Section 1</a>, and <a href="#sec-app">Section 2</a>.' in body
+    gfm = md2gfm(src, number_headings='decimal')
+    assert '## Preface\n' in gfm and '## 1. Body\n' in gfm and '### Sub\n' in gfm and '## 2. Appendix\n' in gfm
+    assert 'See Preface, Section 1, and Section 2.' in gfm
+    typ = mdhtml2typst(md2mdhtml(src), number_headings='decimal')
+    assert '#heading(level: 2, numbering: none)[Preface] <sec-pre>' in typ and '#link(<sec-pre>)[Preface]' in typ
+    assert '#heading(level: 3, numbering: none, outlined: false)[Sub]' in typ
+    assert '#heading(level: 2, outlined: false)[Appendix] <sec-app>' in typ
+
 
 def test_code_hooks():
     src = md2mdhtml('```\n%%sql\nSELECT 1\n```\n\n```mermaid\ngraph TD\n```\n')

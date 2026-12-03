@@ -74,14 +74,27 @@ class _TypstExporter:
         self.warnings = list(document.warnings)
         self.has_math = self.need_page_nums = False
         self.need_eq_nums = any(t['kind'] == 'equation' for t in self.targets.values())
+        self.unnumbered = self.unlisted = False
 
     def _blocks(self, blocks): return "\n\n".join(text for b in blocks if (text := self._block(b)))
     def _inline(self, items): return "".join(self._inline_el(item) for item in items)
     def _label(self, node): return f" <{i}>" if (i := node['attrs'].get('id')) else ""
 
     def _block(self, node):
+        cls = (node.get('attrs') or {}).get('class', '').split()
+        prev = (self.unnumbered, self.unlisted)
+        self.unnumbered |= 'unnumbered' in cls
+        self.unlisted |= 'unlisted' in cls
+        try: return self._block_body(node)
+        finally: self.unnumbered, self.unlisted = prev
+
+    def _block_body(self, node):
         kind = node['type']
-        if kind == 'heading': return '=' * node['level'] + ' ' + self._inline(node['children']) + self._label(node)
+        if kind == 'heading':
+            body, lbl = self._inline(node['children']), self._label(node)
+            if not (self.unnumbered or self.unlisted): return '=' * node['level'] + ' ' + body + lbl
+            opts = [f"level: {node['level']}"] + (['numbering: none'] if self.unnumbered else []) + (['outlined: false'] if self.unlisted else [])
+            return f"#heading({', '.join(opts)})[{body}]{lbl}"
         if kind in ('paragraph', 'plain'): return self._inline(node['children']) + self._label(node)
         if kind == 'panel':
             title = node['title']
