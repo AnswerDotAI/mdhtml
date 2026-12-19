@@ -274,18 +274,18 @@ def _weave(norm, data, tmpls):
     "Execute `{python}` blocks once each, in document order, in one shared `execnb` shell, and splice each block's rendered output: what a notebook's output area shows (`CaptureShell.run_text`). Blocks may read and mutate `__data__` (the live values dict); rebinding it is ignored."
     spans = [b for b in _blocks(norm, templates=tmpls) if b["type"] == "code_block" and b.get("info") == "{python}"]
     if not spans: return norm
-    shell = _capture_shell()
-    shell.user_ns["__data__"] = data
     starts = _line_starts(norm)
     out, cur = [], 0
-    for b in spans:
-        val = shell.run_text(b["text"]) or None
-        if shell.exc: raise shell.exc
-        s, e = starts[b["start"]], min(starts[b["end"]], len(norm))
-        out.append(norm[cur:s])
-        if val is None: e = _consume_blanks(norm, s, e)
-        else: out.append(val if val.endswith("\n") else val + "\n")
-        cur = e
+    with _capture_shell() as shell:
+        shell.user_ns["__data__"] = data
+        for b in spans:
+            val = shell.run_text(b["text"]) or None
+            if shell.exc: raise shell.exc
+            s, e = starts[b["start"]], min(starts[b["end"]], len(norm))
+            out.append(norm[cur:s])
+            if val is None: e = _consume_blanks(norm, s, e)
+            else: out.append(val if val.endswith("\n") else val + "\n")
+            cur = e
     out.append(norm[cur:])
     return "".join(out)
 
@@ -322,12 +322,12 @@ def instantiate_nb(
     d = fname if isinstance(fname, BaseDialog) else read_ipynb(fname)
     fd = nb_frontmatter(d, strvals=True).get("formdata")
     merged = deep_merge(fd if isinstance(fd, dict) else {}, data or {})
-    shell = _capture_shell()
-    shell.user_ns["__data__"] = merged
-    ran = d.execute(default_eval=False, shell=shell)
-    if shell.exc:
-        shell.exc.add_note(f"in message {next(m.id for m in ran if m.has_error)}")
-        raise shell.exc
+    with _capture_shell() as shell:
+        shell.user_ns["__data__"] = merged
+        ran = d.execute(default_eval=False, shell=shell)
+        if shell.exc:
+            shell.exc.add_note(f"in message {next(m.id for m in ran if m.has_error)}")
+            raise shell.exc
     ranids = {m.id for m in ran}
     for m in d.messages:  # a cell that didn't participate contributes nothing: not even stored outputs
         if m.cell_type == "code" and m.id not in ranids: m.output = []
