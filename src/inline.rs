@@ -652,11 +652,7 @@ struct Bracket { node: usize, kind: BracketKind, label_start: usize, active: boo
 struct Delimiter {
     node: usize,
     pos: usize, // Start of the run's remaining delimiter bytes in `src`
-    ch: char,
-    len: usize,
-    can_open: bool,
-    can_close: bool,
-    active: bool,
+    ch: char, len: usize, can_open: bool, can_close: bool, active: bool,
 }
 
 // Unicode 18.0.0 non-ASCII General Category Punctuation (P*) ranges, packed as

@@ -402,7 +402,7 @@ Any node type can take a callback. This masks every code span with the same numb
 masked = rewrite(markdown, {"code": lambda node: "X" * len(node["source"])})
 ```
 
-Callbacks run in source order, parents before children, including nested blocks. A construct inside one that a callback replaced with a string gets no callback; returning `None` allows its children to be visited. Edits are validated before any are applied. They are then applied from the end of the document to preserve the source positions of earlier edits. Exceptions from callbacks propagate unchanged.
+Callbacks run in source order, parents before children, including nested blocks. A construct inside one that a callback replaced with a string gets no callback; returning `None` allows its children to be visited. `rewrite` validates all edits and applies them using offsets in the original document. Exceptions from callbacks propagate unchanged.
 
 Every callback node retains its `blocks` or `inlines` metadata, plus `source`, with block line ranges converted to character offsets. Its common fields are:
 

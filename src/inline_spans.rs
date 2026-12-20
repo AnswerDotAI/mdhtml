@@ -17,11 +17,9 @@ impl SourceNode {
 
 /// Per-line geometry of a parsed source: where each line starts, where its container syntax ends, and the block-syntax ranges recorded inside it.
 pub(crate) struct LineMap<'s> {
-    pub lines: Vec<&'s str>,
-    pub starts: Vec<usize>,
+    pub lines: Vec<&'s str>, pub starts: Vec<usize>,
     /// Line-relative syntax ranges, sorted by start.
-    pub syn: Vec<Vec<(usize, usize, SyntaxScope)>>,
-    content: Vec<usize>,
+    pub syn: Vec<Vec<(usize, usize, SyntaxScope)>>, content: Vec<usize>,
 }
 
 impl<'s> LineMap<'s> {

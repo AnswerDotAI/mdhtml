@@ -24,6 +24,7 @@ from types import MappingProxyType
 from typing import Literal
 
 from fast5ever import Element, Node
+from fastcore.tools import replace_spans
 from ._native import (blocks as _blocks, frontmatter_meta as _frontmatter_meta, inlines as _inlines,
     parse_md as _parse_md, source_nodes as _source_nodes)
 from .md import _normalize_offsets
@@ -211,7 +212,7 @@ def rewrite(
         replacement = callback(node)
         if replacement is None: continue
         if isinstance(replacement, str):
-            edits.append((start, end, replacement))
+            edits.append(((start, end), replacement))
             replaced = end
             continue
         if not isinstance(replacement, dict): raise TypeError(f"{t} callback must return None, str, or dict")
@@ -219,12 +220,11 @@ def rewrite(
         unknown = replacement.keys() - allowed
         if unknown: raise ValueError(f"unknown {t.replace('_inline', '')} replacement field: {sorted(unknown)[0]}")
         if any(not isinstance(value, str) for value in replacement.values()): raise TypeError(f"{t} replacement fields must be strings")
-        if t in ("image", "link") and "url" in replacement: edits.append((node["url_start"], node["url_end"], replacement["url"]))
+        if t in ("image", "link") and "url" in replacement: edits.append(((node["url_start"], node["url_end"]), replacement["url"]))
         if t == "math_inline" and "tex" in replacement:
             n = len(node["delimiter"])
-            edits.append((start + n, end - n, replacement["tex"]))
-    for start, end, replacement in sorted(edits, reverse=True): markdown = markdown[:start] + replacement + markdown[end:]
-    return markdown
+            edits.append(((start + n, end - n), replacement["tex"]))
+    return replace_spans(markdown, edits)
 
 
 def replacements(*pairs: tuple[str, str]):

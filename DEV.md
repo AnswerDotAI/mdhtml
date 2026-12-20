@@ -104,7 +104,7 @@ Source editing and template `tokens` find inline positions with `inlines`. Durin
 
 `wrap_md` uses those same full-trace prose regions plus each paragraph's exact body range and canonical continuation prefix. This keeps attached IALs and leading link definitions outside the edit, preserves nested list/quote/footnote structure, and protects parsed inline atoms when choosing wrap points.
 
-Native offsets refer to normalized UTF-8 input. The Python wrapper maps them back to character offsets in the original string, including CRLF input, invokes callbacks in source order, and applies their replacements in reverse order. `inlines` reports each construct as one contiguous source range. It does not require or imply a source-mapped semantic AST.
+Native offsets refer to normalized UTF-8 input. The Python wrapper maps them back to character offsets in the original string, including CRLF input, invokes callbacks in source order, and passes disjoint edits to `fastcore.tools.replace_spans`. `inlines` reports each construct as one contiguous source range. It does not require or imply a source-mapped semantic AST.
 
 ## Release
 

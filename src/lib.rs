@@ -54,24 +54,15 @@ pub enum TemplateForm { Auto, Inline, Block }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TemplateDelimiter {
-    pub syntax: String,
-    pub open: String,
-    pub close: String,
-    pub balance: Option<(char, char)>,
-    pub form: TemplateForm,
+    pub syntax: String, pub open: String, pub close: String, pub balance: Option<(char, char)>, pub form: TemplateForm,
     /// Range-marker sigil spellings `(open, inverted, close)`, e.g. mustache's `("#", "^", "/")`. `None` means every token body is an opaque var.
     pub sigils: Option<(String, String, String)>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Options {
-    pub math: MathMode,
-    pub bare_autolinks: bool,
-    pub implicit_figures: bool,
-    pub nested_spans: bool,
-    pub templates: Vec<TemplateDelimiter>,
-    pub max_block_depth: usize,
-    pub max_link_paren_depth: usize,
+    pub math: MathMode, pub bare_autolinks: bool, pub implicit_figures: bool, pub nested_spans: bool, pub templates: Vec<TemplateDelimiter>,
+    pub max_block_depth: usize, pub max_link_paren_depth: usize,
     /// Recognize a leading `key: value` frontmatter block as document metadata.
     pub frontmatter: bool,
 }
