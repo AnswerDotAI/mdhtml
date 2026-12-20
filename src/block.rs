@@ -55,9 +55,7 @@ pub(crate) fn parse_source(src: &str, options: &Options, level: TraceLevel) -> P
 
 /// Everything parse post-passes need: the event trace and the link/footnote tables for building an `InlineContext` over trace regions.
 pub(crate) struct Parsed {
-    pub trace: Trace,
-    pub link_defs: HashMap<String, LinkRef>,
-    pub footnote_defs: HashSet<String>,
+    pub trace: Trace, pub link_defs: HashMap<String, LinkRef>, pub footnote_defs: HashSet<String>,
     /// The normalized source's recognized frontmatter extent, before line blanking.
     pub frontmatter_len: usize,
 }
@@ -85,8 +83,7 @@ pub(crate) struct Trace {
     /// Block spans in source order, each with its depth (`Boundaries` level and up).
     pub spans: Vec<BlockSpan>,
     /// Per line, the byte offset where container syntax ends (`Full` level only; empty otherwise). Lines the builder never fed stay 0.
-    pub content_starts: Vec<usize>,
-    level: TraceLevel,
+    pub content_starts: Vec<usize>, level: TraceLevel,
 }
 
 impl Trace {
@@ -168,13 +165,9 @@ struct DraftFootnote { label: String, blocks: Vec<Draft> }
 
 #[derive(Clone)]
 struct DraftListItem {
-    attrs: Attr,
-    checked: Option<bool>,
-    num: usize,
-    raw_first: String,
+    attrs: Attr, checked: Option<bool>, num: usize, raw_first: String,
     /// The marker line.
-    line: usize,
-    blocks: Vec<Draft>,
+    line: usize, blocks: Vec<Draft>,
 }
 
 #[derive(Clone)]
@@ -523,23 +516,10 @@ pub struct BlockSpan {
     /// Opening fence line for divs and code, excluding any attached attribute lists.
     pub fence_start: Option<usize>,
     /// Closing div fence line; an unclosed div has none.
-    pub fence_end: Option<usize>,
-    pub kind: &'static str,
-    pub start: usize,
-    pub end: usize,
-    pub info: Option<String>,
+    pub fence_end: Option<usize>, pub kind: &'static str, pub start: usize, pub end: usize, pub info: Option<String>,
     /// Whether the authored fence info uses the parser's attribute syntax.
-    pub info_has_attrs: bool,
-    pub lang: Option<String>,
-    pub text: Option<String>,
-    pub level: Option<u8>,
-    pub id: Option<String>,
-    pub caption: Option<String>,
-    pub url: Option<String>,
-    pub title: Option<String>,
-    pub syntax: Option<String>,
-    pub body: Option<String>,
-    pub token_kind: Option<TokenKind>,
+    pub info_has_attrs: bool, pub lang: Option<String>, pub text: Option<String>, pub level: Option<u8>, pub id: Option<String>, pub caption: Option<String>,
+    pub url: Option<String>, pub title: Option<String>, pub syntax: Option<String>, pub body: Option<String>, pub token_kind: Option<TokenKind>,
     pub token_name: Option<String>,
     /// The grammar's owner: auto tokens have inline source spans; block-only tokens do not.
     pub(crate) token_form: Option<TemplateForm>,
@@ -705,17 +685,9 @@ fn revert_item(item: DraftListItem) -> Vec<Draft> {
 }
 
 struct ContainerBuilder<'a> {
-    nodes: Vec<BuildNode>,
-    stack: Vec<usize>,
-    options: &'a Options,
-    leaf_open: bool,
-    pending_blank_items: Vec<usize>,
-    cur_line: usize,
-    record_trace: bool,
+    nodes: Vec<BuildNode>, stack: Vec<usize>, options: &'a Options, leaf_open: bool, pending_blank_items: Vec<usize>, cur_line: usize, record_trace: bool,
     /// Byte offset of the current chain content within the raw line.
-    cur_offset: usize,
-    content_starts: Vec<(usize, usize)>,
-    syntax: Vec<(usize, usize, usize, SyntaxScope)>,
+    cur_offset: usize, content_starts: Vec<(usize, usize)>, syntax: Vec<(usize, usize, usize, SyntaxScope)>,
 }
 
 struct BuildNode { kind: BuildKind, children: Vec<usize>, start_line: usize }

@@ -56,9 +56,7 @@ impl TokenKind {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Document {
-    pub blocks: Vec<Block>,
-    pub footnotes: Vec<Footnote>,
-    pub diagnostics: Vec<Diagnostic>,
+    pub blocks: Vec<Block>, pub footnotes: Vec<Footnote>, pub diagnostics: Vec<Diagnostic>,
     /// Complete recognized frontmatter, including its fences.
     pub frontmatter: String,
 }
