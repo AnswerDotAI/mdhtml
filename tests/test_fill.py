@@ -86,6 +86,8 @@ def test_instantiate():
     noisy = instantiate("```{python}\nprint('noise')\n__data__['x'] = 'v'\nNone\n```\n\nX {{x}}.\n", dict())
     assert noisy == "noise\n\nX v.\n"                               # a block weaves what a notebook shows: prints included
     with pytest.raises(ZeroDivisionError): instantiate("```{python}\n1/0\n```\n", dict())
+    with pytest.raises(Exception, match="empty"):
+        instantiate("```{python}\nclass E(Exception):\n    def __bool__(self): return False\nraise E('empty')\n```\n", {})
     once = instantiate("{{#xs}}\n```{python}\n'ran'\n```\n{{/xs}}\n", dict(xs=["a", "b"]))
     assert once.count("ran") == 2 and "```" not in once           # runs once, woven text repeats as plain text
     injected = instantiate("{{code}}\n", dict(code="```{python}\n'boom'\n```"))
@@ -137,6 +139,8 @@ def test_instantiate_nb():
     bad = Message('#| eval: true\n1/0')
     with pytest.raises(ZeroDivisionError) as error: instantiate_nb(dlg([bad]))
     assert any(bad.id in note for note in error.value.__notes__)
+    falsy = Message("#| eval: true\nclass E(Exception):\n    def __bool__(self): return False\nraise E('empty')")
+    with pytest.raises(Exception, match="empty"): instantiate_nb(dlg([falsy]))
 
 
 def test_nested_formdata_merge():

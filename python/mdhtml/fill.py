@@ -280,7 +280,7 @@ def _weave(norm, data, tmpls):
         shell.user_ns["__data__"] = data
         for b in spans:
             val = shell.run_text(b["text"]) or None
-            if shell.exc: raise shell.exc
+            if shell.exc is not None: raise shell.exc
             s, e = starts[b["start"]], min(starts[b["end"]], len(norm))
             out.append(norm[cur:s])
             if val is None: e = _consume_blanks(norm, s, e)
@@ -325,7 +325,7 @@ def instantiate_nb(
     with _capture_shell() as shell:
         shell.user_ns["__data__"] = merged
         ran = d.execute(default_eval=False, shell=shell)
-        if shell.exc:
+        if shell.exc is not None:
             shell.exc.add_note(f"in message {next(m.id for m in ran if m.has_error)}")
             raise shell.exc
     ranids = {m.id for m in ran}
