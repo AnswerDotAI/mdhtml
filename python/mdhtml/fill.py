@@ -13,10 +13,12 @@ assert fill_md(src, {"name": "Ada", "items": ["parse", "export"]}) == "Hello Ada
 # - order: 5
 # - title: Templates and filling
 import yaml, sys
-from bisect import bisect_left
+from bisect import bisect_right
 from dataclasses import astuple, is_dataclass
 from pathlib import Path
 
+from fastcore.pyparse import PySource
+from fastcore.tools import replace_spans
 from fastcore.script import call_parse
 from fastcore.xtras import strloader
 from fastcore.nbio import nb_frontmatter, cell_frontmatter, deep_merge
@@ -25,7 +27,8 @@ from aidialog.dialog import BaseDialog
 from aidialog.ipynb import read_ipynb
 from fast5ever import parse_fragment
 from ._native import blocks as _blocks, inlines as _inlines, parse_md as _parse_md, split_frontmatter
-from .md import Md, _normalize_offsets
+from .md import Md
+from .parse import _source_offsets
 from ._cli import read_src
 
 __all__ = ["tokens", "fill_md", "instantiate", "instantiate_nb", "frontmatter_data"]
@@ -41,28 +44,16 @@ def _tmpl_args(templates):
     return [astuple(t) if is_dataclass(t) else tuple(t) for t in templates]
 
 
-def _line_starts(norm):
-    starts = [0]
-    for line in norm.split("\n"): starts.append(starts[-1] + len(line) + 1)
-    return starts
+def _normalize(src): return src.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _byte2char(norm):
-    "Map a byte offset in `norm`'s UTF-8 form to its character offset (native scans report bytes)."
-    if norm.isascii(): return lambda b: b
-    bs = [0]
-    for ch in norm: bs.append(bs[-1] + len(ch.encode()))
-    return lambda b: bisect_left(bs, b)
-
-
-def _extent(norm, t):
+def _extent(src, starts, t):
     "The token's span grown to its whole line (newline included) when it stands alone on it."
-    if t["block"]: return t["start"], t["end"]
-    ls = norm.rfind("\n", 0, t["start"]) + 1
-    le = norm.find("\n", t["end"])
-    le = len(norm) if le < 0 else le + 1
-    if norm[ls:t["start"]].strip() == "" and norm[t["end"]:le].strip() == "": return ls, le
-    return t["start"], t["end"]
+    a,b = t["start"], t["end"]
+    if t["block"]: return a,b
+    left,right = starts[bisect_right(starts, a)-1], starts[bisect_right(starts, b-1)]
+    if src[left:a].strip() or src[b:right].strip(): return a,b
+    return left,right
 
 
 def _groups(norm, tmpls, n):
@@ -82,57 +73,30 @@ def tokens(
     src: str,  # Markdown source (spans index its newline-normalized text)
     templates=None,  # `TemplateDelimiter`s, default `mdhtml.mustache.MUSTACHE`
 ) -> list:
-    "Every template token in `src`, in document order: one dict per token with `start`/`end` byte span, `line` (1-based), `syntax`, `source`, `body`, `kind`, `name`, `inverted`, `block` form, `extent` (the span grown to the whole line for a standalone marker line), and `group` (an id shared by tokens whose carrier elements are DOM siblings, `None` when placement is unknown). The shared inventory behind fill, previews, and docx field binding: tokens map 1:1 in document order to the rendered fragment's carrier elements."
-    tmpls = _tmpl_args(templates)
-    norm, _ = _normalize_offsets(src)
-    return _tokens(norm, tmpls)
+    "Every template token in `src`, in document order: one dict per token with `start`/`end` character span, `line` (1-based), `syntax`, `source`, `body`, `kind`, `name`, `inverted`, `block` form, `extent` (the span grown to the whole line for a standalone marker line), and `group` (an id shared by tokens whose carrier elements are DOM siblings, `None` when placement is unknown). The shared inventory behind fill, previews, and docx field binding: tokens map 1:1 in document order to the rendered fragment's carrier elements."
+    return _tokens(_normalize(src), _tmpl_args(templates))
 
 
 def _tokens(norm, tmpls):
-    starts = _line_starts(norm)
-    blks = [dict(t, start=starts[t["start"]], end=min(starts[t["end"]], len(norm)), block=True)
+    starts = PySource(norm).offsets
+    blks = [dict(t, start=starts[t["start"]], end=starts[t["end"]], block=True)
         for t in _blocks(norm, templates=tmpls) if t["type"] == "template_token"]
-    b2c = _byte2char(norm)
-    covered = lambda n: any(b["start"] <= n["start"] and n["end"] <= b["end"] for b in blks)
-    inl = [dict(n, start=b2c(n["start"]), end=b2c(n["end"]), block=False)
-        for n in _inlines(norm, templates=tmpls) if n["type"] == "template_token"]
-    inl = [n for n in inl if not covered(n)]
+    inlines = _source_offsets(norm, _inlines, templates=tmpls)
+    inl = [dict(t, block=False) for t in inlines if t["type"] == "template_token"
+           and not any(b["start"] <= t["start"] and t["end"] <= b["end"] for b in blks)]
     toks = sorted(blks + inl, key=lambda t: t["start"])
     groups = _groups(norm, tmpls, len(toks)) if toks else []
-    for i, t in enumerate(toks):
+    for i,t in enumerate(toks):
         t.setdefault("source", norm[t["start"]:t["end"]])
-        t["extent"] = _extent(norm, t)
-        t["line"] = norm.count("\n", 0, t["start"]) + 1
+        t["extent"] = _extent(norm, starts, t)
+        t["line"] = bisect_right(starts, t["start"])
         t["group"] = None if groups is None else groups[i]
     return toks
 
 
-class _Ctx:
-    def __init__(self, data, strict, filled, tmpls):
-        self.data, self.strict, self.filled, self.tmpls = data, strict, filled, tmpls
-        self.missing, self.notes, self.used = [], [], set()
-
-    def note(self, msg):
-        if msg not in self.notes: self.notes.append(msg)
-
-
-def _resolve(path, frames, ctx):
-    if path == ".": return frames[-1] if frames else _MISSING
-    segs = path.split(".")
-    for frame in [*reversed(frames), ctx.data]:
-        if isinstance(frame, dict) and segs[0] in frame:
-            if frame is ctx.data: ctx.used.add(segs[0])
-            v = frame[segs[0]]
-            for s in segs[1:]:
-                if not (isinstance(v, dict) and s in v): return _MISSING
-                v = v[s]
-            return _MISSING if v is None else v
-    return _MISSING
-
-
 def _pair(toks, ctx):
     "Pair markers by name (innermost-first); orphans and tree-crossing pairs become inert, with a note each."
-    stack, pairs, inert = [], {}, set()
+    stack, pairs = [], {}
     for i, t in enumerate(toks):
         if t["kind"] == "open":
             stack.append(i)
@@ -140,71 +104,18 @@ def _pair(toks, ctx):
         if t["kind"] != "close": continue
         j = next((k for k in range(len(stack) - 1, -1, -1) if toks[stack[k]]["name"] == t["name"]), None)
         if j is None:
-            inert.add(i)
             ctx.note(f"unpaired close marker {t['source'].strip()!r} at line {t['line']}")
             continue
         for k in stack[j + 1:]:
-            inert.add(k)
             ctx.note(f"unclosed section {toks[k]['name']!r} at line {toks[k]['line']}")
         oi = stack[j]
         del stack[j:]
         if toks[oi]["group"] is not None and t["group"] is not None and toks[oi]["group"] != t["group"]:
-            inert.update((oi, i))
             ctx.note(f"tree-crossing range {toks[oi]['name']!r} at line {toks[oi]['line']}: markers are not siblings")
         else: pairs[oi] = i
     for k in stack:
-        inert.add(k)
         ctx.note(f"unclosed section {toks[k]['name']!r} at line {toks[k]['line']}")
-    return pairs, inert
-
-
-def _eval(norm, toks, pairs, inert, i0, i1, seg_start, seg_end, frames, ctx, depth):
-    out, cur, i = [], seg_start, i0
-    while i < i1:
-        t = toks[i]
-        if t["kind"] == "var":
-            v = _resolve(t["name"], frames, ctx)
-            if v is _MISSING:
-                if t["name"] == ".": ctx.note("{{.}} outside any section names no frame")
-                elif t["name"] not in ctx.missing: ctx.missing.append(t["name"])
-            else:
-                out.append(norm[cur:t["start"]])
-                out.append(_subst(t["name"], v, frames, ctx, depth))
-                if t["block"]: out.append("\n")
-                cur = t["end"]
-            i += 1
-            continue
-        if t["kind"] == "unknown" or i in inert:
-            if t["kind"] == "unknown": ctx.note(f"unknown template token {t['source'].strip()!r} at line {t['line']}")
-            i += 1
-            continue
-        if t["kind"] == "close":  # unreachable when pairing is consistent; leave inert
-            i += 1
-            continue
-        ci = pairs[i]
-        os_, oe = t["extent"]
-        cs, ce = toks[ci]["extent"]
-        v = _resolve(t["name"], frames, ctx)
-        inverted = t["inverted"]
-        if v is _MISSING:
-            if t["name"] not in ctx.missing: ctx.missing.append(t["name"])
-            out.append(norm[cur:oe])
-            out.append(_eval(norm, toks, pairs, inert, i + 1, ci, oe, cs, frames, ctx, depth))
-            out.append(norm[cs:ce])
-        else:
-            keep = bool(v) != inverted
-            if not keep:
-                out.append(norm[cur:os_])
-                ce = _consume_blanks(norm, os_, ce)
-            else:
-                out.append(norm[cur:os_])
-                items = v if isinstance(v, list) and not inverted else [v]
-                for item in items:
-                    fr = frames if inverted else [*frames, item]
-                    out.append(_eval(norm, toks, pairs, inert, i + 1, ci, oe, cs, fr, ctx, depth))
-        cur, i = ce, ci + 1
-    out.append(norm[cur:seg_end])
-    return "".join(out)
+    return pairs
 
 
 def _consume_blanks(norm, start, end):
@@ -214,18 +125,98 @@ def _consume_blanks(norm, start, end):
     return end
 
 
-def _subst(name, value, frames, ctx, depth):
-    text = ctx.filled(name, value) if ctx.filled else str(value)
-    if not any(text.find(o) >= 0 for o in ctx.opens): return text
-    if depth + 1 >= _MAX_DEPTH: raise ValueError(f"substitution depth cap hit at field {name!r}: possible loop in values")
-    return _render(text, frames, ctx, depth + 1)
+class _Fill:
+    def __init__(self, data, strict, filled, templates):
+        self.data, self.strict, self.filled = data, strict, filled
+        self.tmpls = _tmpl_args(templates)
+        self.opens = tuple(t[1] for t in self.tmpls)
+        self.notes,self.missing,self.used = {}, {}, set()
 
+    def resolve(self, path, frames):
+        if path == ".": return frames[-1] if frames else _MISSING
+        first,*rest = path.split(".")
+        for frame in (*reversed(frames), self.data):
+            if not isinstance(frame, dict) or first not in frame: continue
+            if frame is self.data: self.used.add(first)
+            value = frame[first]
+            for name in rest:
+                if not isinstance(value, dict) or name not in value: return _MISSING
+                value = value[name]
+            return _MISSING if value is None else value
+        return _MISSING
 
-def _render(norm, frames, ctx, depth):
-    toks = _tokens(norm, ctx.tmpls)
-    if not toks: return norm
-    pairs, inert = _pair(toks, ctx)
-    return _eval(norm, toks, pairs, inert, 0, len(toks), 0, len(norm), frames, ctx, depth)
+    def note(self, msg): self.notes[msg] = None
+
+    def subst(self, name, value, frames, depth):
+        text = self.filled(name, value) if self.filled else str(value)
+        if not any(o in text for o in self.opens): return text
+        if depth + 1 >= _MAX_DEPTH: raise ValueError(f"substitution depth cap hit at field {name!r}: possible loop in values")
+        return self.render(text, frames, depth+1)
+
+    def render(self, norm, frames=(), depth=0):
+        toks = _tokens(norm, self.tmpls)
+        if not toks: return norm
+        pairs = _pair(toks, self)
+
+        def section(i, stop, frames):
+            cur = toks[i-1]["extent"][1] if i else 0
+            end = toks[stop]["extent"][0] if stop<len(toks) else len(norm)
+            out = []
+            while i < stop:
+                t = toks[i]
+                kind, name = t["kind"], t["name"]
+                close = pairs.get(i)
+                i += 1
+                if kind == "unknown": self.note(f"unknown template token {t['source'].strip()!r} at line {t['line']}")
+                if kind != "var" and close is None: continue
+                value = self.resolve(name, frames)
+                if value is _MISSING:
+                    if name=="." and kind=="var": self.note("{{.}} outside any section names no frame")
+                    else: self.missing[name] = None
+                    continue
+                if kind == "var":
+                    out.append(norm[cur:t["start"]])
+                    out.append(self.subst(name, value, frames, depth))
+                    if t["block"]: out.append("\n")
+                    cur = t["end"]
+                    continue
+
+                start = t["extent"][0]
+                out.append(norm[cur:start])
+                cur = toks[close]["extent"][1]
+                if bool(value) == t["inverted"]: cur = _consume_blanks(norm, start, cur)
+                elif t["inverted"]: out.append(section(i, close, frames))
+                else:
+                    for item in value if isinstance(value, list) else [value]:
+                        out.append(section(i, close, (*frames, item)))
+                i = close+1
+            out.append(norm[cur:end])
+            return "".join(out)
+
+        return section(0, len(toks), frames)
+
+    def weave(self, norm):
+        "Execute `{python}` blocks once each, in document order, in one shared `execnb` shell, and splice each block's rendered output: what a notebook's output area shows (`CaptureShell.run_text`). Blocks may read and mutate `__data__` (the live values dict); rebinding it is ignored."
+        spans = [b for b in _blocks(norm, templates=self.tmpls) if b["type"]=="code_block" and b.get("info")=="{python}"]
+        if not spans: return norm
+        starts = PySource(norm).offsets
+        with _capture_shell() as shell:
+            shell.user_ns["__data__"] = self.data
+            def edit(b):
+                val = shell.run_text(b["text"])
+                if shell.exc is not None: raise shell.exc
+                s,e = starts[b["start"]],starts[b["end"]]
+                if not val: return (s,_consume_blanks(norm, s, e)), ""
+                return (s,e), val if val.endswith("\n") else val + "\n"
+            return replace_spans(norm, map(edit, spans))
+
+    def fill(self, src, dest=None):
+        text = self.render(_normalize(src))
+        warnings = list(self.notes)
+        if self.missing: warnings.append("fields not in values: " + ", ".join(self.missing))
+        if unused := [k for k in self.data if k not in self.used]: warnings.append("values not in document: " + ", ".join(unused))
+        if warnings and self.strict: raise ValueError("; ".join(warnings))
+        return Md(text, warnings)._write(dest)
 
 
 def fill_md(
@@ -236,16 +227,7 @@ def fill_md(
     templates=None,  # `TemplateDelimiter`s, default `mdhtml.mustache.MUSTACHE`
 ) -> Md:
     "Render template tokens in `src` from `data`: the pure engine, no execution, no gathering, no files."
-    tmpls = _tmpl_args(templates)
-    ctx = _Ctx(data, strict, filled, tmpls)
-    ctx.opens = [t[1] for t in tmpls]
-    norm, _ = _normalize_offsets(src)
-    res = _render(norm, [], ctx, 0)
-    warnings = list(ctx.notes)
-    if ctx.missing: warnings.append("fields not in values: " + ", ".join(ctx.missing))
-    if unused := [k for k in data if k not in ctx.used]: warnings.append("values not in document: " + ", ".join(unused))
-    if warnings and strict: raise ValueError("; ".join(warnings))
-    return Md(res, warnings)
+    return _Fill(data, strict, filled, templates).fill(src)
 
 
 def _frontmatter(src):
@@ -255,12 +237,12 @@ def _frontmatter(src):
 
 def frontmatter_data(src: str) -> dict:
     "Extract the `formdata:` mapping from a leading YAML frontmatter block (scalars kept as `str` except `bool`; returns `{}` when absent)."
-    meta, _ = _frontmatter(src)
+    return _formdata(_frontmatter(src)[0])
+
+
+def _formdata(meta):
     fd = meta.get("formdata")
     return fd if isinstance(fd, dict) else {}
-
-
-
 
 
 def _capture_shell():
@@ -268,26 +250,6 @@ def _capture_shell():
     try: from execnb.shell import CaptureShell
     except ImportError as e: raise ImportError("executing code needs execnb: pip install 'mdhtml[fill]'") from e
     return CaptureShell()
-
-
-def _weave(norm, data, tmpls):
-    "Execute `{python}` blocks once each, in document order, in one shared `execnb` shell, and splice each block's rendered output: what a notebook's output area shows (`CaptureShell.run_text`). Blocks may read and mutate `__data__` (the live values dict); rebinding it is ignored."
-    spans = [b for b in _blocks(norm, templates=tmpls) if b["type"] == "code_block" and b.get("info") == "{python}"]
-    if not spans: return norm
-    starts = _line_starts(norm)
-    out, cur = [], 0
-    with _capture_shell() as shell:
-        shell.user_ns["__data__"] = data
-        for b in spans:
-            val = shell.run_text(b["text"]) or None
-            if shell.exc is not None: raise shell.exc
-            s, e = starts[b["start"]], min(starts[b["end"]], len(norm))
-            out.append(norm[cur:s])
-            if val is None: e = _consume_blanks(norm, s, e)
-            else: out.append(val if val.endswith("\n") else val + "\n")
-            cur = e
-    out.append(norm[cur:])
-    return "".join(out)
 
 
 def instantiate(
@@ -299,15 +261,10 @@ def instantiate(
     templates=None,  # `TemplateDelimiter`s, default `mdhtml.mustache.MUSTACHE`
 ) -> Md:
     "Instantiate a template: gather data, execute `{python}` blocks (the one execution point), weave their outputs, render, optionally write `dest`."
-    tmpls = _tmpl_args(templates)
     meta, body = _frontmatter(src)
-    fd = meta.get("formdata")
-    merged = deep_merge(fd if isinstance(fd, dict) else {}, data or {})
-    norm, _ = _normalize_offsets(body.lstrip("\n"))
-    woven = _weave(norm, merged, tmpls)
-    res = fill_md(woven, merged, strict=strict, filled=filled, templates=templates)
-    if dest is not None: Path(dest).write_text(res, encoding="utf-8")
-    return res
+    merged = deep_merge(_formdata(meta), data or {})
+    ctx = _Fill(merged, strict, filled, templates)
+    return ctx.fill(ctx.weave(body.lstrip("\n")), dest)
 
 
 def instantiate_nb(
@@ -320,8 +277,7 @@ def instantiate_nb(
 ) -> Md:
     "Instantiate a dialog: run its participating code cells (the `eval` cascade, opt-in by default), weave their outputs, fill tokens"
     d = fname if isinstance(fname, BaseDialog) else read_ipynb(fname)
-    fd = nb_frontmatter(d, strvals=True).get("formdata")
-    merged = deep_merge(fd if isinstance(fd, dict) else {}, data or {})
+    merged = deep_merge(_formdata(nb_frontmatter(d, strvals=True)), data or {})
     with _capture_shell() as shell:
         shell.user_ns["__data__"] = merged
         ran = d.execute(default_eval=False, shell=shell)
@@ -334,9 +290,7 @@ def instantiate_nb(
     firsts = [next((m for m in d.messages if m.cell_type == ct), None) for ct in ("raw", "markdown")]
     fm_ids = {m.id for m in firsts if m is not None and cell_frontmatter(m.content)}
     body = [m for m in d.messages if m.id not in fm_ids]
-    res = fill_md(dlg2md(body, exportfilter=True, weave=True), merged, strict=strict, filled=filled, templates=templates)
-    if dest is not None: Path(dest).write_text(res, encoding="utf-8")
-    return res
+    return _Fill(merged, strict, filled, templates).fill(dlg2md(body, exportfilter=True, weave=True), dest)
 
 
 @call_parse(pos=["file"])

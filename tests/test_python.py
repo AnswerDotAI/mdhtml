@@ -854,6 +854,10 @@ def test_page_cli(tmp_path):
     assert '<h1 id="terms">Terms</h1>' in html and 'x = 1' in mdhtml2dom(html).to_text()
     assert '<pre class="mermaid">graph TD\n  A--&gt;B\n</pre>' in html
     assert run_cli(['md2html', '--frontmatter'], text=source).stdout == html
+    path.write_text(source.replace('Contract Alpha', 'Contract/Alpha'))
+    run_cli(['viewmd', path], env=dict(os.environ, HOME=str(tmp_path), BROWSER='/usr/bin/true'))
+    preview, = (tmp_path/'.cache/md2html').glob('*.html')
+    assert '<title>Contract/Alpha</title>' in preview.read_text()
 
 
 def test_view_notebook_frontmatter(tmp_path):

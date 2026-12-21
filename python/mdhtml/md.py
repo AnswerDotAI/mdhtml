@@ -21,7 +21,7 @@ from typing import Literal
 
 from fastcore.xtras import from_data_url
 
-from .export import import_mdhtml
+from .export import _Export, import_mdhtml
 
 __all__ = ["md2gfm", "mdhtml2gfm", "Md"]
 
@@ -97,18 +97,9 @@ def mdhtml2gfm(
     if imgdir is not None or link is not None:
         files = _GfmFiles(None if imgdir is None else Path(imgdir), Path(dest).parent if dest is not None else Path("."), link)
         prepared = prepared.map_urls(files.rewrite)
-    result = Md(prepared.markdown(gfm=True, raw=raw, tmpl=tmpl), prepared.warnings)
-    if dest is not None: Path(dest).write_text(result, encoding="utf-8")
-    return result
+    return Md(prepared.markdown(gfm=True, raw=raw, tmpl=tmpl), prepared.warnings)._write(dest)
 
 
-class Md(str):
+class Md(_Export):
     "Exported Markdown (`str` subclass) carrying the export's `.warnings` list."
-
-    def __new__(cls, s: str, warnings: list):
-        self = super().__new__(cls, s)
-        self.warnings = warnings
-        return self
-
-    def __getnewargs__(self): return (str(self), self.warnings)
 

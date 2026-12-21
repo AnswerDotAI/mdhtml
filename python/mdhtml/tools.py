@@ -2,7 +2,7 @@
 import shutil
 from pathlib import Path
 
-from . import blocks, md2mdhtml, fill_md, frontmatter_data
+from . import rewrite, md2mdhtml, fill_md, frontmatter_data
 
 ROOT = Path(__file__).resolve().parents[2]
 SAMPLE_MD = ROOT / "examples" / "sample.md"
@@ -13,13 +13,10 @@ SAMPLE_HTML = ROOT / "docs" / "sample.html"
 
 def _expand(src, keep_fence):
     "Expand Markdown example fences, keeping their source when requested, and fill live templates from frontmatter"
-    lines, out, prev = src.splitlines(keepends=True), [], 0
-    for b in blocks(src):
-        if b.get("lang") != "markdown": continue
-        if keep_fence: out += lines[prev:b["end"]] + ["\n", b["text"]]
-        else: out += lines[prev:b["start"]] + [b["text"]]
-        prev = b["end"]
-    return fill_md("".join(out + lines[prev:]), frontmatter_data(src))
+    def expand(block):
+        if block["depth"] or block.get("lang") != "markdown": return
+        return (block["source"] + "\n" if keep_fence else "") + block["text"]
+    return fill_md(rewrite(src, {"code_block":expand}), frontmatter_data(src))
 
 
 def _sample_src():

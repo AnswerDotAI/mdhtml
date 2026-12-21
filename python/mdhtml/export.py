@@ -71,20 +71,24 @@ def mdhtml2html(
     hl_fn = None if hl is None else _hl_fn(hl)
     out, warnings = _export_html(document, reftypes, number_headings, hl, toc, refs, id_prefix, fn_salt, hl_lang, code_wrap, hl_fn,
         auto_ids, gh_ids, cite_style)
-    res = Html(out, warnings)
-    if dest is not None: Path(dest).write_text(res, encoding="utf-8")
-    return res
+    return Html(out, warnings)._write(dest)
 
 
-class Html(str):
-    "Exported HTML (`str` subclass) carrying the export's `.warnings` list."
-
+class _Export(str):
     def __new__(cls, s: str, warnings: list):
         self = super().__new__(cls, s)
         self.warnings = warnings
         return self
 
     def __getnewargs__(self): return (str(self), self.warnings)
+
+    def _write(self, dest):
+        if dest is not None: Path(dest).write_text(self, encoding="utf-8")
+        return self
+
+
+class Html(_Export):
+    "Exported HTML (`str` subclass) carrying the export's `.warnings` list."
 
 
 def bake_mdhtml(
