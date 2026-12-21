@@ -24,9 +24,11 @@ from types import MappingProxyType
 from typing import Literal
 
 from fast5ever import Element, Node
+from fastcore.meta import delegates
 from fastcore.tools import replace_spans
 from ._native import (blocks as _blocks, frontmatter_meta as _frontmatter_meta, inlines as _inlines,
     parse_md as _parse_md, source_nodes as _source_nodes)
+from .export import _Export
 from .md import _normalize_offsets
 
 __all__ = [
@@ -54,6 +56,7 @@ def _template_args(templates):
 
 
 def _source_offsets(markdown, parser, **kwargs):
+    if markdown.isascii() and "\r" not in markdown: return parser(markdown, **kwargs)
     normalized, offsets = _normalize_offsets(markdown)
     nodes = parser(normalized, **kwargs)
     for node in nodes:
@@ -111,12 +114,12 @@ def md2mdhtml(
     return Mdhtml(document.mdhtml(callbacks=callbacks), document.warnings, document.frontmatter)
 
 
-class Mdhtml(str):
+class Mdhtml(_Export):
     "An MDHTML fragment (`str` subclass) carrying `.warnings`, raw `.frontmatter`, and a read-only `.meta` mapping."
 
     def __new__(cls, s: str, warnings: list, frontmatter: str):
-        self = super().__new__(cls, s)
-        self.warnings, self.frontmatter = warnings, frontmatter
+        self = super().__new__(cls, s, warnings)
+        self.frontmatter = frontmatter
         return self
 
     @property
@@ -139,21 +142,13 @@ def wiki2mdhtml(wikitext: str) -> Mdhtml:
     return Mdhtml(document.mdhtml(), document.warnings, document.frontmatter)
 
 
+@delegates(md2mdhtml, but='return')
 def md2dom(
     markdown: str,                                  # Source text in the `md` dialect
-    *,
-    math: MathMode = "brackets",                    # Math syntax mode (`'brackets'`, `'dollars'`, or `'off'`)
-    bare_autolinks: bool = True,                    # Link bare `http://`/`https://` URLs in prose?
-    implicit_figures: bool = False,                 # Promote image-only paragraphs to `<figure>` elements?
-    frontmatter: bool = True,                       # Extract leading `---` YAML frontmatter?
-    templates: Iterable[TemplateDelimiter] | None = None, # Template delimiters to recognize
-    callbacks: dict | None = None,                  # Render callbacks keyed by block/inline node type
-    max_block_depth: int | None = None,             # Maximum nested container depth
-    max_link_paren_depth: int | None = None,        # Maximum nested parenthesis depth in inline link URLs
+    **kwargs
 ) -> Node:                                          # Mutable `fast5ever` DOM `Document` for the rendered body
     "Render `md` source into a mutable `fast5ever` DOM; use `md2mdhtml` to retain frontmatter."
-    return mdhtml2dom(md2mdhtml(markdown, math=math, bare_autolinks=bare_autolinks, implicit_figures=implicit_figures,
-        frontmatter=frontmatter, templates=templates, callbacks=callbacks, max_block_depth=max_block_depth, max_link_paren_depth=max_link_paren_depth))
+    return mdhtml2dom(md2mdhtml(markdown, **kwargs))
 
 
 from fast5ever import parse_fragment as mdhtml2dom

@@ -2,11 +2,10 @@
 """
 # - order: 9
 # - title: Browser viewer CLI (viewmd)
-import json, webbrowser
+import json
 from pathlib import Path
 from typing import Annotated
 
-import fastcore.xtras  # for patches  # chkstyle: ignore
 from fastcore.meta import delegates
 from fastcore.script import call_parse
 
@@ -19,8 +18,7 @@ from .export import _fastpylight
 from .mustache import MUSTACHE, mustache_pill
 from .fill import instantiate, instantiate_nb
 from ._cli import parse_args, read_src
-from . import meta_table
-from .md2html import ANSWERUI_CSS, CACHE, HlMode, NumMode, RefsMode, _code_wrap, _inline_imgs, page
+from .md2html import ANSWERUI_CSS, _browse, _with_meta, HlMode, NumMode, RefsMode, _code_wrap, _inline_imgs, page
 
 __all__ = ["main"]
 
@@ -71,7 +69,7 @@ def main(
     "Render Markdown (or a Jupyter notebook) to a page with the viewer UI, and open it in a browser"
     if file and file.endswith(".ipynb"):
         nb = read_ipynb(file)
-        text = instantiate_nb(file, strict=False) if fill else dlg2md(nb)
+        text = instantiate_nb(nb, strict=False) if fill else dlg2md(nb)
         meta = nb_frontmatter(nb, strvals=True)
         if number_headings is None: number_headings = meta.get("number_headings")
         if cite_style is None: cite_style = meta.get("cite_style")
@@ -84,10 +82,7 @@ def main(
         hl=None if hl == HlMode.off else hl, code_wrap=_copy_wrap)
     for w in [*getattr(text, 'warnings', ()), *src.warnings, *html.warnings]: print(w)
     base = Path(file).resolve().parent if file else Path.cwd()
-    if src.meta: html = meta_table(src.meta) + html
-    title = src.meta.get("title") or (Path(file).stem if file else "mdhtml")
+    title,html = _with_meta(file, src.meta, html)
     res = page(_inline_imgs(html, base) + _assets(), title=title, preview=refs != RefsMode.resolve,
         head=[f'<link rel="stylesheet" href="{ANSWERUI_CSS}">', *(_head_section(f) for f in head or ())])
-    dest = CACHE / f"{title}.html"
-    dest.mk_write(res)
-    webbrowser.open(dest.as_uri())
+    _browse(title, res)

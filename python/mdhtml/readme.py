@@ -8,6 +8,7 @@ import sys, shutil, tomllib
 from pathlib import Path
 
 from fastcore.script import call_parse
+from fastcore.xtras import take_lines
 
 from aidialog.dialog import Dialog, sraw
 from aihist.hist import dlg2md
@@ -35,13 +36,6 @@ def _project_cfg(start):
     return start, "ship" if (start/"ship").is_dir() else "nbs", "index.ipynb"
 
 
-def _strip_directives(s):
-    lines = s.split("\n")
-    n = 0
-    while n < len(lines) and lines[n].startswith("#|"): n += 1
-    return "\n".join(lines[n:]).lstrip("\n")
-
-
 @call_parse(pos=["file"])
 def main(
     file: str = None,  # Notebook to render (default: configured `readme-nb` under `ship-path`, or `[tool.nbdev]`)
@@ -57,7 +51,7 @@ def main(
     if ms and ms[0].msg_type == sraw and ms[0].content.startswith("---"):
         meta = dict(frontmatter_meta(ms[0].content))
         ms = ms[1:]
-    for m in ms: m.content = _strip_directives(m.content)
+    for m in ms: m.content = take_lines(m.content, r"^#\|", drop=True).lstrip("\n")
     imgdir = out.parent/f"{out.stem}_files"
     shutil.rmtree(imgdir, ignore_errors=True)
     res = md2gfm(dlg2md(Dialog(ms)), dest=out, raw=("md", "html"), imgdir=imgdir,

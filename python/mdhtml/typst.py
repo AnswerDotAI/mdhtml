@@ -20,7 +20,7 @@ from pathlib import Path
 
 from fastcore.meta import delegates
 
-from .export import HeadingNums, import_mdhtml
+from .export import _Export, HeadingNums, import_mdhtml
 
 __all__ = ["mdhtml2typst", "mdhtml2pdf", "Typst"]
 
@@ -42,22 +42,24 @@ def _esc(s):
 def _str(s): return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _fence(text, minimum): return '`' * max(minimum, 1 + max(map(len, re.findall(r'`+', text)), default=0))
+
 def _rawarg(s):
     "A backtick raw-block argument holding `s` verbatim (fence longer than any internal run)."
     s = s.strip()
-    f = "`" * max(1, max((len(r) for r in re.findall(r"`+", s)), default=0) + 1)
-    pad = " " if s[:1] == "`" or s[-1:] == "`" else ""
+    f = _fence(s, 1)
+    pad = " " if s.startswith("`") or s.endswith("`") else ""
     return f"{f}{pad}{s}{pad}{f}"
 
 
 def _numbering_code(scheme):
     "A Typst numbering function computing Word-style full-context numbers for `scheme`."
-    hn = HeadingNums(scheme)
+    levels = HeadingNums(scheme).scheme
     out = ["#let mdhtml-numbering(..ns) = {", "  let n = ns.pos()"]
-    for i, (lvl, _) in enumerate(hn.scheme):
-        full = lvl if "%2" in lvl else "".join(t for t, _ in hn.scheme[:i + 1])
+    for i, (lvl, _) in enumerate(levels):
+        full = lvl if "%2" in lvl else "".join(t for t, _ in levels[:i + 1])
         parts = re.split(r"%(\d)", full)
-        expr = " + ".join(f'numbering("{_SYM[hn.scheme[int(p) - 1][1]]}", n.at({int(p) - 1}))' if j % 2 else f'"{p}"'
+        expr = " + ".join(f'numbering("{_SYM[levels[int(p) - 1][1]]}", n.at({int(p) - 1}))' if j % 2 else f'"{p}"'
             for j, p in enumerate(parts) if j % 2 or p) or '""'   # the title level shows nothing
         out.append(f"  {'if' if i == 0 else 'else if'} n.len() == {i + 1} {{ {expr} }}")
     return "\n".join(out) + "\n}\n#set heading(numbering: mdhtml-numbering)"
@@ -103,21 +105,13 @@ class _TypstExporter:
             return '\n\n'.join(s for s in (head + self._label(node), self._blocks(node['body'])) if s)
         if kind == 'block_quote': return f"#quote(block: true)[{self._blocks(node['children'])}]"
         if kind == 'thematic_break': return '#line(length: 100%)'
-        if kind == 'list':
-            items = [('☒ ' if item['checked'] else '☐ ') if item['checked'] is not None else '' for item in node['items']]
-            items = [f"[{marker}{self._blocks(item['blocks'])}]" for marker, item in zip(items, node['items'])]
-            start = f"start: {node['start']}, " if node['ordered'] and node['start'] != 1 else ''
-            return f"#{'enum' if node['ordered'] else 'list'}({start}{', '.join(items)})"
+        if kind == 'list': return self._list(node)
         if kind == 'code_block':
             text = node['text']
-            fence = '`' * max(3, max((len(r) for r in re.findall(r'`+', text)), default=0) + 1)
+            fence = _fence(text, 3)
             return f"{fence}{node['lang'] or ''}\n{text.rstrip(chr(10))}\n{fence}"
         if kind == 'definition_list':
-            out = []
-            for item in node['items']:
-                terms = [('#metadata(none)' + self._label(t) if t['attrs'].get('id') else '') + self._inline(t['children']) for t in item['terms']]
-                out.extend(f"/ {', '.join(terms)}: {self._blocks(body)}" for body in item['definitions'])
-            return '\n'.join(out)
+            return '\n'.join(self._definition(item) for item in node['items'])
         if kind == 'table': return self._table(node)
         if kind == 'figure': return self._figure(node)
         if kind == 'math_block': return self._math(node, True)
@@ -127,6 +121,20 @@ class _TypstExporter:
         return None
 
     def _template(self, node): return self.tmpl(node) if self.tmpl is not None else None
+
+    def _span(self, node):
+        anchor = '#metadata(none)' + self._label(node) if node['attrs'].get('id') else ''
+        return anchor + self._inline(node['children'])
+
+    def _definition(self, item):
+        terms = ', '.join(map(self._span, item['terms']))
+        return '\n'.join(f"/ {terms}: {self._blocks(body)}" for body in item['definitions'])
+
+    def _list(self, node):
+        marker = {True:'☒ ', False:'☐ ', None:''}
+        items = (f"[{marker[item['checked']]}{self._blocks(item['blocks'])}]" for item in node['items'])
+        start = f"start: {node['start']}, " if node['ordered'] and node['start'] != 1 else ''
+        return f"#{'enum' if node['ordered'] else 'list'}({start}{', '.join(items)})"
 
     def _table(self, node):
         rows = [(section, row) for section in ('head', 'rows', 'foot') for row in node[section]]
@@ -150,19 +158,19 @@ class _TypstExporter:
             lines.append(f'  {body},')
         body = 'table(\n' + '\n'.join(lines) + '\n)'
         if not node['caption'] and not attrs.get('id'): return '#' + body
-        caption = f", caption: [{self._inline(node['caption'])}]" if node['caption'] else ''
-        supplement = self.index.reftypes['tbl'][0]
-        return f'#figure({body}{caption}, kind: table, supplement: [{_esc(supplement)}])' + self._label(node)
+        return self._figure(node, body)
 
     def _cell(self, cell):
         spans = [f"{key}: {cell['attrs'][key]}" for key in ('colspan', 'rowspan') if int(cell['attrs'].get(key, '1')) > 1]
         body = self._blocks(cell['content'])
         return f"table.cell({', '.join(spans)})[{body}]" if spans else f'[{body}]'
 
-    def _figure(self, node):
+    def _figure(self, node, table=None):
         caption = f", caption: [{self._inline(node['caption'])}]" if node['caption'] else ''
-        supplement = self.index.reftypes['fig'][0]
-        return f"#figure([{self._blocks(node['body'])}]{caption}, supplement: [{_esc(supplement)}])" + self._label(node)
+        if table is None: key,kind,body = 'fig','',f"[{self._blocks(node['body'])}]"
+        else: key,kind,body = 'tbl',', kind: table',table
+        supplement = self.index.reftypes[key][0]
+        return f"#figure({body}{caption}{kind}, supplement: [{_esc(supplement)}])" + self._label(node)
 
     def _image(self, node):
         src, attrs = node['url'], node['attrs']
@@ -187,12 +195,12 @@ class _TypstExporter:
         if kind == 'image': return f'#box({image})' if (image := self._image(node)) else _esc(node['alt'])
         if kind == 'operation': return self._template(node) or ''
         if kind == 'raw_inline': return node['text'] if node['format'] == 'typst' else ''
-        if kind == 'element_inline' and node['tag'] == 'input':
-            return ('☒' if 'checked' in node['attrs'] else '☐') if node['attrs'].get('type') == 'checkbox' else ''
-        if kind == 'element_inline' and node['tag'] == 'br': return '\\ '
         if kind in _INLINE: return f"#{_INLINE[kind]}[{self._inline(node['children'])}]"
-        if kind == 'span': return ('#metadata(none)' + self._label(node) if node['attrs'].get('id') else '') + self._inline(node['children'])
-        if kind == 'element_inline': return self._inline(node['children'])
+        if kind == 'span': return self._span(node)
+        if kind == 'element_inline':
+            if node['tag'] == 'br': return '\\ '
+            if node['tag'] != 'input': return self._inline(node['children'])
+            if node['attrs'].get('type') == 'checkbox': return '☒' if 'checked' in node['attrs'] else '☐'
         return ''
 
     def _math(self, node, block):
@@ -252,9 +260,7 @@ def mdhtml2typst(
     if ex.number_headings is False: parts.append('#set heading(numbering: none)')
     elif ex.number_headings is not None: parts.append(_numbering_code(ex.number_headings))
     if ex.need_page_nums: parts.append('#set page(numbering: "1")')
-    res = Typst("\n".join(parts) + ("\n\n" if parts else "") + body + "\n", ex.warnings)
-    if dest is not None: Path(dest).write_text(res, encoding="utf-8")
-    return res
+    return Typst("\n".join(parts) + ("\n\n" if parts else "") + body + "\n", ex.warnings)._write(dest)
 
 
 @delegates(mdhtml2typst)
@@ -274,12 +280,5 @@ def mdhtml2pdf(
     return t
 
 
-class Typst(str):
+class Typst(_Export):
     "Exported Typst markup (`str` subclass) carrying the export's `.warnings` list."
-
-    def __new__(cls, s: str, warnings: list):
-        self = super().__new__(cls, s)
-        self.warnings = warnings
-        return self
-
-    def __getnewargs__(self): return (str(self), self.warnings)

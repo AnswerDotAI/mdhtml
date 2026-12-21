@@ -1,6 +1,7 @@
 import pytest
 
 from mdhtml.fill import instantiate, fill_md, tokens
+from mdhtml.mustache import MUSTACHE
 from helpers import run_cli
 
 
@@ -67,6 +68,7 @@ def test_block_token_source_and_warnings():
 
 def test_substitution_recursion():
     assert fill_md("{{a}}\n", dict(a="See {{b}}.", b="9")) == "See 9.\n"       # values are re-rendered
+    assert fill_md("{{a}}\r\n", dict(a="See {{b}}.\r\nNext.", b="9")) == "See 9.\r\nNext.\n"
     with pytest.raises(ValueError, match="loop"): fill_md("{{loop}}\n", dict(loop="{{loop}}"))
     part = fill_md("{{a}}\n", dict(a="{{#x}} only open"), strict=False)
     assert "{{#x}}" in part                                                      # unbalanced marker stays local, deferred
@@ -78,7 +80,9 @@ def test_instantiate():
     src = ("---\ntitle: Offer\nformdata:\n  who: Sam\n  gs:\n    - d: X\n      n: '1'\n---\n\n"
         "Dear {{who}},\n\n```{python}\n__data__['total'] = str(sum(int(g['n']) for g in __data__['gs'])) + ' shares'\n"
         "'Prepared for ' + __data__['who']\n```\n\n{{#gs}}\nGrant {{d}}: {{n}}.\n{{/gs}}\n\nTotal {{total}}.\n")
-    out = instantiate(src, dict(who="Sam Q."))
+    out = instantiate(src, dict(who="Sam Q."), templates=iter(MUSTACHE))
+    for sep in ("\r\n", "\r"):
+        assert instantiate(src.replace("\n", sep), dict(who="Sam Q.")) == out
     assert "Dear Sam Q.," in out                                  # data argument beats frontmatter
     assert "Prepared for Sam Q." in out                           # block ran, last expression woven
     assert "Grant X: 1." in out and "Total 1 shares." in out      # __data__ mutation visible to fill

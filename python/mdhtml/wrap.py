@@ -2,30 +2,23 @@
 """
 # - order: 11
 # - title: Paragraph wrapping CLI (mdhtml-wrap)
-import os, shutil, sys, tempfile
+import shutil, sys
 from pathlib import Path
 
 from fastcore.script import call_parse
+from fastcore.xtras import atomic_save
 
 from . import wrap_md
 
 __all__ = ["main"]
 
 
-def _replace(path, text, backup=None):
+def _replace(path, text, backup):
     "Atomically replace `path`, optionally copying it first with `backup` appended."
     source = Path(path)
     path = source.resolve() if source.is_symlink() else source
     if backup is not None: shutil.copy2(source, f"{source}{backup}")
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="", dir=path.parent, prefix=f".{path.name}.", delete=False) as f:
-        tmp = Path(f.name)
-        f.write(text)
-    try:
-        os.chmod(tmp, path.stat().st_mode)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    with atomic_save(path, mode="w", encoding="utf-8", newline="", perms=path.stat().st_mode) as f: f.write(text)
 
 
 @call_parse(pos=["file"])

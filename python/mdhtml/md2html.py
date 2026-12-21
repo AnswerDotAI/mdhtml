@@ -15,7 +15,6 @@ from fastcore.xtras import to_data_url
 from . import dialect_css, math_js, meta_table, mdhtml2dom, mdhtml2html, md2mdhtml
 from .export import _fastpylight
 from .mustache import MUSTACHE, mustache_pill
-from fast5ever import Element
 from ._cli import parse_args, read_src
 
 __all__ = ["ANSWERUI_CSS", "page", "main"]
@@ -30,11 +29,22 @@ CACHE = Path.home() / ".cache" / "md2html"
 
 PAGE_CSS = (Path(__file__).parent/"page.css").read_text(encoding="utf-8")
 
+def _with_meta(file, meta, html):
+    title = meta.get("title") or (Path(file).stem if file else "mdhtml")
+    return title, meta_table(meta) + html if meta else html
+
+
+def _browse(title, html):
+    CACHE.mkdir(parents=True, exist_ok=True)
+    dest = CACHE / Path(f"{title}.html").name
+    dest.write_text(html, encoding="utf-8")
+    webbrowser.open(dest.as_uri())
+
+
 def _imgs(el):
-    for c in el.children:
-        if isinstance(c, Element):
-            if c.name == "img": yield c
-            yield from _imgs(c)
+    for c in el.element_children:
+        if c.name == "img": yield c
+        yield from _imgs(c)
 
 
 def _inline_imgs(html, base):
@@ -118,8 +128,7 @@ def main(
     html = mdhtml2html(src, auto_ids=auto_ids, gh_ids=gh_ids, refs=refs, number_headings=number_headings, toc=toc, cite_style=cite_style,
         hl=None if hl == HlMode.off else hl, code_wrap=_code_wrap)
     for w in [*src.warnings, *html.warnings]: print(w, file=sys.stderr)
-    if src.meta: html = meta_table(src.meta) + html
-    title = src.meta.get("title") or (Path(file).stem if file else "mdhtml")
+    title,html = _with_meta(file, src.meta, html)
     browse = out is None and sys.stdout.isatty()
     if browse and not fragment: html = _inline_imgs(html, Path(file).resolve().parent if file else Path.cwd())
     res = html if fragment else page(html, title=title, theme=theme, dark_theme=dark_theme, preview=refs != RefsMode.resolve,
@@ -128,7 +137,4 @@ def main(
         if out in (None, "-"): sys.stdout.write(res)
         else: Path(out).write_text(res, encoding="utf-8")
         return
-    dest = CACHE / f"{title}.html"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(res, encoding="utf-8")
-    webbrowser.open(dest.as_uri())
+    _browse(title, res)
