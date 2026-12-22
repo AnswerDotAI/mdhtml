@@ -22,5 +22,5 @@ def test_notebook_readme(tmp_path):
     assert '# Results' in text and '1+1' in text and '2' in text
     assert r'\[1\]' in text and 'Author. *Paper*.' in text and 'cite_style:' not in text
     assert all(value not in text for value in ('secret_setup', 'other_secret', 'skip_exec', '#|', 'data:image', 'attachment:'))
-    png, = images.iterdir()
-    assert png.name != 'stale.png' and f'README_files/{png.name}' in text and png.read_bytes() == b64decode(PNG_B64)
+    png, = set(images.iterdir()) - {images/'stale.png'}
+    assert (images/'stale.png').read_bytes() == b'old' and f'README_files/{png.name}' in text and png.read_bytes() == b64decode(PNG_B64)
