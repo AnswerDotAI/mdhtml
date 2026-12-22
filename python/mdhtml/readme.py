@@ -4,7 +4,7 @@ Uses the notebook's stored outputs as found (nothing executes), drops `#| hide` 
 """
 # - order: 10
 # - title: Notebook README CLI (mdhtml-readme)
-import sys, shutil, tomllib
+import sys, tomllib
 from pathlib import Path
 
 from fastcore.script import call_parse
@@ -53,7 +53,6 @@ def main(
         ms = ms[1:]
     for m in ms: m.content = take_lines(m.content, r"^#\|", drop=True).lstrip("\n")
     imgdir = out.parent/f"{out.stem}_files"
-    shutil.rmtree(imgdir, ignore_errors=True)
     res = md2gfm(dlg2md(Dialog(ms)), dest=out, raw=("md", "html"), imgdir=imgdir,
         number_headings=meta.get("number_headings"), cite_style=meta.get("cite_style"))
     if head is None: head = _WARN

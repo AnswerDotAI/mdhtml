@@ -20,7 +20,7 @@ from pathlib import Path
 
 from fastcore.meta import delegates
 
-from .export import _Export, HeadingNums, import_mdhtml
+from .export import BlockRenderer, _Export, HeadingNums, import_mdhtml, image_source
 
 __all__ = ["mdhtml2typst", "mdhtml2pdf", "Typst"]
 
@@ -67,7 +67,7 @@ def _numbering_code(scheme):
 
 
 
-class _TypstExporter:
+class _TypstExporter(BlockRenderer):
     def __init__(self, document, index, tmpl, table_styles=None):
         self.index = index
         self.targets, self.number_headings = self.index.targets, self.index.number_headings
@@ -76,21 +76,12 @@ class _TypstExporter:
         self.warnings = list(document.warnings)
         self.has_math = self.need_page_nums = False
         self.need_eq_nums = any(t['kind'] == 'equation' for t in self.targets.values())
-        self.unnumbered = self.unlisted = False
 
-    def _blocks(self, blocks): return "\n\n".join(text for b in blocks if (text := self._block(b)))
+    def _blocks(self, blocks): return "\n\n".join(text for b in blocks if (text := self.block(b)))
     def _inline(self, items): return "".join(self._inline_el(item) for item in items)
     def _label(self, node): return f" <{i}>" if (i := node['attrs'].get('id')) else ""
 
     def _block(self, node):
-        cls = (node.get('attrs') or {}).get('class', '').split()
-        prev = (self.unnumbered, self.unlisted)
-        self.unnumbered |= 'unnumbered' in cls
-        self.unlisted |= 'unlisted' in cls
-        try: return self._block_body(node)
-        finally: self.unnumbered, self.unlisted = prev
-
-    def _block_body(self, node):
         kind = node['type']
         if kind == 'heading':
             body, lbl = self._inline(node['children']), self._label(node)
@@ -137,33 +128,28 @@ class _TypstExporter:
         return f"#{'enum' if node['ordered'] else 'list'}({start}{', '.join(items)})"
 
     def _table(self, node):
-        rows = [(section, row) for section in ('head', 'rows', 'foot') for row in node[section]]
-        cells = [row['cells'] for _, row in rows if row['type'] == 'row']
-        ncols = node['columns']
-        attrs = node['attrs']
+        ncols, attrs, aligns = node['columns'], node['attrs'], node['aligns']
         widths = attrs.get('colwidths')
         args = [f"columns: ({', '.join(widths.split())})" if widths else f'columns: {ncols}']
-        aligns = next(([c['align'] or 'left' for c in row] for row in cells if any(c['align'] for c in row)), None)
-        if aligns: args.append(f"align: ({', '.join(aligns)})")
+        if any(aligns): args.append(f"align: ({', '.join(a or 'left' for a in aligns)})")
         names = [attrs.get('custom-style', ''), *attrs.get('class', '').split()]
         if style := next((self.table_styles[n.lower()] for n in names if n.lower() in self.table_styles), None): args.append(style)
-        lines = [f'  {arg},' for arg in args]
-        for section, row in rows:
-            if row['type'] == 'operation':
-                if text := self._template(row): lines.append(f'  table.cell(colspan: {ncols})[{text}],')
-                continue
-            body = ', '.join(self._cell(cell) for cell in row['cells'])
-            if section == 'head': body = f'table.header({body})'
-            elif section == 'foot': body = f'table.footer({body})'
-            lines.append(f'  {body},')
-        body = 'table(\n' + '\n'.join(lines) + '\n)'
+        for section, wrapper in (('head', 'header'), ('rows', None), ('foot', 'footer')):
+            for row in node[section]:
+                if row['type'] == 'operation':
+                    if text := self._template(row): args.append(f'table.cell(colspan: {ncols})[{text}]')
+                    continue
+                cells = ', '.join(self._cell(cell, aligns[i] if i < len(aligns) else None) for i,cell in enumerate(row['cells']))
+                args.append(f'table.{wrapper}({cells})' if wrapper else cells)
+        body = 'table(\n' + ''.join(f'  {arg},\n' for arg in args) + ')'
         if not node['caption'] and not attrs.get('id'): return '#' + body
         return self._figure(node, body)
 
-    def _cell(self, cell):
-        spans = [f"{key}: {cell['attrs'][key]}" for key in ('colspan', 'rowspan') if int(cell['attrs'].get(key, '1')) > 1]
+    def _cell(self, cell, default_align):
+        args = [f"{key}: {cell['attrs'][key]}" for key in ('colspan', 'rowspan') if int(cell['attrs'].get(key, '1')) > 1]
+        if cell['align'] and cell['align'] != default_align: args.append(f"align: {cell['align']}")
         body = self._blocks(cell['content'])
-        return f"table.cell({', '.join(spans)})[{body}]" if spans else f'[{body}]'
+        return f"table.cell({', '.join(args)})[{body}]" if args else f'[{body}]'
 
     def _figure(self, node, table=None):
         caption = f", caption: [{self._inline(node['caption'])}]" if node['caption'] else ''
@@ -174,25 +160,26 @@ class _TypstExporter:
 
     def _image(self, node):
         src, attrs = node['url'], node['attrs']
-        if ':' in src.split('/')[0]:
+        path,_ = image_source(src)
+        if not path:
             self.warnings.append(f"image {src.split('?')[0]!r} is not a local file; alt text used")
-            return None
-        args = [_str(src)]
+            return _esc(node['alt'])
+        args = [_str(path)]
         args += [f'{key}: {float(value) * 0.75:g}pt' for key in ('width', 'height') if (value := attrs.get(key, '')).isdigit()]
-        return f"image({', '.join(args)})"
+        return f"#box(image({', '.join(args)}))"
 
     def _inline_el(self, node):
         kind = node['type']
         if kind == 'text': return _esc(node['text'])
         if kind == 'link': return self._link(node)
-        if kind == 'reference': return self._reference(node)
+        if kind == 'reference': return self._inline(self.index.plan(node["items"]))
         if kind == 'reference_field': return self._reference_field(node)
         if kind == 'math_inline': return self._math(node, False)
         if kind == 'code': return f"#raw({_str(node['text'])})"
         if kind == 'soft_break': return '\n'
         if kind == 'hard_break': return '\\ '
         if kind == 'footnote_ref': return self._footnote(node['label'])
-        if kind == 'image': return f'#box({image})' if (image := self._image(node)) else _esc(node['alt'])
+        if kind == 'image': return self._image(node)
         if kind == 'operation': return self._template(node) or ''
         if kind == 'raw_inline': return node['text'] if node['format'] == 'typst' else ''
         if kind in _INLINE: return f"#{_INLINE[kind]}[{self._inline(node['children'])}]"
@@ -223,8 +210,6 @@ class _TypstExporter:
         if href[1:] in self.targets: return f'#link(<{href[1:]}>)[{body}]'
         self.warnings.append(f'link to unknown anchor {href} left as text')
         return body
-
-    def _reference(self, node): return self._inline(self.index.plan(node['items']))
 
     def _reference_field(self, part):
         target, variant, prefix = part['target'], part['variant'], part['prefix']

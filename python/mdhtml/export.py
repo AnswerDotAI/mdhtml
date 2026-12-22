@@ -19,15 +19,34 @@ import json
 from html import escape
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from ._native import Document, REFTYPES, SCHEMES, export_html as _export_html, math_js as _math_js
 
 __all__ = [
-    "mdhtml2html", "Html", "bake_mdhtml", "import_mdhtml",
+    "mdhtml2html", "Html", "bake_mdhtml", "import_mdhtml", "image_source",
     "dialect_css", "math_js", "meta_table",
-    "ReferenceIndex", "HeadingNums", "SCHEMES", "REFTYPES",
+    "ReferenceIndex", "HeadingNums", "BlockRenderer", "SCHEMES", "REFTYPES",
 ]
 
+class BlockRenderer:
+    "Render blocks with the heading classes inherited from their enclosing blocks."
+    unnumbered = unlisted = False
+
+    def block(self, node, *args):
+        "Call the exporter's `_block(node, *args)` with the current `unnumbered` and `unlisted` flags."
+        classes = node['attrs'].get('class', '').split()
+        prev = self.unnumbered, self.unlisted
+        self.unnumbered |= 'unnumbered' in classes
+        self.unlisted |= 'unlisted' in classes
+        try: return self._block(node, *args)
+        finally: self.unnumbered, self.unlisted = prev
+
+def image_source(src):
+    "Return (local path, network link) for an image URL. Schemes without a host have neither."
+    url = urlsplit(src)
+    if url.netloc: return None, src
+    return None if url.scheme else url.path, None
 
 def _fastpylight():
     "The fastpylight module, imported lazily: highlighting and themes install via `pip install 'mdhtml[hl]'`."

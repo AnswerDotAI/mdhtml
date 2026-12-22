@@ -5,7 +5,6 @@
 import sys, webbrowser
 from html import escape
 from pathlib import Path
-from urllib.parse import urlparse
 
 from fastcore.basics import str_enum
 from fastcore.meta import delegates
@@ -13,7 +12,7 @@ from fastcore.script import call_parse
 from fastcore.xtras import to_data_url
 
 from . import dialect_css, math_js, meta_table, mdhtml2dom, mdhtml2html, md2mdhtml
-from .export import _fastpylight
+from .export import _fastpylight, image_source
 from .mustache import MUSTACHE, mustache_pill
 from ._cli import parse_args, read_src
 
@@ -51,10 +50,8 @@ def _inline_imgs(html, base):
     "Inline each local image as a `data:` URI, so the page renders from anywhere"
     frag = mdhtml2dom(html)
     for img in _imgs(frag):
-        src = img.attrs.get("src", "")
-        if not src or urlparse(src).scheme: continue
-        p = Path(src) if src.startswith("/") else base/src
-        if not p.is_file(): continue
+        path,_ = image_source(img.attrs.get("src", ""))
+        if not path or not (p := base/path).is_file(): continue
         try: img.attrs["src"] = to_data_url(p)
         except ValueError: img.attrs["src"] = to_data_url(p, "application/octet-stream")
     return frag.to_html()

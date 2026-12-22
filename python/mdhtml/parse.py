@@ -43,8 +43,6 @@ MathMode = Literal["brackets", "dollars", "off"]
 # Pandoc-style typography pairs: em/en dashes and ellipsis, guarded against longer punctuation runs
 DASHES = ((r"(?<!-)---(?!-)", "—"), (r"(?<!-)--(?!-)", "–"), (r"(?<!\.)\.\.\.(?!\.)", "…"))
 
-_REWRITE_FIELDS = dict(image={"url"}, link={"url"}, math_inline={"tex"})
-
 
 def _template_args(templates):
     if templates is None: return None
@@ -201,24 +199,22 @@ def rewrite(
     for node in nodes:
         t, start, end = node["type"], node["start"], node["end"]
         callback = callbacks.get(t)
-        if callback is None or start < replaced: continue
-        if t in ("image", "link") and node.get("form") != "inline": continue
-        node["source"] = markdown[start:end]
-        replacement = callback(node)
+        if callback is None or start < replaced or node.get("form") == "reference": continue
+        replacement = callback(dict(node, source=markdown[start:end]))
         if replacement is None: continue
         if isinstance(replacement, str):
             edits.append(((start, end), replacement))
             replaced = end
             continue
         if not isinstance(replacement, dict): raise TypeError(f"{t} callback must return None, str, or dict")
-        allowed = _REWRITE_FIELDS.get(t, set())
-        unknown = replacement.keys() - allowed
-        if unknown: raise ValueError(f"unknown {t.replace('_inline', '')} replacement field: {sorted(unknown)[0]}")
-        if any(not isinstance(value, str) for value in replacement.values()): raise TypeError(f"{t} replacement fields must be strings")
-        if t in ("image", "link") and "url" in replacement: edits.append(((node["url_start"], node["url_end"]), replacement["url"]))
-        if t == "math_inline" and "tex" in replacement:
-            n = len(node["delimiter"])
-            edits.append(((start + n, end - n), replacement["tex"]))
+        for field, value in replacement.items():
+            if field == "url" and t in ("image", "link"): span = node["url_start"], node["url_end"]
+            elif field == "tex" and t == "math_inline":
+                n = len(node["delimiter"])
+                span = start + n, end - n
+            else: raise ValueError(f"unknown {t.replace('_inline', '')} replacement field: {field}")
+            if not isinstance(value, str): raise TypeError(f"{t} replacement fields must be strings")
+            edits.append((span, value))
     return replace_spans(markdown, edits)
 
 

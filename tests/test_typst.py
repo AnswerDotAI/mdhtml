@@ -49,6 +49,8 @@ See [Notes](#sec-notes).
 
 ![Remote plot](https://example.com/plot.png)
 
+![CDN plot](//cdn.example/plot.png) and ![local](plot.png?version=2#plot)
+
 | Signature |
 |---|
 | Sam |
@@ -79,10 +81,16 @@ See [Notes](#sec-notes).
     assert 'Pay #field("amt") now.' in out and '#pagebreak()' in out
     assert '#link(<sec-notes>)[Notes]' in out and 'w:p' not in out
     assert 'caption: [Remote plot]' in out and any('https://example.com/plot.png' in w for w in out.warnings)
+    assert 'CDN plot' in out and '//cdn' not in out and 'image("plot.png")' in out
     assert out.count('stroke: none') == out.count('inset: 10pt') == 1
     plain = mdhtml2typst(doc)
     assert 'amt' not in plain and 'stroke: none' not in plain and 'inset: 10pt' not in plain
 
+
+def test_table_cell_alignment():
+    out = mdhtml2typst('<table><thead><tr><th align="right">A</th></tr></thead>'
+        '<tbody><tr><td align="center">B</td></tr><tr><td>C</td></tr></tbody></table>')
+    assert 'align: (right)' in out and 'table.cell(align: center)[B]' in out
 
 @pytest.mark.skipif(shutil.which('typst') is None, reason='typst CLI not installed')
 def test_mdhtml2pdf(tmp_path):
