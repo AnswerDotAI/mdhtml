@@ -75,8 +75,7 @@ impl PyDocument {
         let options =
             BakeOptions { reftypes, number_headings: parse_number_headings(number_headings)?, cite_style: parse_cite_style(cite_style)?, ..Default::default() };
         let mut doc = self.doc.clone();
-        let (inner, warnings) = resolve::prepare_document(&mut doc, &options).map_err(vr)?;
-        doc.diagnostics.extend(warnings.into_iter().map(|w| Diagnostic::warning("reference", w)));
+        let inner = resolve::prepare_document(&mut doc, &options).map_err(vr)?;
         Ok((Self { doc }, PyReferenceIndex { inner }))
     }
     /// Return a new `Document` with cross-references, numbering, captions, and citations resolved in place (`refs` is `'resolve'`, `'ids'`, or `'lenient'`).
@@ -87,8 +86,7 @@ impl PyDocument {
         let options = BakeOptions { reftypes, number_headings: parse_number_headings(number_headings)?, refs: parse_refs(refs)?, links,
             cite_style: parse_cite_style(cite_style)? };
         let mut doc = self.doc.clone();
-        let warnings = py.detach(|| resolve::bake_document(&mut doc, &options)).map_err(vr)?;
-        doc.diagnostics.extend(warnings.into_iter().map(|w| Diagnostic::warning("reference", w)));
+        py.detach(|| resolve::bake_document(&mut doc, &options)).map_err(vr)?;
         Ok(Self { doc })
     }
     /// Render this document to canonical MDHTML, optionally transforming nodes through `callbacks` keyed by node type.
@@ -309,29 +307,25 @@ fn block_span_node(py: Python<'_>, span: BlockSpan, start: usize, end: usize) ->
         d.set_item("info", info)?;
         d.set_item("info_has_attrs", span.info_has_attrs)?;
     }
-    if let Some(line) = span.fence_start { d.set_item("fence_start", line)?; }
-    if let Some(lang) = span.lang { d.set_item("lang", lang)?; }
-    if let Some(text) = span.text { d.set_item("text", text)?; }
-    if let Some(level) = span.level { d.set_item("level", level)?; }
-    if let Some(id) = span.id { d.set_item("id", id)?; }
-    if let Some(caption) = span.caption { d.set_item("caption", caption)?; }
+    for (key, number) in [("fence_start", span.fence_start), ("title_line", span.panel_title), ("level", span.level.map(usize::from))] {
+        if let Some(number) = number { d.set_item(key, number)?; }
+    }
+    for (key, text) in [
+        ("lang", span.lang), ("text", span.text), ("id", span.id), ("caption", span.caption), ("url", span.url), ("title", span.title), ("body", span.body),
+        ("name", span.token_name),
+    ] { if let Some(text) = text { d.set_item(key, text)?; } }
     if let Some(panel) = span.panel {
         d.set_item("panel", panel.pairs.into_iter().collect::<HashMap<_, _>>())?;
         d.set_item("fence_end", span.fence_end)?;
     }
-    if let Some(line) = span.panel_title { d.set_item("title_line", line)?; }
-    if let Some(url) = span.url { d.set_item("url", url)?; }
-    if let Some(title) = span.title { d.set_item("title", title)?; }
     if let Some(syntax) = span.syntax {
         d.set_item("syntax", syntax)?;
         d.set_item("form", "block")?;
     }
-    if let Some(body) = span.body { d.set_item("body", body)?; }
     if let Some(k) = span.token_kind {
         d.set_item("kind", k.as_str())?;
         d.set_item("inverted", k.inverted())?;
     }
-    if let Some(name) = span.token_name { d.set_item("name", name)?; }
     Ok(d.unbind())
 }
 

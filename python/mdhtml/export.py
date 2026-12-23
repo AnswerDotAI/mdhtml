@@ -35,11 +35,15 @@ class BlockRenderer:
 
     def block(self, node, *args):
         "Call the exporter's `_block(node, *args)` with the current `unnumbered` and `unlisted` flags."
+        return self.with_classes(node, self._block, *args)
+
+    def with_classes(self, node, render, *args):
+        "Call `render(node, *args)` with the heading flags inherited from the block or list item."
         classes = node['attrs'].get('class', '').split()
         prev = self.unnumbered, self.unlisted
         self.unnumbered |= 'unnumbered' in classes
         self.unlisted |= 'unlisted' in classes
-        try: return self._block(node, *args)
+        try: return render(node, *args)
         finally: self.unnumbered, self.unlisted = prev
 
 def image_source(src):

@@ -2,9 +2,9 @@
 
 `mdhtml` is a Rust markup parser with a Python API and document-conversion tools. It parses `md`, this project's Markdown dialect, into a semantic Document shared by importers and exporters. MDHTML is its browser-readable HTML encoding. The Rust crate provides the typed model, bounded scanners, diagnostics, numbering, reference analysis and serializers.
 
-The Python package is `mdhtml` on PyPI. The Rust package is `mdhtml-crate` on crates.io, where the name `mdhtml` belongs to an unrelated crate. Add `mdhtml-crate = "0.1"` as the Rust dependency. Its library name is `mdhtml`, used in code as `use mdhtml::`.
+The Python package is `mdhtml` on PyPI. The Rust package is `mdhtml-crate` on crates.io, where the name `mdhtml` belongs to an unrelated crate. Add `mdhtml-crate = "0.2"` as the Rust dependency. Its library name is `mdhtml`, used in code as `use mdhtml::`.
 
-The default Rust `dom` feature enables fast5ever-backed HTML import and finished-HTML processing. Use `mdhtml-crate = { version = "0.1", default-features = false }` for direct md/wikitext parsing, source inspection, reference baking and Document-based md/GFM/MDHTML serialization without fast5ever. Embedded HTML stays opaque on that direct path.
+The default Rust `dom` feature enables fast5ever-backed HTML import and finished-HTML processing. Use `mdhtml-crate = { version = "0.2", default-features = false }` for direct md/wikitext parsing, source inspection, reference baking and Document-based md/GFM/MDHTML serialization without fast5ever. Embedded HTML stays opaque on that direct path.
 
 The parser preserves document structure and attributes in a tree. It does not preserve the original source text for round-tripping. The `md` dialect draws on CommonMark and GFM. Where extensions disagree, it generally follows Pandoc. The exceptions are explained below. [docs/DIALECT.md](docs/DIALECT.md) specifies the authoring rules, output format, and converter requirements. We use *Markdown* for the general family of formats, and specific names (`md`, CommonMark, GFM) for particular dialects; familiar parameter and attribute names such as `markdown=` remain unchanged.
 

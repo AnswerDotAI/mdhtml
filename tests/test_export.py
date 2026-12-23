@@ -2,7 +2,7 @@ import re
 
 import pytest
 
-from mdhtml import mdhtml2dom, mdhtml2html, mdhtml2typst, mdhtml2gfm, md2gfm, md2mdhtml
+from mdhtml import mdhtml2dom, mdhtml2html, mdhtml2md, mdhtml2typst, mdhtml2gfm, md2gfm, md2mdhtml
 from mdhtml.mustache import MUSTACHE, mustache_code
 from helpers import PNG_B64, normalize_html
 
@@ -201,6 +201,7 @@ def test_unnumbered_headings():
     src = (
         '## Preface {#sec-pre .unnumbered}\n\n## Body {#sec-body}\n\n'
         '::: {.output .unlisted .unnumbered}\n### Sub\n:::\n\n'
+        '<ul><li class="unlisted unnumbered"><h3>Nested</h3></li></ul>\n\n'
         '## Appendix {#sec-app .unlisted}\n\nSee [@sec-pre], [@sec-body], and [@sec-app].\n'
     )
     html = mdhtml2html(md2mdhtml(src), toc=True, number_headings='decimal')
@@ -214,7 +215,7 @@ def test_unnumbered_headings():
     assert 'See Preface, Section 1, and Section 2.' in gfm
     typ = mdhtml2typst(md2mdhtml(src), number_headings='decimal')
     assert '#heading(level: 2, numbering: none)[Preface] <sec-pre>' in typ and '#link(<sec-pre>)[Preface]' in typ
-    assert '#heading(level: 3, numbering: none, outlined: false)[Sub]' in typ
+    for text in ('Sub', 'Nested'): assert f'#heading(level: 3, numbering: none, outlined: false)[{text}]' in typ
     assert '#heading(level: 2, outlined: false)[Appendix] <sec-app>' in typ
 
 
@@ -429,6 +430,7 @@ def test_mdhtml2gfm_inline_content_and_custom_blocks():
     document += table
     out = mdhtml2gfm(document, tmpl=mustache_code)
     assert r'Before $\displaystyle x^2$ after.' in out and 'Before $$' not in out
+    assert md2gfm(r'\( y \)') == '$y$\n'
     assert '<em>label</em>' in out and '<code>{{name}}</code>' in out and '<strong>raw</strong>' in out and '$y$' in out
     assert '<template' not in out and 'class="math' not in out and 'Alpha\n\nBeta' in out
     assert '<td><code>{{company}}</code>' in out

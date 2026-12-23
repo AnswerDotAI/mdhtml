@@ -124,7 +124,7 @@ def main(
     src = md2mdhtml(read_src(file), implicit_figures=implicit_figures, frontmatter=frontmatter, **tmpl, **kwargs)
     html = mdhtml2html(src, auto_ids=auto_ids, gh_ids=gh_ids, refs=refs, number_headings=number_headings, toc=toc, cite_style=cite_style,
         hl=None if hl == HlMode.off else hl, code_wrap=_code_wrap)
-    for w in [*src.warnings, *html.warnings]: print(w, file=sys.stderr)
+    for w in html.warnings: print(w, file=sys.stderr)
     title,html = _with_meta(file, src.meta, html)
     browse = out is None and sys.stdout.isatty()
     if browse and not fragment: html = _inline_imgs(html, Path(file).resolve().parent if file else Path.cwd())

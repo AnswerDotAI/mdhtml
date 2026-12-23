@@ -29,10 +29,10 @@ pub fn export_html(src: &str, opts: &HtmlExportOptions) -> Result<(String, Vec<S
 /// Bake and export a semantic document; generated navigation ids are not symbolic reference targets.
 pub fn export_document(document: &crate::Document, opts: &HtmlExportOptions) -> Result<(String, Vec<String>), String> {
     let mut document = document.clone();
-    let mut warnings: Vec<_> = document.diagnostics.iter().map(ToString::to_string).collect();
-    warnings.extend(bake_document(
+    bake_document(
         &mut document, &BakeOptions { reftypes: opts.reftypes.clone(), number_headings: opts.number_headings.clone(), refs: opts.refs, links: true,
-            cite_style: opts.cite_style })?);
+            cite_style: opts.cite_style })?;
+    let warnings = document.diagnostics.iter().map(ToString::to_string).collect();
     let raw_html = |node: EncodeNode<'_>, _: &str| -> Result<Option<String>, String> {
         match node {
             EncodeNode::Block(Block::Raw { format, text }) | EncodeNode::Inline(crate::Inline::Raw { format, text }) => {
@@ -256,17 +256,15 @@ impl Exporter {
                 let root = frag.element_children(DOCUMENT).first().copied();
                 let toks = root.and_then(|r| frag.attr(r, "toks")).unwrap_or("").to_string();
                 let hlc = self.dom.create_element("hl-code", &[("toks", &toks)]);
-                let parent = self.dom.parent(pre).expect("pre has a parent");
-                self.dom.replace_child(parent, hlc, pre).unwrap();
+                self.dom.replace(pre, hlc).unwrap();
                 self.dom.append_child(hlc, pre).unwrap();
                 cur = hlc;
             }
         }
         if let Some(hook) = opts.code_wrap && let Some(repl) = hook(&self.dom.to_html(cur), lang.as_deref(), &text)? {
-            let parent = self.dom.parent(cur).expect("code block has a parent");
             let frag = parse_fragment(&repl, "body");
             let imported = self.dom.import(&frag, DOCUMENT);
-            self.dom.replace_child(parent, imported, cur).unwrap();
+            self.dom.replace(cur, imported).unwrap();
         }
         Ok(())
     }

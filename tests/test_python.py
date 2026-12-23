@@ -169,6 +169,10 @@ def test_inline_constructs_on_stack_machinery():
     assert_html(md2mdhtml('**x**{.a}{.b}'), '<p><strong class="a b">x</strong></p>')
     assert_html(md2mdhtml('**x**{title="&amp;"}'),          # values entity-decode, like link titles
         '<p><strong title="&amp;">x</strong></p>')
+    # Escapes and entities in scripts decode as in other text, and survive writing back to Markdown.
+    script = md2mdhtml(r'x^a\^&alpha;^ H~a\~b~')
+    assert_html(script, '<p>x<sup>a^α</sup> H<sub>a~b</sub></p>')
+    assert_html(md2mdhtml(mdhtml2md(script)), str(script))
     assert_html(md2mdhtml('[x](/u){title="&amp;"}'),        # every attr position agrees
         '<p><a href="/u" title="&amp;">x</a></p>')
     from mdhtml import highlight_md

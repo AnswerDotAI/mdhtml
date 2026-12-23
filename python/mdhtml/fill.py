@@ -15,6 +15,7 @@ assert fill_md(src, {"name": "Ada", "items": ["parse", "export"]}) == "Hello Ada
 import yaml, sys
 from bisect import bisect_right
 from dataclasses import astuple, is_dataclass
+from heapq import merge
 from pathlib import Path
 
 from fastcore.pyparse import PySource
@@ -57,7 +58,7 @@ def _extent(src, starts, t):
 
 
 def _groups(norm, tmpls, n):
-    "Parent ids for the document's token carrier elements, in document order, or None when the count disagrees."
+    "Parent ids in document order. If the carrier count differs, no token can be placed reliably."
     html = _parse_md(norm, templates=tmpls).mdhtml()
     els = []
     def walk(node, pid):
@@ -66,31 +67,36 @@ def _groups(norm, tmpls, n):
             if c.name == "template" and "data-op" in c.attrs: els.append(pid)
             walk(c, (*pid, i))
     walk(parse_fragment(html), ())
-    return els if len(els) == n else None
+    return els if len(els) == n else [None] * n
 
 
 def tokens(
     src: str,  # Markdown source (spans index its newline-normalized text)
     templates=None,  # `TemplateDelimiter`s, default `mdhtml.mustache.MUSTACHE`
 ) -> list:
-    "Every template token in `src`, in document order: one dict per token with `start`/`end` character span, `line` (1-based), `syntax`, `source`, `body`, `kind`, `name`, `inverted`, `block` form, `extent` (the span grown to the whole line for a standalone marker line), and `group` (an id shared by tokens whose carrier elements are DOM siblings, `None` when placement is unknown). The shared inventory behind fill, previews, and docx field binding: tokens map 1:1 in document order to the rendered fragment's carrier elements."
-    return _tokens(_normalize(src), _tmpl_args(templates))
+    """Return one dict per template token in document order, with `syntax`, `source`, `body`, `kind`, `name`, `inverted` and `block`.
+
+    `start` and `end` index characters and `line` starts at 1. For a standalone marker, `extent` includes the whole line. Otherwise it equals `(start, end)`. The `group` id identifies the parent of the corresponding template element in the rendered DOM. If the token and element counts differ, every `group` is `None`.
+    """
+    return _tokens(_normalize(src), _tmpl_args(templates), group_all=True)
 
 
-def _tokens(norm, tmpls):
+def _tokens(norm, tmpls, *, group_all=False):
     starts = PySource(norm).offsets
-    blks = [dict(t, start=starts[t["start"]], end=starts[t["end"]], block=True)
-        for t in _blocks(norm, templates=tmpls) if t["type"] == "template_token"]
-    inlines = _source_offsets(norm, _inlines, templates=tmpls)
-    inl = [dict(t, block=False) for t in inlines if t["type"] == "template_token"
-           and not any(b["start"] <= t["start"] and t["end"] <= b["end"] for b in blks)]
-    toks = sorted(blks + inl, key=lambda t: t["start"])
-    groups = _groups(norm, tmpls, len(toks)) if toks else []
-    for i,t in enumerate(toks):
+    blocks = (dict(t, start=starts[t["start"]], end=starts[t["end"]]) for t in _blocks(norm, templates=tmpls) if t["type"]=="template_token")
+    inline = (t for t in _source_offsets(norm, _inlines, templates=tmpls) if t["type"]=="template_token")
+    toks = []
+    for t in merge(blocks, inline, key=lambda t: t["start"]):
+        # A standalone auto token occurs in both scans. Its block owns the line.
+        if toks and t["end"] <= toks[-1]["end"]: continue
+        t["block"] = t["form"] == "block"
         t.setdefault("source", norm[t["start"]:t["end"]])
         t["extent"] = _extent(norm, starts, t)
         t["line"] = bisect_right(starts, t["start"])
-        t["group"] = None if groups is None else groups[i]
+        toks.append(t)
+    if toks and (group_all or any(t["kind"] == "open" for t in toks)):
+        groups = _groups(norm, tmpls, len(toks))
+        for t,group in zip(toks, groups): t["group"] = group
     return toks
 
 
@@ -110,7 +116,7 @@ def _pair(toks, ctx):
             ctx.note(f"unclosed section {toks[k]['name']!r} at line {toks[k]['line']}")
         oi = stack[j]
         del stack[j:]
-        if toks[oi]["group"] is not None and t["group"] is not None and toks[oi]["group"] != t["group"]:
+        if toks[oi]["group"] != t["group"]:
             ctx.note(f"tree-crossing range {toks[oi]['name']!r} at line {toks[oi]['line']}: markers are not siblings")
         else: pairs[oi] = i
     for k in stack:
@@ -161,12 +167,10 @@ class _Fill:
         def section(i, stop, frames):
             cur = toks[i-1]["extent"][1] if i else 0
             end = toks[stop]["extent"][0] if stop<len(toks) else len(norm)
-            out = []
             while i < stop:
-                t = toks[i]
-                kind, name = t["kind"], t["name"]
-                close = pairs.get(i)
+                t, close = toks[i], pairs.get(i)
                 i += 1
+                kind, name = t["kind"], t["name"]
                 if kind == "unknown": self.note(f"unknown template token {t['source'].strip()!r} at line {t['line']}")
                 if kind != "var" and close is None: continue
                 value = self.resolve(name, frames)
@@ -175,25 +179,22 @@ class _Fill:
                     else: self.missing[name] = None
                     continue
                 if kind == "var":
-                    out.append(norm[cur:t["start"]])
-                    out.append(self.subst(name, value, frames, depth))
-                    if t["block"]: out.append("\n")
+                    yield norm[cur:t["start"]]
+                    yield self.subst(name, value, frames, depth)
+                    if t["block"]: yield "\n"
                     cur = t["end"]
                     continue
-
                 start = t["extent"][0]
-                out.append(norm[cur:start])
+                yield norm[cur:start]
                 cur = toks[close]["extent"][1]
                 if bool(value) == t["inverted"]: cur = _consume_blanks(norm, start, cur)
-                elif t["inverted"]: out.append(section(i, close, frames))
+                elif t["inverted"]: yield from section(i, close, frames)
                 else:
-                    for item in value if isinstance(value, list) else [value]:
-                        out.append(section(i, close, (*frames, item)))
+                    for item in value if isinstance(value, list) else [value]: yield from section(i, close, (*frames, item))
                 i = close+1
-            out.append(norm[cur:end])
-            return "".join(out)
+            yield norm[cur:end]
 
-        return section(0, len(toks), frames)
+        return "".join(section(0, len(toks), frames))
 
     def weave(self, norm):
         "Execute `{python}` blocks once each, in document order, in one shared `execnb` shell, and splice each block's rendered output: what a notebook's output area shows (`CaptureShell.run_text`). Blocks may read and mutate `__data__` (the live values dict); rebinding it is ignored."

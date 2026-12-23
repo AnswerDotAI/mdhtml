@@ -4,7 +4,7 @@ use crate::block::{is_md_html_tag, parse_open_tag, tag_name_end};
 use crate::entity::{decode_entities as decode_html_entities, unescape_backslash_punctuation};
 use crate::scan::{FailedScan, bounded_prefix};
 use crate::template::{TokenKind, token_at};
-use crate::{Block, Footnote, MathMode, Operation, Options};
+use crate::{Block, Footnote, MathMode, Options};
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -254,56 +254,17 @@ fn parse_inner(src: &str, ctx: &InlineContext<'_>) -> Vec<Node> {
     let mut i = 0;
     while i < src.len() {
         if !starts(src, i, "`") && let Some((token, next)) = token_at(src, i, &ctx.options.templates, false) {
-            scanner.flush_text();
-            scanner.push_inline(Inline::Operation(Operation::token(token.syntax, token.body, token.kind, token.name)));
-            scanner.emit(i, next, InlineEventKind::Template);
-            i = next;
+            i = scanner.push_atom(i, next, InlineEventKind::Template, Inline::Operation(token.into()));
             continue;
         }
-        if starts(src, i, "\\[") && matches!(ctx.options.math, MathMode::Brackets | MathMode::Dollars)
-            && let Some(end) = failed.bracket.find_unescaped(src, i + 2, "\\]") {
-                scanner.flush_text();
-                let item = Inline::Math { attrs: Attr::default(), display: true, tex: src[i + 2..end].to_string() };
-                scanner.emit(i, end + 2, InlineEventKind::Math);
-                i = scanner.push_with_attrs(item, end + 2);
-                continue;
-            }
-        if starts(src, i, "\\(") && matches!(ctx.options.math, MathMode::Brackets | MathMode::Dollars)
-            && let Some(end) = failed.paren.find_unescaped(src, i + 2, "\\)") {
-                scanner.flush_text();
-                let item = Inline::Math { attrs: Attr::default(), display: false, tex: src[i + 2..end].to_string() };
-                scanner.emit(i, end + 2, InlineEventKind::Math);
-                i = scanner.push_with_attrs(item, end + 2);
-                continue;
-            }
-        if starts(src, i, "$$") && matches!(ctx.options.math, MathMode::Brackets | MathMode::Dollars)
-            && let Some(end) = failed.dollars.find_unescaped(src, i + 2, "$$") {
-                scanner.flush_text();
-                let item = Inline::Math { attrs: Attr::default(), display: true, tex: src[i + 2..end].trim().to_string() };
-                scanner.emit(i, end + 2, InlineEventKind::Math);
-                i = scanner.push_with_attrs(item, end + 2);
-                continue;
-            }
-        if ctx.options.math == MathMode::Dollars && starts(src, i, "$") && can_open_dollar(src, i)
-            && let Some(end) = failed.dollar.find(i + 1, |from| find_closing_dollar(src, from)) {
-                scanner.flush_text();
-                let item = Inline::Math { attrs: Attr::default(), display: false, tex: src[i + 1..end].to_string() };
-                scanner.emit(i, end + 1, InlineEventKind::Math);
-                i = scanner.push_with_attrs(item, end + 1);
-                continue;
-            }
+        if let Some((item, next)) = math_at(src, i, ctx.options.math, &mut failed) { i = scanner.push_span(i, next, InlineEventKind::Math, item); continue; }
         if starts(src, i, "`") {
             if let Some((item, next)) = code_span(src, i) {
-                scanner.flush_text();
-                scanner.emit(i, next, InlineEventKind::Code);
                 if let (Inline::Code { text, .. }, Some((name, n))) = (&item, raw_attr(&src[next..])) {
-                    scanner.push_inline(Inline::Raw { format: name.to_string(), text: text.clone() });
+                    scanner.emit(i, next, InlineEventKind::Code);
                     scanner.emit(next, next + n, InlineEventKind::Attr);
-                    scanner.emit(i, next + n, InlineEventKind::RawInline);
-                    i = next + n;
-                    continue;
-                }
-                i = scanner.push_with_attrs(item, next);
+                    i = scanner.push_atom(i, next + n, InlineEventKind::RawInline, Inline::Raw { format: name.to_string(), text: text.clone() });
+                } else { i = scanner.push_span(i, next, InlineEventKind::Code, item); }
                 continue;
             }
             let len = count_run(src.as_bytes(), i, b'`');
@@ -316,33 +277,14 @@ fn parse_inner(src: &str, ctx: &InlineContext<'_>) -> Vec<Node> {
             i += 2;
             continue;
         }
-        if starts(src, i, "^") && let Some(end) = script_end(src, i + 1, '^') {
-            scanner.flush_text();
-            let item = Inline::Superscript { attrs: Attr::default(), children: vec![Inline::Text(src[i + 1..end].to_string())] };
-            scanner.emit(i, end + 1, InlineEventKind::Superscript);
-            i = scanner.push_with_attrs(item, end + 1);
-            continue;
-        }
-        if starts(src, i, "~") && !starts(src, i, "~~") && prev_char(src, i) != '~' && let Some(end) = script_end(src, i + 1, '~') {
-            scanner.flush_text();
-            let item = Inline::Subscript { attrs: Attr::default(), children: vec![Inline::Text(src[i + 1..end].to_string())] };
-            scanner.emit(i, end + 1, InlineEventKind::Subscript);
-            i = scanner.push_with_attrs(item, end + 1);
-            continue;
-        }
+        if let Some((item, kind, next)) = script_at(src, i) { i = scanner.push_span(i, next, kind, item); continue; }
         if let Some((label, next)) = footnote_ref(src, i, ctx) {
-            scanner.flush_text();
-            scanner.push_inline(Inline::FootnoteRef { label });
-            scanner.emit(i, next, InlineEventKind::FootnoteRef);
-            i = next;
+            i = scanner.push_atom(i, next, InlineEventKind::FootnoteRef, Inline::FootnoteRef { label });
             continue;
         }
         if starts(src, i, "![^") && let Some((label, next)) = footnote_ref(src, i + 1, ctx) {
-            scanner.flush_text();
-            scanner.push_inline(Inline::Text("!".to_string()));
-            scanner.push_inline(Inline::FootnoteRef { label });
-            scanner.emit(i + 1, next, InlineEventKind::FootnoteRef);
-            i = next;
+            scanner.text.push('!');
+            i = scanner.push_atom(i + 1, next, InlineEventKind::FootnoteRef, Inline::FootnoteRef { label });
             continue;
         }
         if starts(src, i, "![") {
@@ -375,21 +317,15 @@ fn parse_inner(src: &str, ctx: &InlineContext<'_>) -> Vec<Node> {
             continue;
         }
         if starts(src, i, "<") && let Some((item, next)) = angle_or_html(src, i) {
-            scanner.flush_text();
-            match &item {
-                Inline::Link { .. } => scanner.emit(i, next, InlineEventKind::Autolink),
-                Inline::Html(text) if text.starts_with("<!--") => scanner.emit(i, next, InlineEventKind::Comment),
-                Inline::Html(_) => scanner.emit(i, next, InlineEventKind::Html), _ => {}
-            }
-            scanner.push_inline(item);
-            i = next;
+            let kind = match &item {
+                Inline::Link { .. } => InlineEventKind::Autolink, Inline::Html(text) if text.starts_with("<!--") => InlineEventKind::Comment,
+                _ => InlineEventKind::Html
+            };
+            i = scanner.push_atom(i, next, kind, item);
             continue;
         }
         if ctx.options.bare_autolinks && !scanner.in_label() && let Some((item, next)) = bare_autolink(src, i) {
-            scanner.flush_text();
-            scanner.emit(i, next, InlineEventKind::Autolink);
-            scanner.push_inline(item);
-            i = next;
+            i = scanner.push_atom(i, next, InlineEventKind::Autolink, item);
             continue;
         }
         if starts(src, i, "\\") && i + 1 < src.len() {
@@ -470,6 +406,21 @@ impl InlineScanner<'_, '_> {
         if next > i { self.emit(i, next, InlineEventKind::Attr); }
         self.push_inline(item);
         next
+    }
+
+    /// Append `item`, parsed from `start..end`, and any attributes that follow it. Returns the offset after both.
+    fn push_span(&mut self, start: usize, end: usize, kind: InlineEventKind, item: Inline) -> usize {
+        self.flush_text();
+        self.emit(start, end, kind);
+        self.push_with_attrs(item, end)
+    }
+
+    /// Append `item`, parsed from `start..end`, leaving any attributes that follow it as text. Returns `end`.
+    fn push_atom(&mut self, start: usize, end: usize, kind: InlineEventKind, item: Inline) -> usize {
+        self.flush_text();
+        self.emit(start, end, kind);
+        self.push_inline(item);
+        end
     }
 
     /// The event sink when this scan is emitting (a sink is wired and this is the top-level scan, so offsets are absolute into `src`).
@@ -1143,6 +1094,29 @@ fn paren_content(src: &str, mut i: usize, max_parens: usize) -> Option<(&str, us
         i += ch.len_utf8();
     }
     None
+}
+
+/// Math opening at `i`, with the offset after it.
+fn math_at(src: &str, i: usize, mode: MathMode, failed: &mut FailedScans) -> Option<(Inline, usize)> {
+    let math = |display, tex: &str, next| Some((Inline::Math { attrs: Attr::default(), display, tex: tex.to_string() }, next));
+    if matches!(mode, MathMode::Brackets | MathMode::Dollars) {
+        if starts(src, i, "\\[") && let Some(end) = failed.bracket.find_unescaped(src, i + 2, "\\]") { return math(true, &src[i + 2..end], end + 2); }
+        if starts(src, i, "\\(") && let Some(end) = failed.paren.find_unescaped(src, i + 2, "\\)") { return math(false, &src[i + 2..end], end + 2); }
+        if starts(src, i, "$$") && let Some(end) = failed.dollars.find_unescaped(src, i + 2, "$$") { return math(true, src[i + 2..end].trim(), end + 2); }
+    }
+    if mode == MathMode::Dollars && starts(src, i, "$") && can_open_dollar(src, i)
+        && let Some(end) = failed.dollar.find(i + 1, |from| find_closing_dollar(src, from)) { return math(false, &src[i + 1..end], end + 1); }
+    None
+}
+
+/// `^superscript^` or `~subscript~` opening at `i`, with the offset after it.
+fn script_at(src: &str, i: usize) -> Option<(Inline, InlineEventKind, usize)> {
+    let marker = next_char(src, i);
+    if !(marker == '^' || marker == '~' && !starts(src, i, "~~") && prev_char(src, i) != '~') { return None; }
+    let end = script_end(src, i + 1, marker)?;
+    let (attrs, children) = (Attr::default(), vec![Inline::Text(scan_decoded(&src[i + 1..end]))]);
+    Some(if marker == '^' { (Inline::Superscript { attrs, children }, InlineEventKind::Superscript, end + 1) }
+    else { (Inline::Subscript { attrs, children }, InlineEventKind::Subscript, end + 1) })
 }
 
 fn can_open_dollar(src: &str, i: usize) -> bool {

@@ -22,7 +22,7 @@ from .md2html import ANSWERUI_CSS, _browse, _with_meta, HlMode, NumMode, RefsMod
 
 __all__ = ["main"]
 
-THEMES = [("VS Code", "vscode_light", "vscode_dark"), ("Xcode", "xcode_light", "xcode_dark"), ("One", "onelight", "onedark"), ("Rose Pine", "rosepine_dawn", "rosepine_moon"), ("Modus", "modus_operandi", "modus_vivendi")]
+THEMES = [("VS Code", "vscode_light", "vscode_dark"), ("Xcode", "xcode_light", "xcode_dark"), ("One", "onelight", "onedark"), ("Rose Pine", "rosepine_dawn", "rosepine_moon")]
 
 _ASSETS = Path(__file__).parent
 VIEW_CSS = (_ASSETS/"view.css").read_text()
@@ -80,7 +80,7 @@ def main(
         templates=MUSTACHE, callbacks={'operation': mustache_pill, 'text': replacements(*DASHES)}, **kwargs)
     html = mdhtml2html(src, auto_ids=auto_ids, refs=refs, number_headings=number_headings, toc=True, cite_style=cite_style,
         hl=None if hl == HlMode.off else hl, code_wrap=_copy_wrap)
-    for w in [*getattr(text, 'warnings', ()), *src.warnings, *html.warnings]: print(w)
+    for w in [*getattr(text, 'warnings', ()), *html.warnings]: print(w)
     base = Path(file).resolve().parent if file else Path.cwd()
     title,html = _with_meta(file, src.meta, html)
     res = page(_inline_imgs(html, base) + _assets(), title=title, preview=refs != RefsMode.resolve,

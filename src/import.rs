@@ -28,8 +28,9 @@ impl<'a> Importer<'a> {
     fn node(&self, id: NodeId) -> Node<'a> { Node::new(self.dom, id) }
     fn attrs(&self, id: NodeId, skip: &[&str]) -> Attr {
         let mut result = Attr::default();
-        if let NodeData::Element { attrs, .. } = &self.dom.get(id).data {
-            for (key, value) in attrs { let key = fast5ever::attr_name(key); if !skip.contains(&key.as_ref()) { result.set_pair(key.as_ref(), value); } }
+        for (key, value) in self.dom.attrs(id) {
+            let key = fast5ever::attr_name(key);
+            if !skip.contains(&key.as_ref()) { result.set_pair(key.as_ref(), value); }
         }
         result
     }

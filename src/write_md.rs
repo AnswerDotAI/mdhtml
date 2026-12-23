@@ -225,28 +225,30 @@ impl Renderer<'_> {
             fenced_div(&panel_attrs(panel), &body, &mut self.out);
             return Ok(());
         }
-        let disclosure = panel.kind.is_empty() && panel.disclosure != Disclosure::Fixed;
-        let title = if let Some(title) = &panel.title {
-            if disclosure {
-                let mut html = anchor_text(&title.attrs).unwrap_or_default();
-                html.push_str(&encode_inlines_with(&title.children, &|node, _| self.html_leaf(node, false))?);
-                html
-            } else { self.capture(|renderer| { renderer.anchor(&title.attrs); renderer.inlines(&title.children) })? }
-        } else if disclosure { escape_text_str(&panel.label()) }
-        else { String::new() };
-        let body = self.capture_blocks(&panel.body, true)?;
-        if disclosure {
-            write!(
-                self.out, "<details{}>\n<summary>{title}</summary>\n\n{body}</details>\n\n", if panel.disclosure == Disclosure::Open { " open" } else { "" }
-            ).unwrap();
+        if panel.kind.is_empty() && panel.disclosure != Disclosure::Fixed {
+            let title = match &panel.title {
+                Some(title) => {
+                    let label = encode_inlines_with(&title.children, &|node, _| self.html_leaf(node, false))?;
+                    anchor_text(&title.attrs).unwrap_or_default() + &label
+                }
+                None => escape_text_str(&panel.label()),
+            };
+            let open = if panel.disclosure == Disclosure::Open { " open" } else { "" };
+            let body = self.capture_blocks(&panel.body, true)?;
+            write!(self.out, "<details{open}>\n<summary>{title}</summary>\n\n{body}</details>\n\n").unwrap();
             return Ok(());
         }
-        let mut text = title;
+        let mut text = match &panel.title {
+            Some(title) => self.capture(|renderer| {
+                renderer.anchor(&title.attrs);
+                renderer.inlines(&title.children)
+            })?,
+            None => String::new(),
+        };
+        let body = self.capture_blocks(&panel.body, true)?;
         if !self.nested && matches!(panel.kind.as_str(), "note" | "tip" | "important" | "warning" | "caution") {
             writeln!(self.out, "> [!{}]", panel.kind.to_uppercase()).unwrap();
-        } else if !panel.kind.is_empty() {
-            text = format!("**{}{}**{}{}", panel.label(), if text.is_empty() { "" } else { ":" }, if text.is_empty() { "" } else { " " }, text);
-        }
+        } else if !panel.kind.is_empty() { text = if text.is_empty() { format!("**{}**", panel.label()) } else { format!("**{}:** {text}", panel.label()) }; }
         if !text.is_empty() && !body.is_empty() { text.push_str("\n\n"); }
         text.push_str(body.trim_end());
         self.quote(&text);
@@ -430,9 +432,9 @@ impl Renderer<'_> {
 
     fn script(&mut self, item: &Inline, delimiter: char, attrs: &Attr, children: &[Inline]) -> Result<(), String> {
         if self.options.gfm { return self.html_inline(item); }
-        if let [Inline::Text(text)] = children && !text.contains(['\\', delimiter]) && !text.chars().any(char::is_whitespace) {
+        if let [Inline::Text(text)] = children && !text.is_empty() && !text.chars().any(char::is_whitespace) {
             self.out.push(delimiter);
-            self.out.push_str(text);
+            self.text(text);
             self.out.push(delimiter);
             self.trailing_attrs(attrs);
             Ok(())
@@ -582,7 +584,8 @@ fn generated_html(text: &str) -> String {
     else { crate::render(&document) }
 }
 
-fn inline_tex(tex: &str, display: bool) -> String { format!("${}{tex}$", if display { "\\displaystyle " } else { "" }) }
+/// GitHub needs both dollar signs next to the expression.
+fn inline_tex(tex: &str, display: bool) -> String { format!("${}{}$", if display { "\\displaystyle " } else { "" }, tex.trim()) }
 
 fn attr<'a>(attrs: &'a Attr, key: &str) -> Option<&'a str> { attrs.pairs.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_str()) }
 
