@@ -5,6 +5,8 @@ fn unwraps_only_paragraphs() {
     let source = "---\ntitle: A long title\n---\n\n# A long heading stays put\n\nA prose paragraph\nthat was wrapped.\n{: .lead}\n\n```python\nx = 'code block'\n```\n\n| A | B |\n|---|---|\n| a | b |\n";
     let expected = "---\ntitle: A long title\n---\n\n# A long heading stays put\n\nA prose paragraph that was wrapped.\n{: .lead}\n\n```python\nx = 'code block'\n```\n\n| A | B |\n|---|---|\n| a | b |\n";
     assert_eq!(wrap_md(source, None), expected);
+    let heading = "{: .lead}\n# A long heading stays put\n";
+    assert_eq!(wrap_md(heading, Some(10)), heading);
 }
 
 #[test]

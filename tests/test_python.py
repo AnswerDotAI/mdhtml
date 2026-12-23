@@ -787,7 +787,7 @@ def test_replacements_dashes():
 
 
 def test_markdown_container():
-    out = md2mdhtml('<section markdown="1" class="sig">\n# Head\n\n- item\n</section>\n')
+    out = md2mdhtml('<section markdown = "1" class="sig">\n# Head\n\n- item\n</section>\n')
     assert "<h1>Head</h1>" in out and "<li>item</li>" in out
     assert '<section class="sig">' in out and "markdown" not in str(out)
     assert "<em>em</em>" in md2mdhtml("<div markdown='1'>\n*em*\n</div>\n")   # single-quoted

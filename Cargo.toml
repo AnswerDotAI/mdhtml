@@ -67,7 +67,7 @@ dom = ["dep:fast5ever"]
 
 [dependencies]
 base64 = ">=0.23"
-fast5ever = { version = ">=0.1.5", optional = true }
+fast5ever = { version = ">=0.1.7", optional = true }
 
 [lints]
 workspace = true

@@ -1,6 +1,6 @@
 use crate::ast::{Attr, Inline, Reference};
 use crate::attrs::{normalize_label, parse_braced_attr, parse_span_ial, raw_attr, scan_link_label, valid_link_label};
-use crate::block::is_md_html_tag;
+use crate::block::{is_md_html_tag, parse_open_tag, tag_name_end};
 use crate::entity::{decode_entities as decode_html_entities, unescape_backslash_punctuation};
 use crate::scan::{FailedScan, bounded_prefix};
 use crate::template::{TokenKind, token_at};
@@ -1229,12 +1229,12 @@ fn html_inline_end(src: &str, i: usize) -> Option<usize> {
     let s = &src[i..];
     if s.starts_with("<!--") { return s.find("-->").map(|n| i + n + 3); }
     if s.starts_with("</") { return closing_tag_end(src, i); }
-    open_tag_end(src, i)
+    Some(i + parse_open_tag(s)?.end)
 }
 
 fn closing_tag_end(src: &str, i: usize) -> Option<usize> {
     let rest = &src[i + 2..];
-    let name_end = html_tag_name_end(rest)?;
+    let name_end = tag_name_end(rest)?;
     if !is_md_html_tag(&rest[..name_end].to_ascii_lowercase()) { return None; }
     let mut j = name_end;
     while j < rest.len() {
@@ -1244,89 +1244,6 @@ fn closing_tag_end(src: &str, i: usize) -> Option<usize> {
         j += ch.len_utf8();
     }
     None
-}
-
-fn open_tag_end(src: &str, i: usize) -> Option<usize> {
-    let rest = &src[i + 1..];
-    let name_end = html_tag_name_end(rest)?;
-    if !is_md_html_tag(&rest[..name_end].to_ascii_lowercase()) { return None; }
-    let close = html_tag_close(rest)?;
-    valid_html_attrs(&rest[name_end..close])?;
-    Some(i + close + 2)
-}
-
-fn html_tag_name_end(s: &str) -> Option<usize> {
-    let first = s.chars().next()?;
-    if !first.is_ascii_alphabetic() { return None; }
-    let mut end = first.len_utf8();
-    while end < s.len() { let ch = next_char(s, end); if ch.is_ascii_alphanumeric() || ch == '-' { end += ch.len_utf8(); } else { break; } }
-    Some(end)
-}
-
-fn html_tag_close(s: &str) -> Option<usize> {
-    let mut quote = None;
-    for (i, ch) in s.char_indices() {
-        if let Some(q) = quote { if ch == q { quote = None; } continue; }
-        if ch == '\'' || ch == '"' { quote = Some(ch); } else if ch == '>' { return Some(i); }
-    }
-    None
-}
-
-fn valid_html_attrs(raw: &str) -> Option<()> {
-    let mut i = 0;
-    while i < raw.len() {
-        let before_ws = i;
-        while i < raw.len() {
-            let ch = next_char(raw, i);
-            if !ch.is_whitespace() { break; }
-            i += ch.len_utf8();
-        }
-        if i >= raw.len() { return Some(()); }
-        if raw[i..].starts_with('/') { return (i + 1 == raw.len()).then_some(()); }
-        if i == before_ws { return None; }
-        i = html_attr_end(raw, i)?;
-    }
-    Some(())
-}
-
-fn html_attr_end(raw: &str, mut i: usize) -> Option<usize> {
-    let first = next_char(raw, i);
-    if !(first.is_ascii_alphabetic() || first == '_' || first == ':') { return None; }
-    i += first.len_utf8();
-    while i < raw.len() {
-        let ch = next_char(raw, i);
-        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | ':' | '-') { i += ch.len_utf8(); } else { break; }
-    }
-    let mut j = i;
-    while j < raw.len() {
-        let ch = next_char(raw, j);
-        if !ch.is_whitespace() { break; }
-        j += ch.len_utf8();
-    }
-    if !raw[j..].starts_with('=') { return Some(i); }
-    j += 1;
-    while j < raw.len() {
-        let ch = next_char(raw, j);
-        if !ch.is_whitespace() { break; }
-        j += ch.len_utf8();
-    }
-    html_attr_value_end(raw, j)
-}
-
-fn html_attr_value_end(raw: &str, i: usize) -> Option<usize> {
-    let first = raw[i..].chars().next()?;
-    if first == '\'' || first == '"' {
-        let rest = &raw[i + first.len_utf8()..];
-        let close = rest.find(first)?;
-        return Some(i + first.len_utf8() + close + first.len_utf8());
-    }
-    let mut end = i;
-    while end < raw.len() {
-        let ch = next_char(raw, end);
-        if ch.is_whitespace() || matches!(ch, '"' | '\'' | '=' | '<' | '>' | '`') { break; }
-        end += ch.len_utf8();
-    }
-    (end > i).then_some(end)
 }
 
 fn is_scheme_url(s: &str) -> bool {
