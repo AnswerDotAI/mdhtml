@@ -5,7 +5,6 @@ use crate::inline::{InlineContext, InlineData, InlineNode, inline_nodes};
 use crate::template::html_tokens;
 use crate::{Options, TemplateForm};
 use std::cmp::Reverse;
-use std::collections::HashSet;
 use std::ops::Range;
 
 /// One source construct, with uniform UTF-8 byte ranges into normalized input. Block metadata retains its line-based fields; inline metadata is unchanged.
@@ -64,10 +63,8 @@ impl<'s> LineMap<'s> {
     /// Each prose unit's segments, in trace order. One inline parse saw exactly a unit's segments joined with `\n`.
     pub fn units(&self, trace: &Trace) -> Vec<Vec<(usize, usize)>> {
         let mut out = Vec::new();
-        let opaque: HashSet<_> = trace.spans.iter().filter(|span| span.token_form == Some(TemplateForm::Block)).flat_map(|span| span.start..span.end).collect();
         for event in &trace.events {
             let Event::Region { kind, start, end, .. } = event else { continue };
-            if opaque.contains(start) { continue; }
             let lines = *start..(*end).min(self.lines.len());
             match kind {
                 RegionKind::Prose => out.push(lines.flat_map(|i| self.segments(i)).collect()),

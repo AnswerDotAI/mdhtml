@@ -70,7 +70,7 @@ pub(crate) enum SyntaxScope { Punct, Label, Attr, Link }
 
 /// One parse-time observation, in absolute source coordinates: an editable region, a syntax range, or an unclosed construct. Warnings, inline spans, and the `md` highlighter are post-passes over these events.
 pub(crate) enum Event {
-    Region { kind: RegionKind, start: usize, end: usize, body_start: usize, body_end: usize, prefix: String },
+    Region { kind: RegionKind, start: usize, end: usize, prefix: String },
     Unclosed { line: usize, what: &'static str, expected: String },
     /// A block-syntax byte range within one line, classified by the code
     /// that consumed it (`Full` level only): fence runs, ATX runs, labels,
@@ -83,11 +83,11 @@ pub(crate) struct Trace {
     /// Block spans in source order, each with its depth (`Boundaries` level and up).
     pub spans: Vec<BlockSpan>,
     /// Per line, the byte offset where container syntax ends (`Full` level only; empty otherwise). Lines the builder never fed stay 0.
-    pub content_starts: Vec<usize>, level: TraceLevel,
+    pub content_starts: Vec<usize>, level: TraceLevel, prefix: String,
 }
 
 impl Trace {
-    fn new(level: TraceLevel) -> Self { Self { events: Vec::new(), spans: Vec::new(), content_starts: Vec::new(), level } }
+    fn new(level: TraceLevel) -> Self { Self { events: Vec::new(), spans: Vec::new(), content_starts: Vec::new(), prefix: String::new(), level } }
 
     fn unclosed(&mut self, line: usize, what: &'static str, expected: &str) {
         self.events.push(Event::Unclosed { line, what, expected: expected.to_string() });
@@ -96,8 +96,8 @@ impl Trace {
     /// Record a link reference or block IAL span, which no draft carries (a no-op below `Boundaries` level).
     fn span(&mut self, span: BlockSpan) { if self.level >= TraceLevel::Boundaries { self.spans.push(span); } }
 
-    fn region(&mut self, kind: RegionKind, start: usize, end: usize, body_start: usize, body_end: usize, prefix: String) {
-        if self.level >= TraceLevel::Full { self.events.push(Event::Region { kind, start, end, body_start, body_end, prefix }); }
+    fn region(&mut self, kind: RegionKind, start: usize, end: usize) {
+        if self.level >= TraceLevel::Full { self.events.push(Event::Region { kind, start, end, prefix: self.prefix.clone() }); }
     }
 
     /// Record one whole line as syntax (`Full` level only): the end is `usize::MAX`, clamped to the line length by consumers. Used at finalize time, when the consuming code no longer holds the raw line.
@@ -410,9 +410,6 @@ impl Parser<'_> {
             self.i += 1;
         }
         if self.trace.level >= TraceLevel::Full {
-            for (start, end, body_start, body_end, kind, prefix) in builder.edit_regions(self.i) {
-                self.trace.region(kind, start, end, body_start, body_end, prefix);
-            }
             for &(line, cs) in &builder.content_starts { if let Some(slot) = self.trace.content_starts.get_mut(line) { *slot = cs; } }
             for &(line, start, end, scope) in &builder.syntax { self.trace.events.push(Event::Syntax { line, start, end, scope }); }
         }
@@ -1473,40 +1470,6 @@ impl<'a> ContainerBuilder<'a> {
 
     fn finish(&self, parser: &mut Parser<'_>, end: usize) -> Vec<Draft> { self.finish_children(0, end, parser) }
 
-    fn edit_regions(&self, end: usize) -> Vec<(usize, usize, usize, usize, RegionKind, String)> {
-        let mut out = Vec::new();
-        self.collect_edit_regions(0, end, "", &mut out);
-        out
-    }
-
-    fn collect_edit_regions(&self, idx: usize, end: usize, prefix: &str, out: &mut Vec<(usize, usize, usize, usize, RegionKind, String)>) {
-        let children = &self.nodes[idx].children;
-        for (n, &child) in children.iter().enumerate() {
-            let child_end = self.sibling_end(children, n, end);
-            let start = self.nodes[child].start_line;
-            match &self.nodes[child].kind {
-                BuildKind::Paragraph { lines } => {
-                    let mut body_start = 0;
-                    while let Some((_, _, next)) = parse_link_ref_at(&lines.as_slice(), body_start) { body_start = next; }
-                    let mut body_end = lines.len();
-                    while body_end > body_start + 1 && parse_attr_line(lines[body_end - 1].trim()).is_some() { body_end -= 1; }
-                    out.push((start, child_end, start + body_start, start + body_end, RegionKind::Prose, prefix.to_string()));
-                }
-                BuildKind::Heading { .. } => { out.push((start, child_end, start, start + 1, RegionKind::Prose, prefix.to_string())); }
-                BuildKind::Table { .. } => { out.push((start, child_end, start, child_end, RegionKind::ProseCells, prefix.to_string())); }
-                BuildKind::DefinitionList { .. } => { out.push((start, child_end, start, child_end, RegionKind::ProseLines, prefix.to_string())); }
-                BuildKind::HtmlBlock { .. } => { out.push((start, child_end, start, child_end, RegionKind::Html, prefix.to_string())); }
-                BuildKind::FencedCode { .. } | BuildKind::IndentedCode { .. } | BuildKind::Math { .. } | BuildKind::ThematicBreak { .. } => {}
-                BuildKind::BlockQuote { .. } => self.collect_edit_regions(child, child_end, &format!("{prefix}> "), out),
-                BuildKind::ListItem { content_indent, .. } => {
-                    self.collect_edit_regions(child, child_end, &format!("{prefix}{}", " ".repeat(*content_indent)), out)
-                }
-                BuildKind::Footnote { .. } => self.collect_edit_regions(child, child_end, &format!("{prefix}    "), out),
-                _ => self.collect_edit_regions(child, child_end, prefix, out),
-            }
-        }
-    }
-
     /// Sanitize and tokenize one raw HTML chunk into its draft block.
     fn draft_raw(raw: &str, start_line: usize, parser: &mut Parser<'_>) -> DraftBlock {
         let (raw, unclosed) = sanitize_raw_html(raw, start_line);
@@ -1520,6 +1483,15 @@ impl<'a> ContainerBuilder<'a> {
 
     /// Drafts for the children of node `idx`, whose content ends at line `end`. Each span runs from the child's start to the next sibling's (or `end`), cut after a closing fence or `</tag>` line and back over blank lines.
     fn finish_children(&self, idx: usize, end: usize, parser: &mut Parser<'_>) -> Vec<Draft> {
+        let prefix_len = parser.trace.prefix.len();
+        if parser.trace.level >= TraceLevel::Full {
+            let prefix = &mut parser.trace.prefix;
+            match &self.nodes[idx].kind {
+                BuildKind::BlockQuote { .. } => prefix.push_str("> "),
+                BuildKind::ListItem { content_indent, .. } => prefix.extend(std::iter::repeat_n(' ', *content_indent)),
+                BuildKind::Footnote { .. } => prefix.push_str("    "), _ => {}
+            }
+        }
         let children = &self.nodes[idx].children;
         let mut out = Vec::new();
         for (n, &child) in children.iter().enumerate() {
@@ -1532,6 +1504,7 @@ impl<'a> ContainerBuilder<'a> {
             let span = block_span(&node.kind, node.start_line, trimmed, parser.trace.level >= TraceLevel::Blocks);
             if let Some(block) = self.finish_node(child, close.unwrap_or(child_end), parser) { out.push(Draft { span, block }); }
         }
+        parser.trace.prefix.truncate(prefix_len);
         Self::bind_ials(&mut out, parser);
         let mut merged = Vec::with_capacity(out.len());
         append_blocks(&mut merged, out);
@@ -1558,6 +1531,7 @@ impl<'a> ContainerBuilder<'a> {
 
     /// The draft for node `idx`, whose content ends at line `end`. A paragraph holding only link reference definitions has none.
     fn finish_node(&self, idx: usize, end: usize, parser: &mut Parser<'_>) -> Option<DraftBlock> {
+        let start = self.nodes[idx].start_line;
         let block = match &self.nodes[idx].kind {
             BuildKind::Root | BuildKind::ListItem { .. } => unreachable!("`finish` takes the root and the List arm takes its items"),
             BuildKind::BlockQuote { attrs } => DraftBlock::BlockQuote { attrs: attrs.clone(), children: self.finish_children(idx, end, parser) },
@@ -1577,11 +1551,13 @@ impl<'a> ContainerBuilder<'a> {
                 parser.footnote_defs.insert(label.clone());
                 DraftBlock::Footnote { label: label.clone(), children: self.finish_children(idx, end, parser) }
             }
-            BuildKind::DefinitionList { attrs, items } => DraftBlock::DefinitionList { attrs: attrs.clone(), items: items.clone() },
+            BuildKind::DefinitionList { attrs, items } => {
+                parser.trace.region(RegionKind::ProseLines, start, end);
+                DraftBlock::DefinitionList { attrs: attrs.clone(), items: items.clone() }
+            }
             BuildKind::HtmlContainer { tag, open, close_line, resume } => {
                 let mut children = self.finish_children(idx, end, parser);
                 if resume.is_none() {
-                    let start = self.nodes[idx].start_line;
                     let open = Self::draft_raw(&format!("{open}\n"), start, parser);
                     children.insert(0, Draft { span: BlockSpan::plain("html_block", start, start + 1), block: open });
                     if let Some(line) = *close_line {
@@ -1600,13 +1576,19 @@ impl<'a> ContainerBuilder<'a> {
                 else { let (_, lang, attrs, _) = parse_fence_info(info); DraftBlock::CodeBlock { attrs, lang, text: text.clone() } }
             }
             BuildKind::Math { tex, attrs, .. } => DraftBlock::Math { attrs: attrs.clone(), tex: tex.trim_end().to_string() },
-            BuildKind::Paragraph { lines, .. } => return self.finish_paragraph(lines, self.nodes[idx].start_line, parser),
-            BuildKind::Heading { level, attrs, text } => DraftBlock::Heading { level: *level, attrs: attrs.clone(), text: text.clone() },
+            BuildKind::Paragraph { lines, .. } => return self.finish_paragraph(lines, start, parser),
+            BuildKind::Heading { level, attrs, text } => {
+                parser.trace.region(RegionKind::ProseLines, start, start + 1);
+                DraftBlock::Heading { level: *level, attrs: attrs.clone(), text: text.clone() }
+            }
             BuildKind::ThematicBreak { attrs } => DraftBlock::ThematicBreak { attrs: attrs.clone() },
             BuildKind::IndentedCode { text } => DraftBlock::CodeBlock { attrs: Attr::default(), lang: None, text: text.clone() },
-            BuildKind::HtmlBlock { raw, .. } => Self::draft_raw(raw, self.nodes[idx].start_line, parser),
-            BuildKind::Table { attrs, aligns, head, rows, foot, caption, row_tokens, .. } => DraftBlock::Table { attrs: attrs.clone(), aligns: aligns.clone(),
-                head: head.clone(), rows: rows.clone(), foot: foot.clone(), caption: caption.clone(), row_tokens: row_tokens.clone() },
+            BuildKind::HtmlBlock { raw, .. } => { parser.trace.region(RegionKind::Html, start, end); Self::draft_raw(raw, start, parser) }
+            BuildKind::Table { attrs, aligns, head, rows, foot, caption, row_tokens, .. } => {
+                parser.trace.region(RegionKind::ProseCells, start, end);
+                DraftBlock::Table { attrs: attrs.clone(), aligns: aligns.clone(), head: head.clone(), rows: rows.clone(), foot: foot.clone(),
+                    caption: caption.clone(), row_tokens: row_tokens.clone() }
+            }
         };
         Some(block)
     }
@@ -1640,9 +1622,10 @@ impl<'a> ContainerBuilder<'a> {
         let mut attrs = Attr::default();
         for a in ials.iter().rev() { attrs.merge(a); }
         let joined = lines[i..end].iter().map(|line| line.trim_start()).collect::<Vec<_>>().join("\n").trim_end().to_string();
-        if attrs.is_empty() && let Some(token) = line_token(&joined, &parser.options.templates) {
-            Some(DraftBlock::TemplateToken { syntax: token.syntax, body: token.body, kind: token.kind, name: token.name, form: token.form })
-        } else { Some(DraftBlock::Paragraph { attrs, text: joined }) }
+        let token = if attrs.is_empty() { line_token(&joined, &parser.options.templates) } else { None };
+        if token.as_ref().is_none_or(|t| t.form != TemplateForm::Block) { parser.trace.region(RegionKind::Prose, start_line + i, start_line + end); }
+        if let Some(t) = token { Some(DraftBlock::TemplateToken { syntax: t.syntax, body: t.body, kind: t.kind, name: t.name, form: t.form }) }
+        else { Some(DraftBlock::Paragraph { attrs, text: joined }) }
     }
 
     fn finish_list_item(&self, idx: usize, end: usize, parser: &mut Parser<'_>) -> Option<(DraftListItem, bool)> {
@@ -1897,8 +1880,7 @@ fn fenced_div_close(line: &str, fence_len: usize) -> bool {
     t.len() == fence_len && t.chars().all(|c| c == ':')
 }
 
-#[derive(Clone)]
-struct OpenTag { tag: String, self_closing: bool }
+pub(crate) struct OpenTag { tag: String, pub end: usize, self_closing: bool, markdown: Option<Range<usize>> }
 
 enum HtmlBlockEnd { BlankLine, Comment, BalancedTag { tag: String, depth: usize } }
 
@@ -1920,12 +1902,7 @@ fn html_block_interrupts_paragraph(line: &str) -> bool {
 
 fn html_tag_name(line: &str) -> Option<String> {
     let rest = line.strip_prefix("</").or_else(|| line.strip_prefix('<'))?;
-    if rest.starts_with('!') || rest.starts_with('?') || rest.starts_with('/') { return None; }
-    let mut end = 0;
-    for (i, ch) in rest.char_indices() {
-        if (i == 0 && ch.is_ascii_alphabetic()) || (i > 0 && (ch.is_ascii_alphanumeric() || ch == '-')) { end = i + ch.len_utf8(); } else { break; }
-    }
-    if end == 0 { return None; }
+    let end = tag_name_end(rest)?;
     let next = rest[end..].chars().next().unwrap_or('>');
     if next.is_whitespace() || next == '>' || next == '/' { Some(rest[..end].to_ascii_lowercase()) } else { None }
 }
@@ -1947,37 +1924,17 @@ pub(crate) fn is_md_phrasing_html_tag(tag: &str) -> bool {
 /// The `md` raw-HTML subset: the vocabulary pure `md` can emit (minus the internal `script` carrier), the conventional phrasing tags (`u`, `kbd`, `b`, `i`, `ins`, `s`), and custom elements (any name containing `-`). Author-written tags outside this set are literal text.
 pub(crate) fn is_md_html_tag(tag: &str) -> bool { tag.contains('-') || is_md_block_html_tag(tag) || is_md_phrasing_html_tag(tag) }
 
-/// Parse `candidate` as exactly one open tag carrying `markdown="1"` (double, single, or unquoted value `1`) on a balanced subset container element, with nothing after the closing `>`. Returns the tag name and the open tag text with the markdown attribute removed.
+fn container_tag(line: &str) -> Option<OpenTag> {
+    let open = parse_open_tag(line)?;
+    (!open.self_closing && is_balanced_html_container_tag(&open.tag)).then_some(open)
+}
+
+/// A standalone container opener opts into Markdown with a consumed markdown="1" attribute.
 fn markdown_open_tag(candidate: &str) -> Option<(String, String)> {
-    let rest = candidate.strip_prefix('<')?;
-    if rest.starts_with('/') || rest.starts_with('!') || rest.starts_with('?') { return None; }
-    let name_end = tag_name_end(rest)?;
-    let tag = rest[..name_end].to_ascii_lowercase();
-    if !is_balanced_html_container_tag(&tag) || is_void_html_tag(&tag) { return None; }
-    let mut i = 1 + name_end;
-    let mut md_span = None;
-    loop {
-        let ws_start = i;
-        while let Some(ch) = candidate[i..].chars().next().filter(|c| c.is_whitespace()) { i += ch.len_utf8(); }
-        match candidate[i..].chars().next()? { '>' => { if i + 1 != candidate.len() { return None; } break; } '/' => return None, _ => {} }
-        if ws_start == i { return None; }
-        let name_len = candidate[i..].find(|c: char| c.is_whitespace() || matches!(c, '=' | '>' | '/')).unwrap_or(candidate.len() - i);
-        let attr_name = candidate[i..i + name_len].to_ascii_lowercase();
-        let attr_start = ws_start;
-        i += name_len;
-        let mut value = None;
-        if candidate[i..].starts_with('=') {
-            i += 1;
-            let end = parse_html_attr_value(candidate, i)?;
-            let mut v = &candidate[i..end];
-            if v.starts_with('"') || v.starts_with('\'') { v = &v[1..v.len() - 1]; }
-            value = Some(v);
-            i = end;
-        }
-        if attr_name == "markdown" && value == Some("1") { md_span = Some((attr_start, i)); }
-    }
-    let (s, e) = md_span?;
-    Some((tag, format!("{}{}", &candidate[..s], &candidate[e..])))
+    let open = container_tag(candidate)?;
+    if open.end != candidate.len() { return None; }
+    let span = open.markdown?;
+    Some((open.tag, format!("{}{}", &candidate[..span.start], &candidate[span.end..])))
 }
 
 /// Split a raw-block line whose end is an open tag carrying `markdown="1"`:
@@ -1990,9 +1947,7 @@ fn split_markdown_open_tag(line: &str) -> Option<(&str, (String, String))> {
 }
 
 fn balanced_html_block_start(line: &str) -> Option<(HtmlBlockEnd, bool)> {
-    if !line.starts_with('<') { return None; }
-    let open = parse_open_tag(line)?;
-    if open.self_closing || is_void_html_tag(&open.tag) || !is_balanced_html_container_tag(&open.tag) { return None; }
+    let open = container_tag(line)?;
     let mut depth = 0;
     update_html_tag_depth(line, &open.tag, &mut depth);
     Some((HtmlBlockEnd::BalancedTag { tag: open.tag, depth }, depth == 0))
@@ -2098,21 +2053,34 @@ fn sanitize_raw_html(raw: &str, start_line: usize) -> (String, Vec<usize>) {
     (out, warnings)
 }
 
-fn parse_open_tag(line: &str) -> Option<OpenTag> {
-    let start = line.find('<')?;
-    let rest = &line[start + 1..];
-    if rest.starts_with('/') || rest.starts_with('!') || rest.starts_with('?') { return None; }
+pub(crate) fn parse_open_tag(line: &str) -> Option<OpenTag> {
+    let rest = line.strip_prefix('<')?;
     let name_end = tag_name_end(rest)?;
-    let next = rest[name_end..].chars().next().unwrap_or('>');
-    if !(next.is_whitespace() || next == '>' || next == '/') { return None; }
     let tag = rest[..name_end].to_ascii_lowercase();
-    let close = find_tag_close(rest)?;
-    let self_closing = rest[..close].trim_end().ends_with('/');
-    valid_open_tag_attrs(&rest[name_end..close])?;
-    Some(OpenTag { tag, self_closing })
+    if !is_md_html_tag(&tag) { return None; }
+    let mut markdown = None;
+    let mut i = 1 + name_end;
+    loop {
+        let start = i;
+        let attr = line[i..].trim_start();
+        i = line.len() - attr.len();
+        if attr.starts_with("/>") || attr.starts_with('>') {
+            let end = i + if attr.starts_with('/') { 2 } else { 1 };
+            let self_closing = line[..end - 1].trim_end().ends_with('/');
+            return Some(OpenTag { tag, end, self_closing, markdown });
+        }
+        if start == i || !attr.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | ':')) { return None; }
+        let len = attr.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-')))?;
+        i += len;
+        if let Some(rest) = attr[len..].trim_start().strip_prefix('=') {
+            let value = line.len() - rest.trim_start().len();
+            i = parse_html_attr_value(line, value)?;
+            if attr[..len].eq_ignore_ascii_case("markdown") && matches!(&line[value..i], "1" | "'1'" | "\"1\"") { markdown = Some(start..i); }
+        }
+    }
 }
 
-fn tag_name_end(s: &str) -> Option<usize> {
+pub(crate) fn tag_name_end(s: &str) -> Option<usize> {
     let first = s.chars().next()?;
     if !first.is_ascii_alphabetic() { return None; }
     let mut end = first.len_utf8();
@@ -2130,49 +2098,6 @@ fn find_tag_close(s: &str) -> Option<usize> {
         if ch == '\'' || ch == '"' { quote = Some(ch); } else if ch == '>' { return Some(i); }
     }
     None
-}
-
-fn valid_open_tag_attrs(raw: &str) -> Option<&str> {
-    let mut i = 0;
-    let mut attr_end = 0;
-    while i < raw.len() {
-        let before_ws = i;
-        while i < raw.len() {
-            let ch = raw[i..].chars().next()?;
-            if !ch.is_whitespace() { break; }
-            i += ch.len_utf8();
-        }
-        if i >= raw.len() { return Some(raw[..attr_end].trim()); }
-        if raw[i..].starts_with('/') { return (i + 1 == raw.len()).then_some(raw[..attr_end].trim()); }
-        if i == before_ws { return None; }
-        i = parse_html_attr(raw, i)?;
-        attr_end = i;
-    }
-    Some(raw[..attr_end].trim())
-}
-
-fn parse_html_attr(raw: &str, mut i: usize) -> Option<usize> {
-    let first = raw[i..].chars().next()?;
-    if !(first.is_ascii_alphabetic() || first == '_' || first == ':') { return None; }
-    i += first.len_utf8();
-    while i < raw.len() {
-        let ch = raw[i..].chars().next()?;
-        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | ':' | '-') { i += ch.len_utf8(); } else { break; }
-    }
-    let mut j = i;
-    while j < raw.len() {
-        let ch = raw[j..].chars().next()?;
-        if !ch.is_whitespace() { break; }
-        j += ch.len_utf8();
-    }
-    if !raw[j..].starts_with('=') { return Some(i); }
-    j += 1;
-    while j < raw.len() {
-        let ch = raw[j..].chars().next()?;
-        if !ch.is_whitespace() { break; }
-        j += ch.len_utf8();
-    }
-    parse_html_attr_value(raw, j)
 }
 
 fn parse_html_attr_value(raw: &str, i: usize) -> Option<usize> {
