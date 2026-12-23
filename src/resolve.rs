@@ -7,6 +7,7 @@ use std::mem;
 
 use base64::Engine;
 
+use crate::Diagnostic;
 use crate::ast::{AssignedNumber, Attr, Block, Document, Inline, Reference, TableEntry};
 
 /// Heading numbering disabled, named, or specified as `(lvlText, numFmt)` pairs.
@@ -512,8 +513,8 @@ impl<'a> Scan<'a> {
     }
 }
 
-/// Assign numbers, lower bibliography layout and resolve citations, retaining other references for native fields.
-pub fn prepare_document(document: &mut Document, opts: &BakeOptions) -> Result<(ReferenceIndex, Vec<String>), String> {
+/// Assign numbers, lower bibliography layout and resolve citations, retaining other references for native fields. Lenient-mode warnings go to `document.diagnostics`.
+pub fn prepare_document(document: &mut Document, opts: &BakeOptions) -> Result<ReferenceIndex, String> {
     let scan = Scan::new(document, opts.reftypes.clone(), opts.number_headings.clone(), opts.refs != RefsMode::Ids, opts.cite_style)?;
     let mut page_fallback = false;
     for reference in scan.references {
@@ -529,18 +530,17 @@ pub fn prepare_document(document: &mut Document, opts: &BakeOptions) -> Result<(
     let mut baker = Baker { index: scan.index, opts, headings, counts: HashMap::new() };
     baker.number_blocks(&mut document.blocks, false);
     for note in &mut document.footnotes { baker.number_blocks(&mut note.blocks, false); }
-    let warnings = resolve_references(document, &baker.index, opts, true)?;
-    Ok((baker.index, warnings))
+    resolve_references(document, &baker.index, opts, true)?;
+    Ok(baker.index)
 }
 
-/// Prepare target numbers and bibliography layout, then resolve references to ordinary content.
-pub fn bake_document(document: &mut Document, opts: &BakeOptions) -> Result<Vec<String>, String> {
-    let (index, mut warnings) = prepare_document(document, opts)?;
-    warnings.extend(resolve_references(document, &index, opts, false)?);
-    Ok(warnings)
+/// Prepare target numbers and bibliography layout, then resolve references to ordinary content. Lenient-mode warnings go to `document.diagnostics`.
+pub fn bake_document(document: &mut Document, opts: &BakeOptions) -> Result<(), String> {
+    let index = prepare_document(document, opts)?;
+    resolve_references(document, &index, opts, false)
 }
 
-fn resolve_references(document: &mut Document, index: &ReferenceIndex, opts: &BakeOptions, citations_only: bool) -> Result<Vec<String>, String> {
+fn resolve_references(document: &mut Document, index: &ReferenceIndex, opts: &BakeOptions, citations_only: bool) -> Result<(), String> {
     let mut warnings = Vec::new();
     document.transform_inlines(&mut |inline| {
         if let Inline::Reference { attrs, items } = inline {
@@ -551,7 +551,8 @@ fn resolve_references(document: &mut Document, index: &ReferenceIndex, opts: &Ba
         }
         Ok::<_, String>(())
     })?;
-    Ok(warnings)
+    document.diagnostics.extend(warnings.into_iter().map(|w| Diagnostic::warning("reference", w)));
+    Ok(())
 }
 
 struct Baker<'a> { index: ReferenceIndex, opts: &'a BakeOptions, headings: Option<HeadingNums>, counts: HashMap<TargetKind, u32> }
@@ -660,8 +661,8 @@ const PREVIEW_CSS: &str = include_str!("preview.css");
 #[cfg(feature = "dom")]
 pub fn bake_mdhtml(src: &str, opts: &BakeOptions) -> Result<(String, Vec<String>), String> {
     let mut document = import::from_mdhtml(src);
-    let warnings = bake_document(&mut document, opts)?;
-    Ok((crate::render(&document), warnings))
+    bake_document(&mut document, opts)?;
+    Ok((crate::render(&document), document.diagnostics.iter().map(ToString::to_string).collect()))
 }
 
 #[cfg(feature = "dom")]

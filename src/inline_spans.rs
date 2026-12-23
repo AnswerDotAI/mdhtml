@@ -2,7 +2,7 @@
 
 use crate::block::{BlockSpan, Event, Parsed, RegionKind, SyntaxScope, Trace, TraceLevel, parse_source};
 use crate::inline::{InlineContext, InlineData, InlineNode, inline_nodes};
-use crate::template::html_tokens;
+use crate::template::{TemplateToken, html_tokens};
 use crate::{Options, TemplateForm};
 use std::cmp::Reverse;
 use std::ops::Range;
@@ -142,7 +142,8 @@ fn collect_inlines(src: &str, options: &Options, parsed: &Parsed, map: &LineMap<
     }
     for (s, e) in map.html_ranges(&parsed.trace) {
         for t in html_tokens(&src[s..e], &options.templates) {
-            let data = InlineData::Template { syntax: t.syntax, body: t.body, kind: t.kind, name: t.name };
+            let TemplateToken { syntax, body, kind, name, .. } = t.token;
+            let data = InlineData::Template { syntax, body, kind, name };
             out.push(InlineNode { kind: "template_token", range: s + t.start..s + t.end, depth: 0, data });
         }
     }

@@ -64,7 +64,8 @@ flowchart LR
         reftypes: Some(HashMap::from([("fig".into(), ("Item".into(), "Items".into())), ("tbl".into(), ("Item".into(), "Items".into()))])), ..Default::default()
     };
     let mut linked = document.clone();
-    assert!(bake_document(&mut linked, &options).unwrap().is_empty());
+    bake_document(&mut linked, &options).unwrap();
+    assert!(linked.diagnostics.is_empty());
     let index = ReferenceIndex::new(&linked, None, None, None).unwrap();
     assert_eq!(index.targets["sec-b"].kind, TargetKind::Heading);
     assert_eq!(index.targets["p-refs"].kind, TargetKind::Paragraph);
@@ -96,7 +97,8 @@ flowchart LR
         assert!(matches!(&index.plan(&references, RefsMode::Resolve).unwrap().0[0], ReferencePart::Field { prefix, .. } if prefix == "Passage "));
     }
     let mut plain = document;
-    assert!(bake_document(&mut plain, &BakeOptions { links: false, ..options }).unwrap().is_empty());
+    bake_document(&mut plain, &BakeOptions { links: false, ..options }).unwrap();
+    assert!(plain.diagnostics.is_empty());
     assert_eq!(cited(&plain), cited(&linked));
     assert!(plain.blocks.iter().any(|block| matches!(block, Block::Panel(_))));
     assert!(plain.blocks.iter().any(|block| matches!(block, Block::Raw { format, .. } if format == "gfm")));
@@ -110,19 +112,20 @@ fn reference_modes_control_validation_and_automatic_numbering() {
     assert!(matches!(ReferenceIndex::new(&document, None, None, None).unwrap().number_headings, Some(NumberHeadings::Name(name)) if name == "decimal"));
     assert!(bake_document(&mut document.clone(), &BakeOptions::default()).unwrap_err().contains("not found"));
     let mut lenient = document.clone();
-    let warnings = bake_document(&mut lenient, &BakeOptions { refs: RefsMode::Lenient, links: false, ..Default::default() }).unwrap();
-    assert_eq!(warnings.len(), 1);
+    bake_document(&mut lenient, &BakeOptions { refs: RefsMode::Lenient, links: false, ..Default::default() }).unwrap();
+    assert_eq!(lenient.diagnostics.len(), 1);
     let source = mdhtml::parse("## A {#sec-a}\n\n## B {#sec-b}\n\n[@sec-a; Clause @sec-b, last sentence]\n{: #p-refs}", &Default::default());
     let mut baked = source;
     bake_document(&mut baked, &BakeOptions { links: false, ..Default::default() }).unwrap();
     assert_eq!(cited(&baked), "Section 1 and Clause 2, last sentence");
     let mut draft = mdhtml::parse("## A {#custom-a}\n\n[@custom-a, p. 3]\n{: #p-refs}", &Default::default());
-    let warnings = bake_document(&mut draft, &BakeOptions { refs: RefsMode::Lenient, links: false, ..Default::default() }).unwrap();
-    assert_eq!(warnings.len(), 1);
+    bake_document(&mut draft, &BakeOptions { refs: RefsMode::Lenient, links: false, ..Default::default() }).unwrap();
+    assert_eq!(draft.diagnostics.len(), 1);
     assert_eq!(cited(&draft), "custom-a, p. 3");
     assert_eq!(cited(&lenient), "Section 1, Missing sec-missing.");
     let mut ids = document;
-    assert!(bake_document(&mut ids, &BakeOptions { refs: RefsMode::Ids, ..Default::default() }).unwrap().is_empty());
+    bake_document(&mut ids, &BakeOptions { refs: RefsMode::Ids, ..Default::default() }).unwrap();
+    assert!(ids.diagnostics.is_empty());
     assert_eq!(cited(&ids), "sec-a, Missing sec-missing.");
     assert!(ReferenceIndex::new(&ids, None, None, None).unwrap().targets["sec-a"].number.is_none());
     let off = mdhtml::parse("---\nnumber_headings: false\n---\n\n## First {#sec-a}\n\n[@sec-a]", &Default::default());
@@ -134,11 +137,8 @@ fn reference_modes_control_validation_and_automatic_numbering() {
     let page = mdhtml::parse("## First {#sec-a}\n\n[-@sec-a]{ref=page}", &Default::default());
     assert!(ReferenceIndex::new(&page, None, None, None).unwrap().number_headings.is_none());
     let mut overridden = off;
-    assert!(
-        bake_document(&mut overridden, &BakeOptions { number_headings: Some(NumberHeadings::Name("decimal".into())), ..Default::default() })
-            .unwrap()
-            .is_empty()
-    );
+    bake_document(&mut overridden, &BakeOptions { number_headings: Some(NumberHeadings::Name("decimal".into())), ..Default::default() }).unwrap();
+    assert!(overridden.diagnostics.is_empty());
 }
 
 #[test]
@@ -170,7 +170,8 @@ See [@eq-energy], [-@force-label], [@eq-energy; @force-label], and [@eq-list].
     let document = mdhtml::parse(source, &Default::default());
     assert!(document.diagnostics.is_empty(), "{:?}", document.diagnostics);
     let mut baked = document.clone();
-    assert!(bake_document(&mut baked, &BakeOptions { links: false, ..Default::default() }).unwrap().is_empty());
+    bake_document(&mut baked, &BakeOptions { links: false, ..Default::default() }).unwrap();
+    assert!(baked.diagnostics.is_empty());
     let index = ReferenceIndex::new(&baked, None, None, None).unwrap();
     for (id, number) in [("eq-energy", "1"), ("force-label", "2"), ("eq-list", "3")] {
         assert_eq!(index.targets[id].kind, TargetKind::Equation);
@@ -181,7 +182,8 @@ See [@eq-energy], [-@force-label], [@eq-energy; @force-label], and [@eq-list].
     assert_eq!(index.targets.values().filter(|target| target.kind == TargetKind::Equation).count(), 3);
     assert_eq!(cited(&baked), "See Equation 1, 2, Equations 1 and 2, and Equation 3.");
     let mut ids = document;
-    assert!(bake_document(&mut ids, &BakeOptions { refs: RefsMode::Ids, ..Default::default() }).unwrap().is_empty());
+    bake_document(&mut ids, &BakeOptions { refs: RefsMode::Ids, ..Default::default() }).unwrap();
+    assert!(ids.diagnostics.is_empty());
     assert!(ReferenceIndex::new(&ids, None, None, None).unwrap().targets["eq-energy"].number.is_none());
 }
 

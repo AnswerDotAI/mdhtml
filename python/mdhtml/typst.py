@@ -81,19 +81,28 @@ class _TypstExporter(BlockRenderer):
     def _inline(self, items): return "".join(self._inline_el(item) for item in items)
     def _label(self, node): return f" <{i}>" if (i := node['attrs'].get('id')) else ""
 
+    def _heading(self, level, text):
+        "Use Typst's `=` shorthand unless the heading needs to suppress its number or outline entry."
+        opts = ''
+        if self.unnumbered: opts += ', numbering: none'
+        if self.unlisted: opts += ', outlined: false'
+        return f'#heading(level: {level}{opts})[{text}]' if opts else '=' * level + ' ' + text
+
+    def _panel(self, node):
+        "A panel and its title can be separate link targets. Without a title, show the escaped label."
+        title = node['title']
+        if title: text, anchor = self._inline(title['children']), self._label(title)
+        else: text, anchor = _esc(node['label']), ''
+        head = f'#strong[{text}]{anchor}' if text else ''
+        return '\n\n'.join(s for s in (head + self._label(node), self._blocks(node['body'])) if s)
+
     def _block(self, node):
         kind = node['type']
-        if kind == 'heading':
-            body, lbl = self._inline(node['children']), self._label(node)
-            if not (self.unnumbered or self.unlisted): return '=' * node['level'] + ' ' + body + lbl
-            opts = [f"level: {node['level']}"] + (['numbering: none'] if self.unnumbered else []) + (['outlined: false'] if self.unlisted else [])
-            return f"#heading({', '.join(opts)})[{body}]{lbl}"
-        if kind in ('paragraph', 'plain'): return self._inline(node['children']) + self._label(node)
-        if kind == 'panel':
-            title = node['title']
-            text = self._inline(title['children']) if title is not None else _esc(node['label'])
-            head = f'#strong[{text}]' + (self._label(title) if title is not None else '') if text else ''
-            return '\n\n'.join(s for s in (head + self._label(node), self._blocks(node['body'])) if s)
+        if kind in ('paragraph', 'plain', 'heading'):
+            text = self._inline(node['children'])
+            if kind == 'heading': text = self._heading(node['level'], text)
+            return text + self._label(node)
+        if kind == 'panel': return self._panel(node)
         if kind == 'block_quote': return f"#quote(block: true)[{self._blocks(node['children'])}]"
         if kind == 'thematic_break': return '#line(length: 100%)'
         if kind == 'list': return self._list(node)
@@ -101,8 +110,7 @@ class _TypstExporter(BlockRenderer):
             text = node['text']
             fence = _fence(text, 3)
             return f"{fence}{node['lang'] or ''}\n{text.rstrip(chr(10))}\n{fence}"
-        if kind == 'definition_list':
-            return '\n'.join(self._definition(item) for item in node['items'])
+        if kind == 'definition_list': return '\n'.join(self._definition(item) for item in node['items'])
         if kind == 'table': return self._table(node)
         if kind == 'figure': return self._figure(node)
         if kind == 'math_block': return self._math(node, True)
@@ -123,7 +131,8 @@ class _TypstExporter(BlockRenderer):
 
     def _list(self, node):
         marker = {True:'☒ ', False:'☐ ', None:''}
-        items = (f"[{marker[item['checked']]}{self._blocks(item['blocks'])}]" for item in node['items'])
+        def render(item): return f"[{marker[item['checked']]}{self._blocks(item['blocks'])}]"
+        items = (self.with_classes(item, render) for item in node['items'])
         start = f"start: {node['start']}, " if node['ordered'] and node['start'] != 1 else ''
         return f"#{'enum' if node['ordered'] else 'list'}({start}{', '.join(items)})"
 

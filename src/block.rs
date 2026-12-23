@@ -1,4 +1,3 @@
-use crate::Operation;
 use crate::ast::{
     Align, Attr, Block, DefinitionItem, DefinitionTerm, Document, Footnote, Inline, ListItem, Panel, TableCellData, TableEntry, TableRow, TableRowData,
 };
@@ -207,7 +206,7 @@ enum DraftBlock {
     Div { attrs: Attr, children: Vec<Draft> },
     Math { attrs: Attr, tex: String },
     Raw { format: String, text: String },
-    TemplateToken { syntax: String, body: String, kind: TokenKind, name: String, form: TemplateForm },
+    TemplateToken(TemplateToken),
     Script { lang: String, text: String },
     /// A footnote definition, moved into the document's footnotes before finalize.
     Footnote { label: String, children: Vec<Draft> },
@@ -222,7 +221,7 @@ impl DraftBlock {
             DraftBlock::Paragraph { attrs, .. } | DraftBlock::Heading { attrs, .. } | DraftBlock::BlockQuote { attrs, .. } | DraftBlock::List { attrs, .. }
             | DraftBlock::DefinitionList { attrs, .. } | DraftBlock::CodeBlock { attrs, .. } | DraftBlock::ThematicBreak { attrs, .. }
             | DraftBlock::Table { attrs, .. } | DraftBlock::Div { attrs, .. } | DraftBlock::Math { attrs, .. } => Some(attrs), DraftBlock::Html { .. }
-            | DraftBlock::TemplateToken { .. } | DraftBlock::Raw { .. } | DraftBlock::Script { .. } | DraftBlock::Footnote { .. }
+            | DraftBlock::TemplateToken(_) | DraftBlock::Raw { .. } | DraftBlock::Script { .. } | DraftBlock::Footnote { .. }
             | DraftBlock::HtmlContainer { .. } => None
         }
     }
@@ -273,13 +272,13 @@ fn finalize_block(block: DraftBlock, ctx: &InlineContext<'_>) -> Block {
         DraftBlock::CodeBlock { attrs, lang, text, .. } => Block::CodeBlock { attrs, lang, text },
         DraftBlock::Raw { format, text } => Block::Raw { format, text },
         DraftBlock::Script { lang, text } => Block::Script { lang, text },
-        DraftBlock::TemplateToken { syntax, body, kind, name, .. } => Block::Operation(Operation::token(syntax, body, kind, name)),
+        DraftBlock::TemplateToken(token) => Block::Operation(token.into()),
         DraftBlock::Html { raw, tokens } => {
             let mut encoded = String::new();
             let mut at = 0;
             for t in tokens {
                 encoded.push_str(&raw[at..t.start]);
-                encoded.push_str(&crate::render_inlines(&[Inline::Operation(Operation::token(t.syntax, t.body, t.kind, t.name))]));
+                encoded.push_str(&crate::render_inlines(&[Inline::Operation(t.token.into())]));
                 at = t.end;
             }
             encoded.push_str(&raw[at..]);
@@ -291,13 +290,10 @@ fn finalize_block(block: DraftBlock, ctx: &InlineContext<'_>) -> Block {
             let mut tokens = row_tokens.into_iter().peekable();
             let mut entries = Vec::new();
             for (i, row) in finalize_table_rows(rows, ctx).into_iter().enumerate() {
-                while tokens.peek().is_some_and(|(at, _)| *at == i) {
-                    let (_, t) = tokens.next().unwrap();
-                    entries.push(TableEntry::Operation(Operation::token(t.syntax, t.body, t.kind, t.name)));
-                }
+                while tokens.peek().is_some_and(|(at, _)| *at == i) { entries.push(TableEntry::Operation(tokens.next().unwrap().1.into())); }
                 entries.push(TableEntry::Row(row));
             }
-            for (_, t) in tokens { entries.push(TableEntry::Operation(Operation::token(t.syntax, t.body, t.kind, t.name))); }
+            entries.extend(tokens.map(|(_, token)| TableEntry::Operation(token.into())));
             Block::Table { attrs, aligns, head: finalize_table_rows(head, ctx).into_iter().map(TableEntry::Row).collect(), rows: entries,
                 foot: finalize_table_rows(foot, ctx).into_iter().map(TableEntry::Row).collect(), caption, number: None }
         }
@@ -366,7 +362,7 @@ impl Parser<'_> {
                 self.i += 1;
                 continue;
             }
-            if let Some((label, lr, next)) = self.parse_link_ref_at(self.i) {
+            if let Some((label, lr, next)) = parse_link_ref_at(&self.source.lines, self.i) {
                 self.add_link_def(label, lr);
                 flush_pending(&mut self.trace, &mut pending_start, self.i);
                 self.trace.span(BlockSpan::plain("link_ref", self.i, next));
@@ -439,7 +435,7 @@ fn draft_spans(blocks: &mut [Draft], depth: usize, out: &mut Vec<BlockSpan>, ctx
                     }
                 }
             }
-            DraftBlock::TemplateToken { syntax, body, kind, name, form, .. } => {
+            DraftBlock::TemplateToken(TemplateToken { syntax, body, kind, name, form, .. }) => {
                 span.kind = "template_token";
                 span.syntax = Some(syntax.clone());
                 span.body = Some(body.clone());
@@ -1596,7 +1592,7 @@ impl<'a> ContainerBuilder<'a> {
     fn finish_paragraph(&self, lines: &[String], start_line: usize, parser: &mut Parser<'_>) -> Option<DraftBlock> {
         let mut i = 0;
         while i < lines.len() {
-            if let Some((label, link_ref, next)) = parse_link_ref_at(&lines, i) {
+            if let Some((label, link_ref, next)) = parse_link_ref_at(lines, i) {
                 parser.add_link_def(label, link_ref);
                 for n in i..next { parser.trace.line_syntax(start_line + n, SyntaxScope::Link); }
                 i = next;
@@ -1624,8 +1620,7 @@ impl<'a> ContainerBuilder<'a> {
         let joined = lines[i..end].iter().map(|line| line.trim_start()).collect::<Vec<_>>().join("\n").trim_end().to_string();
         let token = if attrs.is_empty() { line_token(&joined, &parser.options.templates) } else { None };
         if token.as_ref().is_none_or(|t| t.form != TemplateForm::Block) { parser.trace.region(RegionKind::Prose, start_line + i, start_line + end); }
-        if let Some(t) = token { Some(DraftBlock::TemplateToken { syntax: t.syntax, body: t.body, kind: t.kind, name: t.name, form: t.form }) }
-        else { Some(DraftBlock::Paragraph { attrs, text: joined }) }
+        Some(token.map_or(DraftBlock::Paragraph { attrs, text: joined }, DraftBlock::TemplateToken))
     }
 
     fn finish_list_item(&self, idx: usize, end: usize, parser: &mut Parser<'_>) -> Option<(DraftListItem, bool)> {
@@ -1635,57 +1630,32 @@ impl<'a> ContainerBuilder<'a> {
     }
 }
 
-impl Parser<'_> { fn parse_link_ref_at(&self, i: usize) -> Option<(String, LinkRef, usize)> { parse_link_ref_at(&self.source, i) } }
+fn line_at<S: AsRef<str>>(lines: &[S], i: usize) -> Option<&str> { lines.get(i).map(AsRef::as_ref) }
 
-trait LineSource {
-    fn line_count(&self) -> usize;
-    fn get_line(&self, i: usize) -> Option<&str>;
-}
-
-impl LineSource for Source<'_> {
-    fn line_count(&self) -> usize { self.len() }
-    fn get_line(&self, i: usize) -> Option<&str> { self.get(i) }
-}
-
-impl LineSource for &[String] {
-    fn line_count(&self) -> usize { self.len() }
-    fn get_line(&self, i: usize) -> Option<&str> { self.get(i).map(String::as_str) }
-}
-
-fn parse_link_ref_at(lines: &dyn LineSource, i: usize) -> Option<(String, LinkRef, usize)> {
-    let line = lines.get_line(i)?;
+fn parse_link_ref_at<S: AsRef<str>>(lines: &[S], i: usize) -> Option<(String, LinkRef, usize)> {
+    let line = line_at(lines, i)?;
     if indent(line) > 3 { return None; }
     let t = line.trim_start();
     if !t.starts_with('[') || t.starts_with("[^") { return None; }
     let (label, mut rest, mut next) = scan_link_ref_label(lines, i)?;
     if label.trim().is_empty() { return None; }
-    while rest.is_empty() && next < lines.line_count() {
-        if lines.get_line(next)?.trim().is_empty() { return None; }
-        rest = lines.get_line(next)?.trim_start().to_string();
+    if rest.is_empty() {
+        rest = line_at(lines, next)?.trim_start().to_string();
         next += 1;
     }
-    if rest.is_empty() { return None; }
     let (url, used) = scan_link_ref_destination(&rest)?;
-    let mut title = None;
-    let mut attrs = Attr::default();
     let raw_tail = &rest[used..];
-    if !raw_tail.is_empty() && !raw_tail.chars().next().map(char::is_whitespace).unwrap_or(false) { return None; }
+    if !raw_tail.is_empty() && !raw_tail.starts_with(char::is_whitespace) { return None; }
     let tail = raw_tail.trim_start();
-    if starts_definition_title(tail) {
-        let (parsed, attr_tail, used_next) = scan_link_ref_title_lines(tail.to_string(), lines, next)?;
-        title = Some(parsed);
-        attrs = parse_link_ref_attrs(&attr_tail)?;
-        next = used_next;
-    } else if !tail.trim().is_empty() { attrs = parse_link_ref_attrs(tail)?; }
-    else if next < lines.line_count() && !lines.get_line(next)?.trim().is_empty() {
-        let candidate = lines.get_line(next)?.trim_start();
-        if starts_definition_title(candidate) && let Some((parsed, attr_tail, used_next)) = scan_link_ref_title_lines(candidate.to_string(), lines, next + 1)
-            && let Some(parsed_attrs) = parse_link_ref_attrs(&attr_tail) {
-                title = Some(parsed);
-                attrs = parsed_attrs;
-                next = used_next;
-            }
-    }
+    let titled = |src: &str, next| {
+        let (title, tail, next) = scan_link_ref_title(src, lines, next)?;
+        Some((Some(title), parse_link_ref_attrs(&tail)?, next))
+    };
+    let (title, attrs, next) = if starts_definition_title(tail) { titled(tail, next)? }
+    else if !tail.is_empty() { (None, parse_link_ref_attrs(tail)?, next) } else {
+        // A title on its own line is optional: if it isn't valid, it starts a paragraph instead.
+        line_at(lines, next).filter(|line| starts_definition_title(line)).and_then(|line| titled(line, next + 1)).unwrap_or((None, Attr::default(), next))
+    };
     Some((label, LinkRef { url, title, attrs }, next))
 }
 
@@ -1696,8 +1666,8 @@ fn parse_link_ref_attrs(tail: &str) -> Option<Attr> {
     tail[used..].trim().is_empty().then_some(attrs)
 }
 
-fn scan_link_ref_label(lines: &dyn LineSource, i: usize) -> Option<(String, String, usize)> {
-    let mut line = lines.get_line(i)?.trim_start();
+fn scan_link_ref_label<S: AsRef<str>>(lines: &[S], i: usize) -> Option<(String, String, usize)> {
+    let mut line = line_at(lines, i)?.trim_start();
     let mut label = String::new();
     line = line.strip_prefix('[')?;
     let mut next = i + 1;
@@ -1725,9 +1695,9 @@ fn scan_link_ref_label(lines: &dyn LineSource, i: usize) -> Option<(String, Stri
             }
             if !valid_link_label(&label, true) { return None; }
         }
-        if next >= lines.line_count() || lines.get_line(next)?.trim().is_empty() { return None; }
+        line = line_at(lines, next)?.trim_start();
+        if line.is_empty() { return None; }
         label.push('\n');
-        line = lines.get_line(next)?.trim_start();
         next += 1;
     }
 }
@@ -1766,54 +1736,25 @@ fn scan_link_ref_destination(s: &str) -> Option<(String, usize)> {
 
 fn starts_definition_title(s: &str) -> bool { matches!(s.trim_start().chars().next(), Some('"') | Some('\'') | Some('(')) }
 
-fn has_closing_definition_title(s: &str) -> bool {
-    let s = s.trim_start();
-    let Some(open) = s.chars().next() else { return false };
-    let close = match open { '"' => '"', '\'' => '\'', '(' => ')', _ => return false };
-    let mut esc = false;
-    for ch in s[open.len_utf8()..].chars() { if esc { esc = false; } else if ch == '\\' { esc = true; } else if ch == close { return true; } }
-    false
-}
-
-fn scan_link_ref_title_lines(mut title_src: String, lines: &dyn LineSource, mut next: usize) -> Option<(String, String, usize)> {
-    while !has_closing_definition_title(&title_src) && next < lines.line_count() {
-        if lines.get_line(next)?.trim().is_empty() { return None; }
-        title_src.push('\n');
-        title_src.push_str(lines.get_line(next)?.trim_end());
+/// Scan a quoted title that may continue over later lines, starting at `lines[next]`. Returns the title, the rest of its last line and the line after it.
+fn scan_link_ref_title<S: AsRef<str>>(src: &str, lines: &[S], mut next: usize) -> Option<(String, String, usize)> {
+    let mut rest = src.trim_start();
+    let open = rest.chars().next()?;
+    let close = match open { '"' => '"', '\'' => '\'', '(' => ')', _ => return None };
+    rest = &rest[open.len_utf8()..];
+    let mut title = String::new();
+    loop {
+        let mut chars = rest.char_indices().peekable();
+        while let Some((i, ch)) = chars.next() {
+            if ch == close { return Some((decode_entities(&title), rest[i + ch.len_utf8()..].to_string(), next)); }
+            let escaped = if ch == '\\' { chars.next_if(|(_, c)| c.is_ascii_punctuation()) } else { None };
+            title.push(escaped.map_or(ch, |(_, c)| c));
+        }
+        rest = line_at(lines, next)?.trim_end();
+        if rest.is_empty() { return None; }
+        title.push('\n');
         next += 1;
     }
-    let (title, used) = scan_link_ref_title(&title_src)?;
-    Some((decode_entities(&title), title_src[used..].to_string(), next))
-}
-
-fn scan_link_ref_title(s: &str) -> Option<(String, usize)> {
-    let s = s.trim_start();
-    let open = s.chars().next()?;
-    let close = match open { '"' => '"', '\'' => '\'', '(' => ')', _ => return None };
-    let mut out = String::new();
-    let mut esc = false;
-    let mut i = open.len_utf8();
-    while i < s.len() {
-        let ch = s[i..].chars().next().unwrap();
-        if esc {
-            if ch.is_ascii_punctuation() { out.push(ch); } else {
-                out.push('\\');
-                out.push(ch);
-            }
-            esc = false;
-            i += ch.len_utf8();
-            continue;
-        }
-        if ch == '\\' {
-            esc = true;
-            i += 1;
-            continue;
-        }
-        if ch == close { return Some((out, i + ch.len_utf8())); }
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    None
 }
 
 fn footnote_start(line: &str) -> Option<(String, String)> {

@@ -64,6 +64,11 @@ def test_inline_angle_without_close_is_linear():
     html = _near_linear(lambda n: "<a " * n, 1_200)
     assert "&lt;a" in html
 
+def test_unclosed_definition_title_is_linear():
+    html = _near_linear(lambda n: '[a]: b "\n' + "word\n" * n, 2_000)
+    assert "[a]: b" in html
+
+
 @pytest.mark.slow
 def test_deep_marker_chains_do_not_crash():
     """Uncapped container markers must not overflow the native stack.

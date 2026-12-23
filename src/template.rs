@@ -1,6 +1,7 @@
 use crate::scan::{Balance, balanced_end};
 use crate::{TemplateDelimiter, TemplateForm};
 
+use crate::ast::Operation;
 /// A token's classified kind. `Unknown` is a fact (unregistered sigil, empty body, or sigil without a name), not an error: policy lives in the engine.
 pub use crate::ast::TokenKind;
 
@@ -8,7 +9,9 @@ pub use crate::ast::TokenKind;
 pub(crate) struct TemplateToken { pub syntax: String, pub source: String, pub body: String, pub kind: TokenKind, pub name: String, pub form: TemplateForm }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct HtmlToken { pub start: usize, pub end: usize, pub syntax: String, pub body: String, pub kind: TokenKind, pub name: String, pub row: bool }
+pub(crate) struct HtmlToken { pub start: usize, pub end: usize, pub token: TemplateToken, pub row: bool }
+
+impl From<TemplateToken> for Operation { fn from(t: TemplateToken) -> Self { Operation::token(t.syntax, t.body, t.kind, t.name) } }
 
 pub(crate) fn token_at(src: &str, start: usize, delimiters: &[TemplateDelimiter], block: bool) -> Option<(TemplateToken, usize)> {
     delimiters.iter().filter(|d| !d.open.is_empty() && !d.close.is_empty())
@@ -68,7 +71,7 @@ pub(crate) fn html_tokens(src: &str, delimiters: &[TemplateDelimiter]) -> Vec<Ht
             continue;
         }
         if let Some((token, end)) = token_at(src, i, delimiters, false) {
-            out.push(HtmlToken { start: i, end, syntax: token.syntax, body: token.body, kind: token.kind, name: token.name, row });
+            out.push(HtmlToken { start: i, end, token, row });
             i = end;
             continue;
         }

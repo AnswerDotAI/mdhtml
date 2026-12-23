@@ -3,7 +3,7 @@ members = ["py", "wasm", "xtask"]
 default-members = [".", "py"]
 
 [workspace.package]
-version = "0.1.63"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.91"
 license = "Apache-2.0"
@@ -67,7 +67,7 @@ dom = ["dep:fast5ever"]
 
 [dependencies]
 base64 = ">=0.23"
-fast5ever = { version = ">=0.1.7", optional = true }
+fast5ever = { version = ">=0.2.0", optional = true }
 
 [lints]
 workspace = true
