@@ -19,12 +19,23 @@ fn lowers_core_wikitext_structure() {
 }
 
 #[test]
+fn list_items_can_skip_levels() {
+    let html = wiki2mdhtml("** deep\n* next\n*** deeper\n* last");
+    for text in ["deep", "next", "deeper", "last"] { assert!(html.contains(text), "{html}"); }
+    let html = wiki2mdhtml(":* one\n:* two").replace('\n', "");
+    assert!(html.starts_with("<blockquote><ul><li>one</li><li>two</li></ul></blockquote>"), "{html}");
+    let html = wiki2mdhtml(":: twice").replace('\n', "");
+    assert!(html.starts_with("<blockquote><blockquote><p>twice</p>"), "{html}");
+}
+
+#[test]
 fn templates_are_semantic_instructions() {
-    let html = wiki2mdhtml("Distance: {{convert|12|km|abbr=on}}; {{{label|unknown}}}; {{#if:x|yes|no}}.");
+    let html = wiki2mdhtml("Distance: {{convert|12|km|abbr=on}}; {{{label|unknown}}}; {{#if:x|yes|no}}; {{a|{{b=c}} d=e}}.");
     assert!(html.contains("<template data-op=\"mediawiki:transclude\" data-name=\"convert\">"), "{html}");
     assert!(html.contains("<div data-arg>12</div><div data-arg>km</div><div data-arg data-name=\"abbr\">on</div>"), "{html}");
     assert!(html.contains("<template data-op=\"mediawiki:parameter\" data-name=\"label\">"), "{html}");
     assert!(html.contains("<template data-op=\"mediawiki:function\" data-name=\"if\">"), "{html}");
+    assert!(html.contains("<div data-arg data-name=\"{{b=c}} d\">e</div>"), "{html}");
 }
 #[test]
 fn comments_are_not_content_or_template_names() {
@@ -56,6 +67,9 @@ fn simple_tables_lower_and_structural_expansion_falls_back() {
     assert!(html.contains("<table class=\"wikitable\">"), "{html}");
     assert!(html.contains("<th>Name</th><th>Value</th>"), "{html}");
     assert!(html.contains("<td>a</td><td><span class=\"math inline\">x-y</span></td>"), "{html}");
+
+    let cited = wiki2md(&source.replace("| 2", "| 2<ref>{{cite web|url=x}}</ref>"));
+    assert!(cited.contains("| b | 2[^__note1] |"), "{cited}");
 
     let raw = wiki2mdhtml("{|\n! a {{!}} b\n|}");
     assert!(raw.contains("data-format=\"wikitext\""), "{raw}");

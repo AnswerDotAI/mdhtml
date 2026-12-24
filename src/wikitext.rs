@@ -20,9 +20,7 @@ fn html_list_item(line: &str) -> Option<&str> {
 
 fn html_block_name(line: &str) -> Option<&'static str> {
     let line = line.trim_start();
-    ["div", "center", "table"].into_iter().find(|name| {
-        starts_ascii_case(line, &format!("<{name}")) && line.as_bytes().get(name.len() + 1).is_some_and(|byte| matches!(byte, b' ' | b'\t' | b'>' | b'/'))
-    })
+    ["div", "center", "table"].into_iter().find(|name| starts_tag(line, name))
 }
 
 fn html_block_end(lines: &[&str], start: usize, name: &str) -> usize {
@@ -45,7 +43,7 @@ fn heading(line: &str) -> Option<(usize, &str)> {
     (open > 0 && open == close && open <= 6 && trimmed.len() > open * 2).then(|| (open, &trimmed[open..trimmed.len() - close]))
 }
 
-fn cell_attr(cell: &str) -> bool { split_top(cell, "|").first().is_some_and(|first| first.contains('=') && cell.contains('|')) }
+fn cell_attr(cell: &str) -> bool { balanced(cell, 0, "|").is_some_and(|at| cell[..at].contains('=')) }
 
 fn structural_template(text: &str) -> bool { text.contains("{{!") || text.contains("{{pipe") }
 
@@ -62,16 +60,10 @@ fn balanced(src: &str, start: usize, close: &str) -> Option<usize> {
 
 fn split_top<'a>(src: &'a str, separator: &str) -> Vec<&'a str> {
     let mut out = Vec::new();
-    let mut nesting = Nesting::default();
     let mut start = 0;
-    let mut at = 0;
-    while at < src.len() {
-        let rest = &src[at..];
-        if nesting.top() && rest.starts_with(separator) {
-            out.push(&src[start..at]);
-            at += separator.len();
-            start = at;
-        } else { at += nesting.advance(rest).unwrap(); }
+    while let Some(at) = balanced(src, start, separator) {
+        out.push(&src[start..at]);
+        start = at + separator.len();
     }
     out.push(&src[start..]);
     out
@@ -97,8 +89,7 @@ impl Nesting {
 }
 
 fn named_arg(arg: &str) -> (Option<&str>, &str) {
-    let parts = split_top(arg, "=");
-    if parts.len() > 1 && !parts[0].trim().is_empty() { (Some(parts[0].trim()), &arg[arg.find('=').unwrap() + 1..]) } else { (None, arg) }
+    match balanced(arg, 0, "=") { Some(at) if !arg[..at].trim().is_empty() => (Some(arg[..at].trim()), &arg[at + 1..]), _ => (None, arg) }
 }
 
 fn link_target(target: &str) -> String {
@@ -121,11 +112,9 @@ fn ref_len(src: &str) -> usize {
 
 fn ref_tag(src: &str) -> bool { starts_tag(src, "ref") }
 
-fn starts_tag(src: &str, name: &str) -> bool {
-    src.strip_prefix('<').is_some_and(|src| {
-        starts_ascii_case(src, name) && src.as_bytes().get(name.len()).is_some_and(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>'))
-    })
-}
+fn starts_tag(src: &str, name: &str) -> bool { src.strip_prefix('<').is_some_and(|src| starts_ascii_case(src, name) && tag_boundary(src, name.len())) }
+
+fn tag_boundary(src: &str, at: usize) -> bool { src.as_bytes().get(at).is_some_and(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')) }
 
 fn tagged_len(src: &str, tag: &str) -> Option<usize> {
     let open = src.find('>')?;
@@ -157,89 +146,88 @@ mod document {
     use super::*;
     use crate::ast::TableEntry;
     use crate::{Align, Attr, Block, DefinitionItem, DefinitionTerm, Footnote, Inline, ListItem, Operation, OperationArg, TableCellData, TableRowData, entity};
-
-    #[derive(Clone, Default)]
-    struct Context { footnotes: Vec<Footnote> }
+    use std::iter::Peekable;
 
     pub fn parse(src: &str) -> Document {
         let normalized = src.replace("\r\n", "\n").replace('\r', "\n");
         let lines = logical_lines(&normalized);
         let mut blocks = Vec::new();
         let mut para = Vec::new();
-        let mut context = Context::default();
+        let mut notes = Vec::new();
         let mut at = 0;
         while at < lines.len() {
             let line = lines[at];
             if line.trim().is_empty() {
-                flush_para(&mut blocks, &mut para, &mut context);
+                flush_para(&mut blocks, &mut para, &mut notes);
                 at += 1;
                 continue;
             }
             if line.trim_start().starts_with("{|") {
-                flush_para(&mut blocks, &mut para, &mut context);
+                flush_para(&mut blocks, &mut para, &mut notes);
                 let end = lines[at..].iter().position(|line| line.trim_start().starts_with("|}"));
                 let Some(end) = end else { blocks.push(raw(&lines[at..].join("\n"))); break; };
                 let table = &lines[at..=at + end];
-                let mut trial = context.clone();
-                if let Some(block) = table_block(table, &mut trial) {
-                    context = trial;
-                    blocks.push(block);
-                } else { blocks.push(paragraph(inlines(&table.join("\n"), &mut context))); }
+                let known = notes.len();
+                blocks.push(table_block(table, &mut notes).unwrap_or_else(|| {
+                    notes.truncate(known);
+                    paragraph(inlines(&table.join("\n"), &mut notes))
+                }));
                 at += end + 1;
                 continue;
             }
             if html_open(line.trim()).is_some_and(|(name, _, _, closed)| name == "blockquote" && !closed) {
-                flush_para(&mut blocks, &mut para, &mut context);
+                flush_para(&mut blocks, &mut para, &mut notes);
                 let end = lines[at + 1..].iter().position(|line| line.trim().eq_ignore_ascii_case("</blockquote>"));
                 let Some(end) = end else { blocks.push(raw(&lines[at..].join("\n"))); break; };
                 let end = at + end + 1;
-                blocks.push(blockquote(line, &lines[at + 1..end], &mut context).unwrap_or_else(|| raw(&lines[at..=end].join("\n"))));
+                blocks.push(blockquote(line, &lines[at + 1..end], &mut notes).unwrap_or_else(|| raw(&lines[at..=end].join("\n"))));
                 at = end + 1;
                 continue;
             }
             if let Some(name) = html_block_name(line) {
-                flush_para(&mut blocks, &mut para, &mut context);
+                flush_para(&mut blocks, &mut para, &mut notes);
                 let end = html_block_end(&lines, at, name);
                 blocks.push(raw(&lines[at..=end].join("\n")));
                 at = end + 1;
                 continue;
             }
             if let Some((level, text)) = heading(line) {
-                flush_para(&mut blocks, &mut para, &mut context);
-                blocks.push(Block::Heading { level: level as u8, attrs: Attr::default(), children: inlines(text.trim(), &mut context), number: None });
+                flush_para(&mut blocks, &mut para, &mut notes);
+                blocks.push(Block::Heading { level: level as u8, attrs: Attr::default(), children: inlines(text.trim(), &mut notes), number: None });
             } else if html_list_item(line).is_some() {
-                flush_para(&mut blocks, &mut para, &mut context);
+                flush_para(&mut blocks, &mut para, &mut notes);
                 let start = at;
                 while at < lines.len() && html_list_item(lines[at]).is_some() { at += 1; }
-                let items = lines[start..at].iter().map(|line| ListItem { attrs: Attr::default(), checked: None,
-                        blocks: vec![paragraph(inlines(html_list_item(line).unwrap(), &mut context))] }).collect();
+                let items = lines[start..at].iter()
+                    .map(|line| ListItem { attrs: Attr::default(), checked: None, blocks: vec![paragraph(inlines(html_list_item(line).unwrap(), &mut notes))] })
+                    .collect();
                 blocks.push(Block::List { attrs: Attr::default(), ordered: false, start: 1, tight: true, items });
                 continue;
             } else if line.starts_with(' ') {
-                flush_para(&mut blocks, &mut para, &mut context);
+                flush_para(&mut blocks, &mut para, &mut notes);
                 let start = at;
                 while at + 1 < lines.len() && lines[at + 1].starts_with(' ') { at += 1; }
                 let text = lines[start..=at].iter().map(|line| &line[1..]).collect::<Vec<_>>().join("\n");
                 blocks.push(Block::CodeBlock { attrs: Attr::default(), lang: None, text });
             } else if list_prefix(line).is_some() {
-                flush_para(&mut blocks, &mut para, &mut context);
+                flush_para(&mut blocks, &mut para, &mut notes);
                 let start = at;
                 while at < lines.len() && list_prefix(lines[at]).is_some() { at += 1; }
-                blocks.extend(list_blocks(&lines[start..at], &mut context));
+                blocks.extend(list_blocks(&lines[start..at], &mut notes));
                 continue;
             } else if line.trim().chars().all(|ch| ch == '-') && line.trim().len() >= 4 {
-                flush_para(&mut blocks, &mut para, &mut context);
+                flush_para(&mut blocks, &mut para, &mut notes);
                 blocks.push(Block::ThematicBreak { attrs: Attr::default() });
             } else if is_block_extension(line) {
-                flush_para(&mut blocks, &mut para, &mut context);
+                flush_para(&mut blocks, &mut para, &mut notes);
                 let (end, text) = extension_block(&lines, at);
                 blocks.push(raw(&text));
                 at = end;
             } else { para.push(line); }
             at += 1;
         }
-        flush_para(&mut blocks, &mut para, &mut context);
-        Document { blocks, footnotes: context.footnotes, ..Document::default() }
+        flush_para(&mut blocks, &mut para, &mut notes);
+        Document { blocks, footnotes: notes, ..Document::default() }
     }
 
     fn paragraph(children: Vec<Inline>) -> Block { Block::Paragraph { attrs: Attr::default(), children } }
@@ -271,24 +259,24 @@ mod document {
 
     fn raw(text: &str) -> Block { Block::Raw { format: "wikitext".into(), text: text.into() } }
 
-    fn blockquote(opening: &str, lines: &[&str], context: &mut Context) -> Option<Block> {
+    fn blockquote(opening: &str, lines: &[&str], notes: &mut Vec<Footnote>) -> Option<Block> {
         let (_, attrs, _, _) = html_open(opening.trim())?;
         let mut children = Vec::new();
-        let mut paragraph = Vec::new();
+        let mut text = Vec::new();
         for line in lines.iter().copied().chain(std::iter::once("")) {
             if line.trim().is_empty() {
-                if !paragraph.is_empty() {
-                    children.push(Block::Paragraph { attrs: Attr::default(), children: inlines(&paragraph.join("\n"), context) });
-                    paragraph.clear();
+                if !text.is_empty() {
+                    children.push(paragraph(inlines(&text.join("\n"), notes)));
+                    text.clear();
                 }
-            } else { paragraph.push(line.strip_prefix(' ').unwrap_or(line)); }
+            } else { text.push(line.strip_prefix(' ').unwrap_or(line)); }
         }
         Some(Block::BlockQuote { attrs, children })
     }
 
-    fn flush_para(blocks: &mut Vec<Block>, lines: &mut Vec<&str>, context: &mut Context) {
+    fn flush_para(blocks: &mut Vec<Block>, lines: &mut Vec<&str>, notes: &mut Vec<Footnote>) {
         if !lines.is_empty() {
-            let children = inlines(&lines.join("\n"), context);
+            let children = inlines(&lines.join("\n"), notes);
             if let [Inline::Math { attrs, display: true, tex }] = children.as_slice() {
                 blocks.push(Block::Math { attrs: attrs.clone(), tex: tex.clone(), number: None });
             } else { blocks.push(paragraph(children)); }
@@ -301,60 +289,48 @@ mod document {
         (len > 0).then(|| &line[..len])
     }
 
-    #[derive(Clone)]
+    /// One list line: its run of markers, one for each level, and the text after them.
     struct WikiItem<'a> { markers: &'a [u8], body: &'a str }
 
-    fn list_blocks(lines: &[&str], context: &mut Context) -> Vec<Block> {
+    fn list_blocks(lines: &[&str], notes: &mut Vec<Footnote>) -> Vec<Block> {
         let items: Vec<_> = lines.iter().map(|line| {
             let prefix = list_prefix(line).unwrap();
             WikiItem { markers: prefix.as_bytes(), body: line[prefix.len()..].trim_start() }
         }).collect();
-        let mut at = 0;
-        list_level(&items, &mut at, 0, context)
+        list_level(&mut items.into_iter().peekable(), 0, notes)
     }
 
-    fn list_level(items: &[WikiItem<'_>], at: &mut usize, depth: usize, context: &mut Context) -> Vec<Block> {
+    /// The blocks of each item in a run with the same marker at `depth`. An item that skips levels has nested content but no text of its own.
+    fn list_items<'a>(items: &mut Peekable<impl Iterator<Item = WikiItem<'a>>>, depth: usize, notes: &mut Vec<Footnote>) -> Vec<Vec<Block>> {
+        let marker = items.peek().unwrap().markers[depth];
+        let mut run = Vec::new();
+        while items.peek().is_some_and(|item| item.markers.get(depth) == Some(&marker)) {
+            let text = items.next_if(|item| item.markers.len() == depth + 1).map(|item| paragraph(inlines(item.body, notes)));
+            run.push(text.into_iter().chain(list_level(items, depth + 1, notes)).collect());
+        }
+        run
+    }
+
+    fn list_level<'a>(items: &mut Peekable<impl Iterator<Item = WikiItem<'a>>>, depth: usize, notes: &mut Vec<Footnote>) -> Vec<Block> {
+        let attrs = Attr::default;
         let mut blocks = Vec::new();
-        while *at < items.len() && items[*at].markers.len() > depth {
-            let marker = items[*at].markers[depth];
-            if marker == b';' {
-                let term = inlines(items[*at].body, context);
-                *at += 1;
-                let mut definitions = Vec::new();
-                while *at < items.len() && items[*at].markers.len() == depth + 1 && items[*at].markers[depth] == b':' {
-                    definitions.push(Block::prose(inlines(items[*at].body, context)));
-                    *at += 1;
+        while let Some(&marker) = items.peek().and_then(|item| item.markers.get(depth)) {
+            blocks.push(match marker {
+                b';' => {
+                    let terms = vec![DefinitionTerm { attrs: attrs(), inlines: inlines(items.next().unwrap().body, notes) }];
+                    let next = || items.next_if(|item| item.markers.len() == depth + 1 && item.markers[depth] == b':');
+                    let definitions = std::iter::from_fn(next).map(|item| Block::prose(inlines(item.body, notes))).collect();
+                    Block::DefinitionList { attrs: attrs(), items: vec![DefinitionItem { terms, definitions }] }
                 }
-                blocks.push(Block::DefinitionList { attrs: Attr::default(),
-                    items: vec![DefinitionItem { terms: vec![DefinitionTerm { attrs: Attr::default(), inlines: term }], definitions }] });
-                continue;
-            }
-            if marker == b':' {
-                if let Some((tex, suffix)) = display_math_parts(items[*at].body) {
-                    blocks.push(Block::Math { attrs: Attr::default(), tex: format!("{tex}{suffix}"), number: None });
-                    *at += 1;
-                    continue;
+                b':' => match items.peek().filter(|item| item.markers.len() == depth + 1).and_then(|item| display_math_parts(item.body)) {
+                    Some((tex, suffix)) => { items.next(); Block::Math { attrs: attrs(), tex: format!("{tex}{suffix}"), number: None } }
+                    None => Block::BlockQuote { attrs: attrs(), children: list_items(items, depth, notes).concat() },
+                },
+                _ => {
+                    let items = list_items(items, depth, notes).into_iter().map(|blocks| ListItem { attrs: attrs(), checked: None, blocks }).collect();
+                    Block::List { attrs: attrs(), ordered: marker == b'#', start: 1, tight: true, items }
                 }
-                let mut children = Vec::new();
-                while *at < items.len() && items[*at].markers.len() > depth && items[*at].markers[depth] == b':' {
-                    children.push(paragraph(inlines(items[*at].body, context)));
-                    *at += 1;
-                    if *at < items.len() && items[*at].markers.len() > depth + 1 { children.extend(list_level(items, at, depth + 1, context)); }
-                }
-                blocks.push(Block::BlockQuote { attrs: Attr::default(), children });
-                continue;
-            }
-            let ordered = marker == b'#';
-            let mut list_items = Vec::new();
-            while *at < items.len() && items[*at].markers.len() > depth && items[*at].markers[depth] == marker {
-                if items[*at].markers.len() != depth + 1 { break; }
-                let mut children = vec![paragraph(inlines(items[*at].body, context))];
-                *at += 1;
-                if *at < items.len() && items[*at].markers.len() > depth + 1 { children.extend(list_level(items, at, depth + 1, context)); }
-                list_items.push(ListItem { attrs: Attr::default(), checked: None, blocks: children });
-            }
-            if list_items.is_empty() { break; }
-            blocks.push(Block::List { attrs: Attr::default(), ordered, start: 1, tight: true, items: list_items });
+            });
         }
         blocks
     }
@@ -367,7 +343,7 @@ mod document {
         suffix.trim().chars().all(|ch| ch.is_ascii_punctuation()).then(|| (&src[open + 1..end], suffix))
     }
 
-    fn table_block(lines: &[&str], context: &mut Context) -> Option<Block> {
+    fn table_block(lines: &[&str], notes: &mut Vec<Footnote>) -> Option<Block> {
         let attrs = lines.first()?.trim_start().strip_prefix("{|")?.trim();
         if !attrs.is_empty() && !attrs.split_whitespace().all(|part| part == "class=\"wikitable\"" || part == "class=wikitable") { return None; }
         let mut rows: Vec<(bool, Vec<Vec<Inline>>)> = Vec::new();
@@ -382,7 +358,7 @@ mod document {
             }
             if let Some(text) = line.strip_prefix("|+") {
                 if !caption.is_empty() { return None; }
-                caption = inlines(text.trim(), context);
+                caption = inlines(text.trim(), notes);
                 continue;
             }
             let (head, text, separator) = if let Some(text) = line.strip_prefix('!') { (true, text, "!!") } else { (false, line.strip_prefix('|')?, "||") };
@@ -390,7 +366,7 @@ mod document {
             let mut cells = Vec::new();
             for cell in split_top(text, separator) {
                 if cell_attr(cell) { return None; }
-                cells.push(inlines(cell.trim(), context));
+                cells.push(inlines(cell.trim(), notes));
             }
             if let Some((row_head, row_cells)) = &mut row {
                 if *row_head != head { return None; }
@@ -418,120 +394,96 @@ mod document {
         }
     }
 
-    fn inlines(src: &str, context: &mut Context) -> Vec<Inline> {
+    fn inlines(src: &str, notes: &mut Vec<Footnote>) -> Vec<Inline> {
         let mut out = Vec::new();
         let mut at = 0;
         while at < src.len() {
             let rest = &src[at..];
-            if rest.starts_with("<!--") {
-                let len = rest.find("-->").map_or(rest.len(), |end| end + 3);
-                at += len;
-            } else if ref_tag(rest) {
-                let len = ref_len(rest);
-                if let Some(reference) = reference(&rest[..len], context) { out.push(reference) }
-                else { out.push(Inline::Raw { format: "wikitext".into(), text: rest[..len].into() }) }
-                at += len;
-            } else if starts_ascii_case(rest, "<nowiki>") {
-                if let Some(end) = find_ascii_case(rest, "</nowiki>") {
-                    push_text(&mut out, &rest[8..end]);
-                    at += end + 9;
-                } else { out.push(Inline::Raw { format: "wikitext".into(), text: rest.into() }); break; }
-            } else if starts_ascii_case(rest, "<math") {
-                let open = rest.find('>');
-                let close = open.and_then(|open| find_ascii_case(&rest[open + 1..], "</math>").map(|end| (open, open + 1 + end)));
-                if let Some((open, end)) = close {
-                    let display = rest[..open].split_whitespace()
-                        .any(|part| matches!(part.to_ascii_lowercase().as_str(), "display=block" | "display='block'" | "display=\"block\""));
-                    out.push(Inline::Math { attrs: Attr::default(), display, tex: rest[open + 1..end].to_string() });
-                    at += end + 7;
-                } else { out.push(Inline::Raw { format: "wikitext".into(), text: rest.into() }); break; }
-            } else if rest.starts_with("{{{") {
-                if let Some(end) = balanced(rest, 3, "}}}") {
-                    out.push(operation("parameter", &rest[3..end], &rest[..end + 3], context));
-                    at += end + 3;
-                } else { out.push(Inline::Raw { format: "wikitext".into(), text: rest.into() }); break; }
-            } else if rest.starts_with("{{") {
-                if let Some(end) = balanced(rest, 2, "}}") {
-                    out.push(operation("template", &rest[2..end], &rest[..end + 2], context));
-                    at += end + 2;
-                } else { out.push(Inline::Raw { format: "wikitext".into(), text: rest.into() }); break; }
-            } else if rest.starts_with("[[") {
-                if let Some(end) = balanced(rest, 2, "]]") {
-                    if let Some(link) = wikilink_node(&rest[2..end], &rest[..end + 2], context) { out.push(link) }
-                    at += end + 2;
-                } else { out.push(Inline::Raw { format: "wikitext".into(), text: rest.into() }); break; }
-            } else if rest.starts_with('[') && ["http://", "https://", "mailto:"].iter().any(|prefix| rest[1..].starts_with(prefix)) {
-                if let Some(end) = rest.find(']') {
-                    out.push(external_link_node(&rest[1..end], context));
-                    at += end + 1;
-                } else {
-                    push_text(&mut out, "[");
-                    at += 1;
-                }
-            } else if let Some(inner) = rest.strip_prefix("'''''") {
-                if let Some(end) = inner.find("'''''") {
-                    out.push(Inline::Strong { attrs: Attr::default(),
-                        children: vec![Inline::Emph { attrs: Attr::default(), children: inlines(&inner[..end], context) }] });
-                    at += end + 10;
-                } else {
-                    push_text(&mut out, "'");
-                    at += 1;
-                }
-            } else if let Some(inner) = rest.strip_prefix("'''") {
-                if let Some(end) = inner.find("'''") {
-                    out.push(Inline::Strong { attrs: Attr::default(), children: inlines(&inner[..end], context) });
-                    at += end + 6;
-                } else {
-                    push_text(&mut out, "'");
-                    at += 1;
-                }
-            } else if let Some(inner) = rest.strip_prefix("''") {
-                if let Some(end) = inner.find("''") {
-                    out.push(Inline::Emph { attrs: Attr::default(), children: inlines(&inner[..end], context) });
-                    at += end + 4;
-                } else {
-                    push_text(&mut out, "'");
-                    at += 1;
-                }
-            } else if let Some(len) = behavior_switch(rest) {
-                let mut attrs = Attr::default();
-                attrs.set_pair("data-mediawiki-behavior", &rest[2..len - 2]);
-                out.push(Inline::Span { attrs, children: Vec::new() });
-                at += len;
-            } else if rest.starts_with('<') {
-                if let Some((item, len)) = html_inline(rest, context) {
-                    out.push(item);
-                    at += len;
-                } else if let Some(end) = rest.find('>') {
-                    out.push(Inline::Raw { format: "html".into(), text: rest[..=end].to_string() });
-                    at += end + 1;
-                } else {
-                    push_text(&mut out, "<");
-                    at += 1;
-                }
-            } else {
-                let next = rest.char_indices().skip(1).find(|(_, ch)| matches!(ch, '<' | '{' | '[' | '\'')).map_or(src.len(), |(offset, _)| at + offset);
-                push_text(&mut out, &src[at..next]);
-                at = next;
-            }
+            at += construct(rest, &mut out, notes).unwrap_or_else(|| {
+                let len = rest.char_indices().skip(1).find(|(_, ch)| matches!(ch, '<' | '{' | '[' | '\'')).map_or(rest.len(), |(at, _)| at);
+                push_text(&mut out, &rest[..len]);
+                len
+            });
         }
         out
     }
 
-    fn html_inline(src: &str, context: &mut Context) -> Option<(Inline, usize)> {
+    /// Append the construct that `src` starts with and return its length, or `None` for plain text. An unclosed construct takes all of `src`, as raw wikitext.
+    fn construct(src: &str, out: &mut Vec<Inline>, notes: &mut Vec<Footnote>) -> Option<usize> {
+        let raw = |out: &mut Vec<Inline>, format: &str, len| {
+            out.push(Inline::Raw { format: format.into(), text: src[..len].into() });
+            Some(len)
+        };
+        if src.starts_with("<!--") { return Some(src.find("-->").map_or(src.len(), |end| end + 3)); }
+        if ref_tag(src) {
+            let len = ref_len(src);
+            let Some(reference) = reference(&src[..len], notes) else { return raw(out, "wikitext", len) };
+            out.push(reference);
+            return Some(len);
+        }
+        if starts_ascii_case(src, "<nowiki>") {
+            let Some(end) = find_ascii_case(src, "</nowiki>") else { return raw(out, "wikitext", src.len()) };
+            push_text(out, &src[8..end]);
+            return Some(end + 9);
+        }
+        if starts_ascii_case(src, "<math") {
+            let body = src.find('>').and_then(|open| find_ascii_case(&src[open + 1..], "</math>").map(|len| open + 1..open + 1 + len));
+            let Some(body) = body else { return raw(out, "wikitext", src.len()) };
+            let display = src[..body.start - 1].split_whitespace()
+                .any(|part| matches!(part.to_ascii_lowercase().as_str(), "display=block" | "display='block'" | "display=\"block\""));
+            out.push(Inline::Math { attrs: Attr::default(), display, tex: src[body.clone()].to_string() });
+            return Some(body.end + 7);
+        }
+        for (open, close) in [("{{{", "}}}"), ("{{", "}}"), ("[[", "]]")] {
+            if !src.starts_with(open) { continue; }
+            let Some(end) = balanced(src, open.len(), close) else { return raw(out, "wikitext", src.len()) };
+            let len = end + close.len();
+            let (body, source) = (&src[open.len()..end], &src[..len]);
+            out.push(match open {
+                "{{{" => operation("parameter", body, source, notes), "{{" => operation("template", body, source, notes),
+                _ => wikilink_node(body, source, notes)
+            });
+            return Some(len);
+        }
+        if src.starts_with('[') && ["http://", "https://", "mailto:"].iter().any(|prefix| src[1..].starts_with(prefix)) {
+            let end = src.find(']')?;
+            out.push(external_link_node(&src[1..end], notes));
+            return Some(end + 1);
+        }
+        for quotes in ["'''''", "'''", "''"] {
+            let Some(inner) = src.strip_prefix(quotes) else { continue };
+            let end = inner.find(quotes)?;
+            let attrs = Attr::default;
+            let children = inlines(&inner[..end], notes);
+            out.push(match quotes.len() {
+                2 => Inline::Emph { attrs: attrs(), children }, 3 => Inline::Strong { attrs: attrs(), children },
+                _ => Inline::Strong { attrs: attrs(), children: vec![Inline::Emph { attrs: attrs(), children }] }
+            });
+            return Some(end + 2 * quotes.len());
+        }
+        if let Some(len) = behavior_switch(src) {
+            let mut attrs = Attr::default();
+            attrs.set_pair("data-mediawiki-behavior", &src[2..len - 2]);
+            out.push(Inline::Span { attrs, children: Vec::new() });
+            return Some(len);
+        }
+        if !src.starts_with('<') { return None; }
+        if let Some((item, len)) = html_inline(src, notes) { out.push(item); return Some(len); }
+        raw(out, "html", src.find('>')? + 1)
+    }
+
+    fn html_inline(src: &str, notes: &mut Vec<Footnote>) -> Option<(Inline, usize)> {
         let (name, mut attrs, open, closed) = html_open(src)?;
         match name.as_str() {
             "br" if closed => Some((Inline::HardBreak, open)),
             "span" | "small" | "sup" | "sub" if !closed => {
                 let (body, end) = html_body(src, &name, open)?;
                 if name == "small" { attrs.push_class("small") }
-                let mut trial = context.clone();
-                let children = inlines(body, &mut trial);
+                let children = inlines(body, notes);
                 let item = match name.as_str() {
                     "span" | "small" => Inline::Span { attrs, children }, "sup" => Inline::Superscript { attrs, children },
                     "sub" => Inline::Subscript { attrs, children }, _ => unreachable!()
                 };
-                *context = trial;
                 Some((item, end))
             }
             _ => None,
@@ -602,9 +554,7 @@ mod document {
         Some(out)
     }
 
-    fn tag_boundary(src: &str, at: usize) -> bool { src.as_bytes().get(at).is_some_and(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')) }
-
-    fn reference(source: &str, context: &mut Context) -> Option<Inline> {
+    fn reference(source: &str, notes: &mut Vec<Footnote>) -> Option<Inline> {
         let open = source.find('>')?;
         let opening = &source[4..open];
         let self_closing = opening.trim_end().ends_with('/');
@@ -612,18 +562,10 @@ mod document {
         if self_closing { return name.map(|label| Inline::FootnoteRef { label }); }
         let close = find_ascii_case(&source[open + 1..], "</ref>")? + open + 1;
         let body = &source[open + 1..close];
-        if let Some(label) = name {
-            let children = inlines(body, context);
-            if !context.footnotes.iter().any(|footnote| footnote.label == label) {
-                context.footnotes.push(Footnote { label: label.clone(), blocks: vec![paragraph(children)] })
-            }
-            Some(Inline::FootnoteRef { label })
-        } else {
-            let children = inlines(body, context);
-            let label = format!("__note{}", context.footnotes.len() + 1);
-            context.footnotes.push(Footnote { label: label.clone(), blocks: Block::prose(children) });
-            Some(Inline::FootnoteRef { label })
-        }
+        let blocks = Block::prose(inlines(body, notes));
+        let label = name.unwrap_or_else(|| format!("__note{}", notes.len() + 1));
+        if !notes.iter().any(|note| note.label == label) { notes.push(Footnote { label: label.clone(), blocks }); }
+        Some(Inline::FootnoteRef { label })
     }
 
     fn ref_name(mut attrs: &str) -> Option<Option<String>> {
@@ -658,7 +600,7 @@ mod document {
         out.push_str(rest);
         out.trim().to_string()
     }
-    fn operation(kind: &str, body: &str, source: &str, context: &mut Context) -> Inline {
+    fn operation(kind: &str, body: &str, source: &str, notes: &mut Vec<Footnote>) -> Inline {
         let parts = split_top(body, "|");
         let head = strip_comments(parts[0]);
         let head = head.as_str();
@@ -673,37 +615,33 @@ mod document {
         } else { ("transclude", head, None) };
         let args = first.into_iter().chain(parts[1..].iter().copied()).map(|arg| {
             let (name, value) = named_arg(arg);
-            OperationArg { name: name.map(str::to_string), content: Block::prose(inlines(value.trim(), context)) }
+            OperationArg { name: name.map(str::to_string), content: Block::prose(inlines(value.trim(), notes)) }
         }).collect();
         Inline::Operation(Operation { syntax: "mediawiki".into(), action: action.into(), name: name.into(), args, content: None })
     }
 
-    fn wikilink_node(body: &str, source: &str, context: &mut Context) -> Option<Inline> {
+    fn wikilink_node(body: &str, source: &str, notes: &mut Vec<Footnote>) -> Inline {
         let parts = split_top(body, "|");
         let target = parts[0].trim();
         let lower = target.to_ascii_lowercase();
         if lower.starts_with("category:") {
             let mut attrs = Attr::default();
             attrs.set_pair("data-mediawiki-category", parts.get(1).map_or("", |value| value.trim()));
-            return Some(Inline::Link { attrs, children: Vec::new(), url: link_target(target), title: None });
+            return Inline::Link { attrs, children: Vec::new(), url: link_target(target), title: None };
         }
         if lower.starts_with("file:") || lower.starts_with("image:") {
             let mut attrs = Attr::default();
             attrs.set_pair("data-mediawiki-source", source);
-            let alt = parts.last().filter(|_| parts.len() > 1).map_or_else(String::new, |part| {
-                let mut scratch = Context::default();
-                crate::plain(&inlines(part.trim(), &mut scratch))
-            });
-            return Some(Inline::Image { attrs, alt, url: link_target(target), title: None });
+            let alt = if parts.len() > 1 { crate::plain(&inlines(parts[parts.len() - 1].trim(), &mut Vec::new())) } else { String::new() };
+            return Inline::Image { attrs, alt, url: link_target(target), title: None };
         }
         let label = parts.last().copied().unwrap_or(target).trim();
-        Some(Inline::Link { attrs: Attr::default(), children: inlines(label, context), url: link_target(target), title: None })
+        Inline::Link { attrs: Attr::default(), children: inlines(label, notes), url: link_target(target), title: None }
     }
 
-    fn external_link_node(body: &str, context: &mut Context) -> Inline {
+    fn external_link_node(body: &str, notes: &mut Vec<Footnote>) -> Inline {
         let (url, label) = body.split_once(char::is_whitespace).unwrap_or((body, body));
-        if label == url { Inline::Link { attrs: Attr::default(), children: vec![Inline::Text(url.into())], url: url.into(), title: None } } else {
-            Inline::Link { attrs: Attr::default(), children: inlines(label.trim(), context), url: link_target(url), title: None }
-        }
+        if label == url { Inline::Link { attrs: Attr::default(), children: vec![Inline::Text(url.into())], url: url.into(), title: None } }
+        else { Inline::Link { attrs: Attr::default(), children: inlines(label.trim(), notes), url: link_target(url), title: None } }
     }
 }

@@ -15,8 +15,16 @@ impl Attr {
 
     pub fn push_class(&mut self, class: impl Into<String>) {
         let class = class.into();
-        if !class.is_empty() && !self.classes.iter().any(|item| item == &class) { self.classes.push(class) }
+        if !class.is_empty() && !self.has_class(&class) { self.classes.push(class) }
     }
+
+    pub fn has_class(&self, class: &str) -> bool { self.classes.iter().any(|item| item == class) }
+
+    /// The value paired with `key`; ids and classes are fields of their own.
+    pub fn pair(&self, key: &str) -> Option<&str> { self.pairs.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_str()) }
+
+    /// Remove `key` and return its value.
+    pub fn take_pair(&mut self, key: &str) -> Option<String> { self.pairs.iter().position(|(name, _)| name == key).map(|at| self.pairs.remove(at).1) }
 
     pub fn set_pair(&mut self, key: impl Into<String>, value: impl Into<String>) {
         let key = key.into();
@@ -77,49 +85,14 @@ impl Document {
     pub(crate) fn transform_inlines<E>(&mut self, transform: &mut impl FnMut(&mut Inline) -> Result<(), E>) -> Result<(), E> {
         fn inlines<E>(items: &mut [Inline], transform: &mut impl FnMut(&mut Inline) -> Result<(), E>) -> Result<(), E> {
             for inline in items {
-                match inline {
-                    Inline::Span { children, .. } | Inline::Emph { children, .. } | Inline::Strong { children, .. } | Inline::Strike { children, .. }
-                    | Inline::Superscript { children, .. } | Inline::Subscript { children, .. } | Inline::Highlight { children, .. }
-                    | Inline::Link { children, .. } | Inline::Element { children, .. } => inlines(children, transform)?, _ => {}
-                }
+                if let Some(children) = inline.children_mut() { inlines(children, transform)?; }
                 transform(inline)?;
             }
             Ok(())
         }
         fn blocks<E>(items: &mut [Block], transform: &mut impl FnMut(&mut Inline) -> Result<(), E>) -> Result<(), E> {
-            for block in items {
-                match block {
-                    Block::Paragraph { children, .. } | Block::Plain { children } | Block::Heading { children, .. } => inlines(children, transform)?,
-                    Block::Panel(panel) => {
-                        if let Some(title) = &mut panel.title { inlines(&mut title.children, transform)?; }
-                        blocks(&mut panel.body, transform)?;
-                    }
-                    Block::Figure { caption, body, .. } => {
-                        inlines(caption, transform)?;
-                        blocks(body, transform)?;
-                    }
-                    Block::Table { caption, head, rows, foot, .. } => {
-                        inlines(caption, transform)?;
-                        for entry in head.iter_mut().chain(rows).chain(foot) {
-                            if let TableEntry::Row(row) = entry { for cell in &mut row.cells { blocks(&mut cell.content, transform)?; } }
-                        }
-                    }
-                    Block::DefinitionList { items, .. } => {
-                        for item in items {
-                            for term in &mut item.terms { inlines(&mut term.inlines, transform)?; }
-                            for definition in &mut item.definitions { blocks(definition, transform)?; }
-                        }
-                    }
-                    Block::Bibliography { entries, .. } => {
-                        for entry in entries {
-                            inlines(&mut entry.author, transform)?;
-                            blocks(&mut entry.body, transform)?;
-                        }
-                    }
-                    Block::List { items, .. } => { for item in items { blocks(&mut item.blocks, transform)?; } }
-                    Block::Element { children, .. } | Block::BlockQuote { children, .. } | Block::Div { children, .. } => blocks(children, transform)?,
-                    _ => {}
-                }
+            for content in items.iter_mut().flat_map(Block::contents_mut) {
+                match content { Content::Inlines(items) => inlines(items, transform)?, Content::Blocks(items) => blocks(items, transform)? }
             }
             Ok(())
         }
@@ -152,6 +125,10 @@ pub struct OperationArg { pub name: Option<String>, pub content: Vec<Block> }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Disclosure { #[default] Fixed, Open, Closed }
 
+impl Disclosure {
+    pub fn as_str(self) -> &'static str { match self { Self::Fixed => "fixed", Self::Open => "open", Self::Closed => "closed" } }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelTitle { pub attrs: Attr, pub children: Vec<Inline> }
 
@@ -160,15 +137,14 @@ pub struct Panel { pub attrs: Attr, pub kind: String, pub disclosure: Disclosure
 
 impl Panel {
     pub fn from_attrs(attrs: &Attr) -> Option<Self> {
-        let get = |key| attrs.pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
-        let callout = get("data-callout").or_else(|| attrs.classes.iter().find_map(|c| c.strip_prefix("callout-").filter(|k| !k.is_empty())));
-        let details = attrs.classes.iter().any(|c| c == "details");
-        if get("data-panel").is_none() && callout.is_none() && !details { return None; }
-        let disclosure = match get("data-disclosure").or_else(|| match get("collapse") {
+        let callout = attrs.pair("data-callout").or_else(|| attrs.classes.iter().find_map(|c| c.strip_prefix("callout-").filter(|k| !k.is_empty())));
+        let details = attrs.has_class("details");
+        if attrs.pair("data-panel").is_none() && callout.is_none() && !details { return None; }
+        let disclosure = match attrs.pair("data-disclosure").or_else(|| match attrs.pair("collapse") {
             Some("true") => Some("closed"), Some("false") => Some("open"), _ => None
         }) {
             Some("open") => Disclosure::Open, Some("closed") => Disclosure::Closed,
-            None if details => { if get("open").is_some() { Disclosure::Open } else { Disclosure::Closed } } _ => Disclosure::Fixed
+            None if details => { if attrs.pair("open").is_some() { Disclosure::Open } else { Disclosure::Closed } } _ => Disclosure::Fixed
         };
         let kind = callout.unwrap_or("").into();
         let mut attrs = attrs.clone();
@@ -201,8 +177,7 @@ pub fn bibliography_block(mut attrs: Attr, children: Vec<Block>) -> Block {
         [Block::DefinitionList { items, .. }] => items.iter().map(|item| match item.terms.as_slice() {
             [term] => {
                 let mut attrs = term.attrs.clone();
-                let year = attrs.pairs.iter().find(|(k, _)| k == "year").map(|(_, v)| v.clone());
-                attrs.pairs.retain(|(k, _)| k != "year");
+                let year = attrs.take_pair("year");
                 Some(BibliographyEntry { attrs, author: term.inlines.clone(), year, body: item.definitions.concat() })
             }
             _ => None,
@@ -212,6 +187,15 @@ pub fn bibliography_block(mut attrs: Attr, children: Vec<Block>) -> Block {
     match entries {
         Some(entries) => { attrs.classes.retain(|c| c != "bibliography"); Block::Bibliography { attrs, entries } } None => Block::Div { attrs, children }
     }
+}
+
+/// The items of the definition list that `bibliography_block` reads `entries` from.
+pub(crate) fn bibliography_items(entries: &[BibliographyEntry]) -> Vec<DefinitionItem> {
+    entries.iter().map(|entry| {
+        let mut attrs = entry.attrs.clone();
+        if let Some(year) = &entry.year { attrs.set_pair("year", year); }
+        DefinitionItem { terms: vec![DefinitionTerm { attrs, inlines: entry.author.clone() }], definitions: vec![entry.body.clone()] }
+    }).collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -241,7 +225,7 @@ pub fn table_columns(aligns: &[Align], head: &[TableEntry], rows: &[TableEntry],
         let TableEntry::Row(row) = entry else { continue; };
         let mut column = 0;
         for cell in &row.cells {
-            let span = |key| cell.attrs.pairs.iter().find(|(k, _)| k == key).and_then(|(_, value)| value.parse::<usize>().ok()).unwrap_or(1).max(1);
+            let span = |key| cell.attrs.pair(key).and_then(|value| value.parse::<usize>().ok()).unwrap_or(1).max(1);
             let width = span("colspan");
             while (column..column + width).any(|i| occupied.get(i).is_some_and(|&n| n > 0)) { column += 1; }
             occupied.resize(occupied.len().max(column + width), 0);
@@ -279,27 +263,51 @@ pub enum Block {
     Script { lang: String, text: String },
 }
 
+/// One run of inlines or list of blocks held directly by a block.
+pub(crate) enum Content<I, B> { Inlines(I), Blocks(B) }
+
+macro_rules! block_accessors {
+    ($attrs:ident, $contents:ident, $iter:ident $(, $mut:tt)?) => {
+        pub fn $attrs(&$($mut)? self) -> Option<&$($mut)? Attr> {
+            match self {
+                Self::Panel(panel) => Some(&$($mut)? panel.attrs), Self::Paragraph { attrs, .. } | Self::Heading { attrs, .. } | Self::BlockQuote { attrs, .. }
+                | Self::Element { attrs, .. } | Self::List { attrs, .. } | Self::DefinitionList { attrs, .. } | Self::Bibliography { attrs, .. }
+                | Self::CodeBlock { attrs, .. } | Self::ThematicBreak { attrs } | Self::Table { attrs, .. } | Self::Div { attrs, .. }
+                | Self::Math { attrs, .. } | Self::Figure { attrs, .. } => Some(attrs), _ => None
+            }
+        }
+
+        /// What this block holds directly, in document order. Operation operands are inert, so they are left out.
+        pub(crate) fn $contents(&$($mut)? self) -> Vec<Content<&$($mut)? Vec<Inline>, &$($mut)? Vec<Block>>> {
+            use Content::{Blocks, Inlines};
+            match self {
+                Self::Paragraph { children, .. } | Self::Plain { children } | Self::Heading { children, .. } => vec![Inlines(children)],
+                Self::Element { children, .. } | Self::BlockQuote { children, .. } | Self::Div { children, .. } => vec![Blocks(children)],
+                Self::Panel(panel) => panel.title.$iter().map(|title| Inlines(&$($mut)? title.children)).chain([Blocks(&$($mut)? panel.body)]).collect(),
+                Self::Figure { caption, body, .. } => vec![Inlines(caption), Blocks(body)],
+                Self::Table { caption, head, rows, foot, .. } => {
+                    let entries = head.$iter().chain(rows.$iter()).chain(foot.$iter());
+                    let cells = entries.filter_map(|entry| match entry { TableEntry::Row(row) => Some(row.cells.$iter()), _ => None }).flatten();
+                    std::iter::once(Inlines(caption)).chain(cells.map(|cell| Blocks(&$($mut)? cell.content))).collect()
+                }
+                Self::List { items, .. } => items.$iter().map(|item| Blocks(&$($mut)? item.blocks)).collect(),
+                Self::DefinitionList { items, .. } => items.$iter().flat_map(|item| {
+                    item.terms.$iter().map(|term| Inlines(&$($mut)? term.inlines)).chain(item.definitions.$iter().map(Blocks))
+                }).collect(),
+                Self::Bibliography { entries, .. } => {
+                    entries.$iter().flat_map(|entry| [Inlines(&$($mut)? entry.author), Blocks(&$($mut)? entry.body)]).collect()
+                }
+                _ => Vec::new(),
+            }
+        }
+    };
+}
+
 impl Block {
+    block_accessors!(attrs, contents, iter);
+    block_accessors!(attrs_mut, contents_mut, iter_mut, mut);
+
     pub fn prose(children: Vec<Inline>) -> Vec<Self> { vec![Self::Paragraph { attrs: Attr::default(), children }] }
-
-    pub fn attrs(&self) -> Option<&Attr> {
-        match self {
-            Self::Panel(panel) => Some(&panel.attrs), Self::Paragraph { attrs, .. } | Self::Heading { attrs, .. } | Self::BlockQuote { attrs, .. }
-            | Self::Element { attrs, .. } | Self::List { attrs, .. } | Self::DefinitionList { attrs, .. } | Self::Bibliography { attrs, .. }
-            | Self::CodeBlock { attrs, .. } | Self::ThematicBreak { attrs } | Self::Table { attrs, .. } | Self::Div { attrs, .. } | Self::Math { attrs, .. }
-            | Self::Figure { attrs, .. } => Some(attrs), _ => None
-        }
-    }
-
-    pub fn attrs_mut(&mut self) -> Option<&mut Attr> {
-        match self {
-            Self::Panel(panel) => Some(&mut panel.attrs), Self::Element { attrs, .. } => Some(attrs), Self::Paragraph { attrs, .. }
-            | Self::Heading { attrs, .. } | Self::BlockQuote { attrs, .. } | Self::List { attrs, .. } | Self::DefinitionList { attrs, .. }
-            | Self::Bibliography { attrs, .. } | Self::CodeBlock { attrs, .. } | Self::ThematicBreak { attrs } | Self::Table { attrs, .. }
-            | Self::Div { attrs, .. } | Self::Math { attrs, .. } | Self::Figure { attrs, .. } => Some(attrs),
-            Self::Plain { .. } | Self::Html { .. } | Self::Raw { .. } | Self::Script { .. } | Self::Operation(_) => None
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -313,19 +321,29 @@ pub enum Inline {
     Raw { format: String, text: String }
 }
 
+macro_rules! inline_accessors {
+    ($attrs:ident, $children:ident $(, $mut:tt)?) => {
+        pub fn $attrs(&$($mut)? self) -> Option<&$($mut)? Attr> {
+            match self {
+                Self::Emph { attrs, .. } | Self::Strong { attrs, .. } | Self::Strike { attrs, .. } | Self::Superscript { attrs, .. }
+                | Self::Subscript { attrs, .. } | Self::Highlight { attrs, .. } | Self::Code { attrs, .. } | Self::Link { attrs, .. }
+                | Self::Image { attrs, .. } | Self::Math { attrs, .. } | Self::Span { attrs, .. } | Self::Reference { attrs, .. }
+                | Self::Element { attrs, .. } => Some(attrs), _ => None
+            }
+        }
+
+        /// The inline content of a node that has any.
+        pub fn $children(&$($mut)? self) -> Option<&$($mut)? Vec<Inline>> {
+            match self {
+                Self::Emph { children, .. } | Self::Strong { children, .. } | Self::Strike { children, .. } | Self::Superscript { children, .. }
+                | Self::Subscript { children, .. } | Self::Highlight { children, .. } | Self::Link { children, .. } | Self::Span { children, .. }
+                | Self::Element { children, .. } => Some(children), _ => None
+            }
+        }
+    };
+}
+
 impl Inline {
-    pub fn attrs(&self) -> Option<&Attr> {
-        match self {
-            Self::Emph { attrs, .. } | Self::Strong { attrs, .. } | Self::Strike { attrs, .. } | Self::Superscript { attrs, .. } | Self::Subscript { attrs, .. }
-            | Self::Highlight { attrs, .. } | Self::Code { attrs, .. } | Self::Link { attrs, .. } | Self::Image { attrs, .. } | Self::Math { attrs, .. }
-            | Self::Span { attrs, .. } | Self::Reference { attrs, .. } | Self::Element { attrs, .. } => Some(attrs), _ => None
-        }
-    }
-    pub fn attrs_mut(&mut self) -> Option<&mut Attr> {
-        match self {
-            Self::Emph { attrs, .. } | Self::Strong { attrs, .. } | Self::Strike { attrs, .. } | Self::Superscript { attrs, .. } | Self::Subscript { attrs, .. }
-            | Self::Highlight { attrs, .. } | Self::Code { attrs, .. } | Self::Link { attrs, .. } | Self::Image { attrs, .. } | Self::Math { attrs, .. }
-            | Self::Span { attrs, .. } | Self::Reference { attrs, .. } | Self::Element { attrs, .. } => Some(attrs), _ => None
-        }
-    }
+    inline_accessors!(attrs, children);
+    inline_accessors!(attrs_mut, children_mut, mut);
 }

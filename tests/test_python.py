@@ -655,6 +655,11 @@ def test_blocks_ial_never_leapfrogs_non_attr_spans():
         for a, b in zip(bs, bs[1:]): assert a["end"] <= b["start"], (src, bs)
 
 
+def test_other_dialects_footnote_links_import():
+    "Python-Markdown's footnote ids aren't ours, so its references stay ordinary links"
+    assert 'href="#fn:1"' in md2mdhtml('a<sup id="fnref:1"><a class="footnote-ref" href="#fn:1">1</a></sup>')
+
+
 def test_footnote_definition_sits_between_blocks():
     "A footnote definition keeps its place among the blocks: an IAL below it binds to nothing, and definition lists on either side stay apart"
     out = md2mdhtml("Para.\n\n[^1]: Note.\n{: .x}\n")

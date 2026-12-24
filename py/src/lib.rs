@@ -1,5 +1,5 @@
 use mdhtml::render::EncodeNode;
-use mdhtml::{Diagnostic, Disclosure, Operation, Reference, TableEntry, frontmatter, import, write_md};
+use mdhtml::{Diagnostic, Operation, Reference, TableEntry, frontmatter, import, write_md};
 use resolve::{BakeOptions, CiteStyle, NumberHeadings, ReferenceIndex, ReferencePart, RefsMode};
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -8,11 +8,21 @@ use std::sync::Mutex;
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
-use pyo3::types::PyDict;
+use pyo3::types::{IntoPyDict, PyDict};
 use std::collections::HashMap;
 
 use mdhtml::ast::{Attr, Block, Document, Inline};
 use mdhtml::{BlockSpan, InlineData, InlineNode, MathMode, Options, SourceNode, TemplateDelimiter, TemplateForm, plain, render as render_document, resolve};
+
+/// Set `key: value` pairs on a dict.
+macro_rules! set { ($d:expr, $($key:ident: $value:expr),+) => { $($d.set_item(pyo3::intern!($d.py(), stringify!($key)), $value)?;)+ } }
+
+/// A new dict of `key: value` pairs.
+macro_rules! dict { ($py:expr, $($key:ident: $value:expr),+) => {{ let d = PyDict::new($py); set!(d, $($key: $value),+); d }} }
+
+fn nodes<'py, T>(items: impl IntoIterator<Item = T>, node: impl FnMut(T) -> PyResult<Bound<'py, PyDict>>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    items.into_iter().map(node).collect()
+}
 
 type TemplateArg = (String, String, String, Option<(String, String)>, String, Option<(String, String, String)>);
 
@@ -36,7 +46,7 @@ impl PyDocument {
     }
     /// Top-level semantic block dicts in document order.
     #[getter]
-    fn blocks(&self, py: Python<'_>) -> PyResult<Vec<Py<PyDict>>> { block_nodes(py, &self.doc.blocks) }
+    fn blocks<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> { block_nodes(py, &self.doc.blocks) }
     /// Mapping of footnote label to list of parsed block dicts.
     #[getter]
     fn footnotes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
@@ -162,28 +172,24 @@ impl PyReferenceIndex {
     /// Validate a single `reference` dict against this index, raising `ValueError` on unresolved or invalid targets.
     fn validate(&self, reference: &Bound<'_, PyDict>) -> PyResult<()> { self.inner.validate(&reference_from_py(reference)?).map_err(vr) }
     /// Plan how a reference group `items` renders into inline nodes and native `reference_field` dicts.
-    fn plan(&self, py: Python<'_>, items: Vec<Bound<'_, PyDict>>) -> PyResult<Vec<Py<PyDict>>> {
+    fn plan<'py>(&self, py: Python<'py>, items: Vec<Bound<'py, PyDict>>) -> PyResult<Vec<Bound<'py, PyDict>>> {
         let items = items.iter().map(reference_from_py).collect::<PyResult<Vec<_>>>()?;
         let (parts, _) = self.inner.plan(&items, RefsMode::Resolve).map_err(vr)?;
-        parts.into_iter().map(|part| match part {
-            ReferencePart::Content(inline) => inline_node(py, &inline).map(Bound::unbind),
+        nodes(parts, |part| match part {
+            ReferencePart::Content(inline) => inline_node(py, &inline),
             ReferencePart::Field { reference, target, prefix, variant, bare } => {
                 let d = target_node(py, target)?;
-                d.set_item("type", "reference_field")?;
-                d.set_item("target", &reference.target)?;
-                d.set_item("prefix", prefix)?;
-                d.set_item("variant", variant)?;
-                d.set_item("bare", bare)?;
-                Ok(d.unbind())
+                set!(d, type: "reference_field", target: &reference.target, prefix: prefix, variant: variant, bare: bare);
+                Ok(d)
             }
-        }).collect()
+        })
     }
     /// Resolved citation style (`'author-year'` or `'numeric'`).
     #[getter]
     fn cite_style(&self) -> &'static str { match self.inner.cite_style { CiteStyle::AuthorYear => "author-year", CiteStyle::Numeric => "numeric" } }
     /// A reference group resolved to inline nodes in `resolve` mode: plain text, or links with `links=True`.
     #[pyo3(signature = (items, links=false))]
-    fn resolve(&self, py: Python<'_>, items: Vec<Bound<'_, PyDict>>, links: bool) -> PyResult<Vec<Py<PyDict>>> {
+    fn resolve<'py>(&self, py: Python<'py>, items: Vec<Bound<'py, PyDict>>, links: bool) -> PyResult<Vec<Bound<'py, PyDict>>> {
         let items = items.iter().map(reference_from_py).collect::<PyResult<Vec<_>>>()?;
         let (inlines, _) = self.inner.resolve(&items, RefsMode::Resolve, links).map_err(vr)?;
         inline_nodes(py, &inlines)
@@ -237,28 +243,27 @@ fn wrap_md(py: Python<'_>, markdown: &str, width: Option<usize>) -> PyResult<Str
     guard("wrapping Markdown", || py.detach(|| mdhtml::wrap_md(markdown, width)))
 }
 
+fn chunk_pairs(chunks: Vec<mdhtml::MdChunk>) -> Vec<(String, String)> { chunks.into_iter().map(|chunk| (chunk.md, chunk.start.as_str())).collect() }
+
 #[pyfunction]
 #[pyo3(signature = (markdown, target_words=700))]
 fn md_chunks(py: Python<'_>, markdown: &str, target_words: usize) -> PyResult<Vec<(String, String)>> {
     if target_words == 0 { return Err(PyValueError::new_err("target_words must be positive")); }
-    guard("chunking Markdown", || py.detach(|| mdhtml::md_chunks(markdown, target_words)))
-        .map(|chunks| chunks.into_iter().map(|chunk| (chunk.md, chunk.start.as_str())).collect())
+    guard("chunking Markdown", || py.detach(|| mdhtml::md_chunks(markdown, target_words))).map(chunk_pairs)
 }
 
 #[pyfunction]
 #[pyo3(signature = (markdown, target_words=700, length_scale=200))]
 fn md_chunks_greedy(py: Python<'_>, markdown: &str, target_words: usize, length_scale: usize) -> PyResult<Vec<(String, String)>> {
     if target_words == 0 || length_scale == 0 { return Err(PyValueError::new_err("target_words and length_scale must be positive")); }
-    guard("chunking Markdown", || py.detach(|| mdhtml::md_chunks_greedy(markdown, target_words, length_scale)))
-        .map(|chunks| chunks.into_iter().map(|chunk| (chunk.md, chunk.start.as_str())).collect())
+    guard("chunking Markdown", || py.detach(|| mdhtml::md_chunks_greedy(markdown, target_words, length_scale))).map(chunk_pairs)
 }
 
 #[pyfunction]
 #[pyo3(signature = (markdown, target_words=700))]
 fn md_chunks_structural(py: Python<'_>, markdown: &str, target_words: usize) -> PyResult<Vec<(String, String)>> {
     if target_words == 0 { return Err(PyValueError::new_err("target_words must be positive")); }
-    guard("chunking Markdown", || py.detach(|| mdhtml::md_chunks_structural(markdown, target_words)))
-        .map(|chunks| chunks.into_iter().map(|chunk| (chunk.md, chunk.start.as_str())).collect())
+    guard("chunking Markdown", || py.detach(|| mdhtml::md_chunks_structural(markdown, target_words))).map(chunk_pairs)
 }
 
 #[pyfunction]
@@ -266,10 +271,7 @@ fn md_chunks_structural(py: Python<'_>, markdown: &str, target_words: usize) -> 
 fn md_chunks_structural_batch(py: Python<'_>, markdown: Vec<PyBackedStr>, target_words: usize) -> PyResult<Vec<Vec<(String, String)>>> {
     if target_words == 0 { return Err(PyValueError::new_err("target_words must be positive")); }
     guard("chunking Markdown", || {
-        py.detach(move || {
-            markdown.into_iter()
-                .map(|source| mdhtml::md_chunks_structural(&source, target_words).into_iter().map(|chunk| (chunk.md, chunk.start.as_str())).collect()).collect()
-        })
+        py.detach(move || markdown.into_iter().map(|source| chunk_pairs(mdhtml::md_chunks_structural(&source, target_words))).collect())
     })
 }
 
@@ -286,27 +288,19 @@ fn guard<T>(what: &str, f: impl FnOnce() -> T) -> PyResult<T> {
 
 #[pyfunction]
 #[pyo3(signature = (markdown, *, math = "brackets", implicit_figures = false, templates = None, nested = false))]
-fn blocks(py: Python<'_>, markdown: &str, math: &str, implicit_figures: bool, templates: Option<Vec<TemplateArg>>, nested: bool) -> PyResult<Vec<Py<PyDict>>> {
+fn blocks<'py>(
+    py: Python<'py>, markdown: &str, math: &str, implicit_figures: bool, templates: Option<Vec<TemplateArg>>, nested: bool
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
     let options =
         Options { math: parse_math_mode(math)?, implicit_figures, nested_spans: nested, templates: parse_templates(templates)?, ..Options::default() };
     let spans = guard("parsing markdown", || py.detach(|| mdhtml::block_spans(markdown, &options)))?;
-    spans.into_iter().map(|span| {
-        let (start, end) = (span.start, span.end);
-        block_span_node(py, span, start, end)
-    }).collect()
+    nodes(spans, |span| { let (start, end) = (span.start, span.end); block_span_node(py, span, start, end) })
 }
 
-fn block_span_node(py: Python<'_>, span: BlockSpan, start: usize, end: usize) -> PyResult<Py<PyDict>> {
-    let d = PyDict::new(py);
-    d.set_item("type", span.kind)?;
-    d.set_item("start", start)?;
-    d.set_item("end", end)?;
-    d.set_item("depth", span.depth)?;
-    if let Some(attrs) = span.attrs { d.set_item("attrs", attr_node(py, &attrs)?)?; }
-    if let Some(info) = span.info {
-        d.set_item("info", info)?;
-        d.set_item("info_has_attrs", span.info_has_attrs)?;
-    }
+fn block_span_node<'py>(py: Python<'py>, span: BlockSpan, start: usize, end: usize) -> PyResult<Bound<'py, PyDict>> {
+    let d = dict!(py, type: span.kind, start: start, end: end, depth: span.depth);
+    if let Some(attrs) = span.attrs { set!(d, attrs: attr_node(py, &attrs)?); }
+    if let Some(info) = span.info { set!(d, info: info, info_has_attrs: span.info_has_attrs); }
     for (key, number) in [("fence_start", span.fence_start), ("title_line", span.panel_title), ("level", span.level.map(usize::from))] {
         if let Some(number) = number { d.set_item(key, number)?; }
     }
@@ -314,97 +308,54 @@ fn block_span_node(py: Python<'_>, span: BlockSpan, start: usize, end: usize) ->
         ("lang", span.lang), ("text", span.text), ("id", span.id), ("caption", span.caption), ("url", span.url), ("title", span.title), ("body", span.body),
         ("name", span.token_name),
     ] { if let Some(text) = text { d.set_item(key, text)?; } }
-    if let Some(panel) = span.panel {
-        d.set_item("panel", panel.pairs.into_iter().collect::<HashMap<_, _>>())?;
-        d.set_item("fence_end", span.fence_end)?;
-    }
-    if let Some(syntax) = span.syntax {
-        d.set_item("syntax", syntax)?;
-        d.set_item("form", "block")?;
-    }
-    if let Some(k) = span.token_kind {
-        d.set_item("kind", k.as_str())?;
-        d.set_item("inverted", k.inverted())?;
-    }
-    Ok(d.unbind())
+    if let Some(panel) = span.panel { set!(d, panel: panel.pairs.into_py_dict(py)?, fence_end: span.fence_end); }
+    if let Some(syntax) = span.syntax { set!(d, syntax: syntax, form: "block"); }
+    if let Some(kind) = span.token_kind { set!(d, kind: kind.as_str(), inverted: kind.inverted()); }
+    Ok(d)
 }
 
 /// Byte range of the trailing attribute group of `line`, or None: the group `strip_trailing_attr` would consume, as the dialect's own grammar judges it.
 #[pyfunction]
 fn trailing_attr_span(line: &str) -> Option<(usize, usize)> { mdhtml::trailing_attr_span(line) }
-fn xref_refs(py: Python<'_>, refs: Vec<Reference>) -> PyResult<Vec<Py<PyDict>>> {
-    refs.into_iter().map(|r| {
-        let rd = PyDict::new(py);
-        rd.set_item("target", r.target)?;
-        rd.set_item("tokens", r.tokens)?;
-        rd.set_item("prefix", r.prefix)?;
-        rd.set_item("suffix", r.suffix)?;
-        Ok(rd.unbind())
-    }).collect()
-}
 
 #[pyfunction]
 #[pyo3(signature = (markdown, *, math = "brackets", bare_autolinks = true, templates = None))]
-fn inlines(py: Python<'_>, markdown: &str, math: &str, bare_autolinks: bool, templates: Option<Vec<TemplateArg>>) -> PyResult<Vec<Py<PyDict>>> {
+fn inlines<'py>(py: Python<'py>, markdown: &str, math: &str, bare_autolinks: bool, templates: Option<Vec<TemplateArg>>) -> PyResult<Vec<Bound<'py, PyDict>>> {
     let options = Options { math: parse_math_mode(math)?, bare_autolinks, templates: parse_templates(templates)?, ..Options::default() };
-    let nodes = guard("parsing markdown inlines", || py.detach(|| mdhtml::inlines(markdown, &options)))?;
-    nodes.into_iter().map(|node| inline_span_node(py, node, markdown)).collect()
+    nodes(guard("parsing markdown inlines", || py.detach(|| mdhtml::inlines(markdown, &options)))?, |node| inline_span_node(py, node, markdown))
 }
 
 #[pyfunction]
 #[pyo3(signature = (markdown, *, math = "brackets", implicit_figures = false, templates = None))]
-fn source_nodes(py: Python<'_>, markdown: &str, math: &str, implicit_figures: bool, templates: Option<Vec<TemplateArg>>) -> PyResult<Vec<Py<PyDict>>> {
+fn source_nodes<'py>(
+    py: Python<'py>, markdown: &str, math: &str, implicit_figures: bool, templates: Option<Vec<TemplateArg>>) -> PyResult<Vec<Bound<'py, PyDict>>> {
     let options = Options { math: parse_math_mode(math)?, implicit_figures, templates: parse_templates(templates)?, ..Options::default() };
-    let nodes = guard("parsing markdown source nodes", || py.detach(|| mdhtml::source_nodes(markdown, &options)))?;
-    nodes.into_iter().map(|node| match node {
+    nodes(guard("parsing markdown source nodes", || py.detach(|| mdhtml::source_nodes(markdown, &options)))?, |node| match node {
         SourceNode::Block { span, range } => block_span_node(py, span, range.start, range.end), SourceNode::Inline(node) => inline_span_node(py, node, markdown)
-    }).collect()
+    })
 }
 
-fn inline_span_node(py: Python<'_>, node: InlineNode, markdown: &str) -> PyResult<Py<PyDict>> {
-    let d = PyDict::new(py);
-    d.set_item("type", node.kind)?;
-    d.set_item("start", node.range.start)?;
-    d.set_item("end", node.range.end)?;
-    d.set_item("depth", node.depth)?;
+fn inline_span_node<'py>(py: Python<'py>, node: InlineNode, markdown: &str) -> PyResult<Bound<'py, PyDict>> {
+    let d = dict!(py, type: node.kind, start: node.range.start, end: node.range.end, depth: node.depth);
     match node.data {
         InlineData::None => {}
         InlineData::Link { reference, url, title, url_range, alt } => {
-            d.set_item("form", if reference { "reference" } else { "inline" })?;
-            d.set_item("url", url)?;
-            d.set_item("title", title)?;
-            d.set_item("url_start", url_range.as_ref().map(|r| r.start))?;
-            d.set_item("url_end", url_range.map(|r| r.end))?;
-            if let Some(alt) = alt { d.set_item("alt", alt)?; }
+            let (url_start, url_end) = url_range.map(|r| (r.start, r.end)).unzip();
+            set!(d, form: if reference { "reference" } else { "inline" }, url: url, title: title, url_start: url_start, url_end: url_end);
+            if let Some(alt) = alt { set!(d, alt: alt); }
         }
-        InlineData::Code { text } => d.set_item("text", text)?,
-        InlineData::Math { delimiter, tex } => {
-            d.set_item("delimiter", delimiter)?;
-            d.set_item("display", matches!(delimiter, "\\[" | "$$"))?;
-            d.set_item("tex", tex)?;
-        }
-        InlineData::Raw { format, text } => {
-            d.set_item("format", format)?;
-            d.set_item("text", text)?;
-        }
-        InlineData::Attrs { id } => d.set_item("id", id)?,
-        InlineData::Xref { refs, tokens } => {
-            d.set_item("refs", xref_refs(py, refs)?)?;
-            d.set_item("tokens", tokens)?;
-        }
+        InlineData::Code { text } => { set!(d, text: text); }
+        InlineData::Math { delimiter, tex } => { set!(d, delimiter: delimiter, display: matches!(delimiter, "\\[" | "$$"), tex: tex); }
+        InlineData::Raw { format, text } => { set!(d, format: format, text: text); }
+        InlineData::Attrs { id } => { set!(d, id: id); }
+        InlineData::Xref { refs, tokens } => { set!(d, refs: nodes(&refs, |item| reference_node(py, item))?, tokens: tokens); }
         InlineData::Template { syntax, body, kind, name } => {
-            d.set_item("form", "inline")?;
-            d.set_item("source", &markdown[node.range.clone()])?;
-            d.set_item("syntax", syntax)?;
-            d.set_item("body", body)?;
-            d.set_item("kind", kind.as_str())?;
-            d.set_item("name", name)?;
-            d.set_item("inverted", kind.inverted())?;
+            set!(d, form: "inline", source: &markdown[node.range.clone()], syntax: syntax, body: body, kind: kind.as_str(), name: name, inverted: kind.inverted());
         }
-        InlineData::FootnoteRef { label } => d.set_item("label", label)?,
-        InlineData::Autolink { url } => d.set_item("url", url)?,
+        InlineData::FootnoteRef { label } => { set!(d, label: label); }
+        InlineData::Autolink { url } => { set!(d, url: url); }
     }
-    Ok(d.unbind())
+    Ok(d)
 }
 
 // ---------------------------------------------------------------------------
@@ -478,33 +429,18 @@ impl HeadingNums {
 }
 
 #[pymodule]
-fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(code_span, m)?)?;
-    m.add_function(wrap_pyfunction!(parse_md, m)?)?;
-    m.add_function(wrap_pyfunction!(frontmatter_meta, m)?)?;
-    m.add_function(wrap_pyfunction!(split_frontmatter, m)?)?;
-    m.add_function(wrap_pyfunction!(mdhtml2md, m)?)?;
-    m.add_function(wrap_pyfunction!(wrap_md, m)?)?;
-    m.add_function(wrap_pyfunction!(md_chunks, m)?)?;
-    m.add_function(wrap_pyfunction!(md_chunks_greedy, m)?)?;
-    m.add_function(wrap_pyfunction!(md_chunks_structural, m)?)?;
-    m.add_function(wrap_pyfunction!(md_chunks_structural_batch, m)?)?;
-    m.add_function(wrap_pyfunction!(parse_wiki, m)?)?;
-    m.add_function(wrap_pyfunction!(blocks, m)?)?;
-    m.add_function(wrap_pyfunction!(inlines, m)?)?;
-    m.add_function(wrap_pyfunction!(source_nodes, m)?)?;
-    m.add("SCHEMES", schemes(m.py())?)?;
-    m.add("REFTYPES", reftypes(m.py())?)?;
-    m.add_function(wrap_pyfunction!(trailing_attr_span, m)?)?;
-    m.add_function(wrap_pyfunction!(math_js, m)?)?;
-    m.add_function(wrap_pyfunction!(dialect_css, m)?)?;
-    m.add_function(wrap_pyfunction!(highlight_md, m)?)?;
-    m.add_class::<PyDocument>()?;
-    m.add_class::<PyReferenceIndex>()?;
-    m.add_class::<HeadingNums>()?;
-    m.add_function(wrap_pyfunction!(export_html, m)?)?;
-    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
-    Ok(())
+mod _native {
+    use super::*;
+    #[pymodule_export]
+    use super::{
+        HeadingNums, PyDocument, PyReferenceIndex, blocks, code_span, dialect_css, export_html, frontmatter_meta, highlight_md, inlines, math_js, md_chunks,
+        md_chunks_greedy, md_chunks_structural, md_chunks_structural_batch, mdhtml2md, parse_md, parse_wiki, source_nodes, split_frontmatter,
+        trailing_attr_span, wrap_md,
+    };
+    #[allow(non_upper_case_globals)] #[pymodule_export] const __version__: &str = env!("CARGO_PKG_VERSION");
+
+    #[pymodule_init]
+    fn init(m: &Bound<'_, PyModule>) -> PyResult<()> { m.add("SCHEMES", schemes(m.py())?)?; m.add("REFTYPES", reftypes(m.py())?) }
 }
 
 #[pyfunction]
@@ -541,272 +477,136 @@ fn parse_templates(args: Option<Vec<TemplateArg>>) -> PyResult<Vec<TemplateDelim
 }
 
 fn attr_node<'py>(py: Python<'py>, attrs: &Attr) -> PyResult<Bound<'py, PyDict>> {
-    let d = PyDict::new(py);
-    d.set_item("id", attrs.id.as_deref())?;
-    d.set_item("classes", attrs.classes.clone())?;
-    d.set_item("pairs", attrs.pairs.clone())?;
-    Ok(d)
+    Ok(dict!(py, id: attrs.id.as_deref(), classes: &attrs.classes, pairs: &attrs.pairs))
 }
 
 fn semantic_attrs<'py>(py: Python<'py>, attrs: Option<&Attr>) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     if let Some(attrs) = attrs {
-        if let Some(id) = &attrs.id { d.set_item("id", id)?; }
-        if !attrs.classes.is_empty() { d.set_item("class", attrs.classes.join(" "))?; }
+        if let Some(id) = &attrs.id { set!(d, id: id); }
+        if !attrs.classes.is_empty() { set!(d, class: attrs.classes.join(" ")); }
         for (key, value) in &attrs.pairs { d.set_item(key, value)?; }
     }
     Ok(d)
 }
 
-fn number_node(py: Python<'_>, number: Option<&mdhtml::AssignedNumber>) -> PyResult<Option<Py<PyDict>>> {
-    number.map(|number| {
-        let d = PyDict::new(py);
-        d.set_item("display", &number.display)?;
-        d.set_item("reference", &number.reference)?;
-        d.set_item("leaf", &number.leaf)?;
-        Ok(d.unbind())
-    }).transpose()
+fn number_node<'py>(py: Python<'py>, number: &Option<mdhtml::AssignedNumber>) -> PyResult<Option<Bound<'py, PyDict>>> {
+    number.as_ref().map(|number| Ok(dict!(py, display: &number.display, reference: &number.reference, leaf: &number.leaf))).transpose()
 }
 
 fn target_node<'py>(py: Python<'py>, target: &resolve::Target) -> PyResult<Bound<'py, PyDict>> {
-    let d = PyDict::new(py);
-    d.set_item("kind", target.kind.as_str())?;
-    d.set_item("text", &target.text)?;
-    d.set_item("number", number_node(py, target.number.as_ref())?)?;
-    d.set_item("year", &target.year)?;
-    Ok(d)
+    Ok(dict!(py, kind: target.kind.as_str(), text: &target.text, number: number_node(py, &target.number)?, year: &target.year))
 }
 
-fn block_nodes(py: Python<'_>, blocks: &[Block]) -> PyResult<Vec<Py<PyDict>>> { blocks.iter().map(|b| block_node(py, b).map(Bound::unbind)).collect() }
-fn inline_nodes(py: Python<'_>, inlines: &[Inline]) -> PyResult<Vec<Py<PyDict>>> { inlines.iter().map(|i| inline_node(py, i).map(Bound::unbind)).collect() }
+fn block_nodes<'py>(py: Python<'py>, blocks: &[Block]) -> PyResult<Vec<Bound<'py, PyDict>>> { nodes(blocks, |block| block_node(py, block)) }
+fn inline_nodes<'py>(py: Python<'py>, inlines: &[Inline]) -> PyResult<Vec<Bound<'py, PyDict>>> { nodes(inlines, |inline| inline_node(py, inline)) }
 
 fn block_node<'py>(py: Python<'py>, block: &Block) -> PyResult<Bound<'py, PyDict>> {
-    let d = PyDict::new(py);
-    d.set_item("attrs", semantic_attrs(py, block.attrs())?)?;
-    d.set_item("form", "block")?;
+    let attributes = |attrs| semantic_attrs(py, Some(attrs));
+    let d = dict!(py, attrs: semantic_attrs(py, block.attrs())?, form: "block");
     let kind = match block {
-        Block::Paragraph { children, .. } => { d.set_item("children", inline_nodes(py, children)?)?; "paragraph" }
-        Block::Plain { children } => { d.set_item("children", inline_nodes(py, children)?)?; "plain" }
+        Block::Paragraph { children, .. } => { set!(d, children: inline_nodes(py, children)?); "paragraph" }
+        Block::Plain { children } => { set!(d, children: inline_nodes(py, children)?); "plain" }
         Block::Heading { level, children, number, .. } => {
-            d.set_item("level", level)?;
-            d.set_item("children", inline_nodes(py, children)?)?;
-            d.set_item("number", number_node(py, number.as_ref())?)?;
+            set!(d, level: level, children: inline_nodes(py, children)?, number: number_node(py, number)?);
             "heading"
         }
         Block::Panel(panel) => {
-            d.set_item("kind", &panel.kind)?;
-            d.set_item("label", panel.label())?;
-            d.set_item("disclosure", match panel.disclosure { Disclosure::Fixed => "fixed", Disclosure::Open => "open", Disclosure::Closed => "closed" })?;
-            let title = panel.title.as_ref().map(|title| -> PyResult<Py<PyDict>> {
-                let value = PyDict::new(py);
-                value.set_item("attrs", semantic_attrs(py, Some(&title.attrs))?)?;
-                value.set_item("children", inline_nodes(py, &title.children)?)?;
-                Ok(value.unbind())
-            }).transpose()?;
-            d.set_item("title", title)?;
-            d.set_item("body", block_nodes(py, &panel.body)?)?;
+            let title =
+                panel.title.as_ref().map(|title| Ok::<_, PyErr>(dict!(py, attrs: attributes(&title.attrs)?, children: inline_nodes(py, &title.children)?)));
+            set!(d, kind: &panel.kind, label: panel.label(), disclosure: panel.disclosure.as_str(), title: title.transpose()?, body: block_nodes(py, &panel.body)?);
             "panel"
         }
-        Block::BlockQuote { children, .. } | Block::Div { children, .. } | Block::Element { children, .. } => {
-            d.set_item("children", block_nodes(py, children)?)?;
-            match block { Block::BlockQuote { .. } => "block_quote", Block::Element { tag, .. } => { d.set_item("tag", tag)?; "element" } _ => "div" }
-        }
+        Block::BlockQuote { children, .. } => { set!(d, children: block_nodes(py, children)?); "block_quote" }
+        Block::Div { children, .. } => { set!(d, children: block_nodes(py, children)?); "div" }
+        Block::Element { tag, children, .. } => { set!(d, children: block_nodes(py, children)?, tag: tag); "element" }
         Block::List { ordered, start, tight, items, .. } => {
-            d.set_item("ordered", ordered)?;
-            d.set_item("start", start)?;
-            d.set_item("tight", tight)?;
-            let items = items.iter().map(|item| -> PyResult<Py<PyDict>> {
-                let item_node = PyDict::new(py);
-                item_node.set_item("attrs", semantic_attrs(py, Some(&item.attrs))?)?;
-                item_node.set_item("checked", item.checked)?;
-                item_node.set_item("blocks", block_nodes(py, &item.blocks)?)?;
-                Ok(item_node.unbind())
-            }).collect::<PyResult<Vec<_>>>()?;
-            d.set_item("items", items)?;
+            let items = nodes(items, |item| Ok(dict!(py, attrs: attributes(&item.attrs)?, checked: item.checked, blocks: block_nodes(py, &item.blocks)?)))?;
+            set!(d, ordered: ordered, start: start, tight: tight, items: items);
             "list"
         }
         Block::DefinitionList { items, .. } => {
-            let items = items.iter().map(|item| -> PyResult<Py<PyDict>> {
-                let value = PyDict::new(py);
-                let terms = item.terms.iter().map(|term| -> PyResult<Py<PyDict>> {
-                    let d = PyDict::new(py);
-                    d.set_item("attrs", semantic_attrs(py, Some(&term.attrs))?)?;
-                    d.set_item("children", inline_nodes(py, &term.inlines)?)?;
-                    Ok(d.unbind())
-                }).collect::<PyResult<Vec<_>>>()?;
-                value.set_item("terms", terms)?;
-                value.set_item("definitions", item.definitions.iter().map(|blocks| block_nodes(py, blocks)).collect::<PyResult<Vec<_>>>()?)?;
-                Ok(value.unbind())
-            }).collect::<PyResult<Vec<_>>>()?;
-            d.set_item("items", items)?;
+            let items = nodes(items, |item| {
+                let terms = nodes(&item.terms, |term| Ok(dict!(py, attrs: attributes(&term.attrs)?, children: inline_nodes(py, &term.inlines)?)))?;
+                let definitions = item.definitions.iter().map(|blocks| block_nodes(py, blocks)).collect::<PyResult<Vec<_>>>()?;
+                Ok(dict!(py, terms: terms, definitions: definitions))
+            })?;
+            set!(d, items: items);
             "definition_list"
         }
         Block::Bibliography { entries, .. } => {
-            let entries = entries.iter().map(|entry| -> PyResult<Py<PyDict>> {
-                let value = PyDict::new(py);
-                value.set_item("attrs", semantic_attrs(py, Some(&entry.attrs))?)?;
-                value.set_item("author", inline_nodes(py, &entry.author)?)?;
-                value.set_item("year", &entry.year)?;
-                value.set_item("body", block_nodes(py, &entry.body)?)?;
-                Ok(value.unbind())
-            }).collect::<PyResult<Vec<_>>>()?;
-            d.set_item("entries", entries)?;
+            let entries = nodes(entries, |entry| {
+                Ok(dict!(
+                py, attrs: attributes(&entry.attrs)?, author: inline_nodes(py, &entry.author)?, year: &entry.year, body: block_nodes(py, &entry.body)?))
+            })?;
+            set!(d, entries: entries);
             "bibliography"
         }
         Block::Table { aligns, head, rows, foot, caption, number, .. } => {
             let columns = mdhtml::ast::table_columns(aligns, head, rows, foot);
-            d.set_item("columns", columns)?;
-            d.set_item("aligns", aligns.iter().map(ToString::to_string).collect::<Vec<_>>())?;
-            for (key, entries) in [("head", head), ("rows", rows), ("foot", foot)] { d.set_item(key, table_nodes(py, entries, columns)?)?; }
-            d.set_item("caption", inline_nodes(py, caption)?)?;
-            d.set_item("caption_text", plain(caption))?;
-            d.set_item("number", number_node(py, number.as_ref())?)?;
+            let entries = |entries| table_nodes(py, entries, columns);
+            set!(d, columns: columns, aligns: aligns.iter().map(ToString::to_string).collect::<Vec<_>>(), head: entries(head)?, rows: entries(rows)?,
+                foot: entries(foot)?, caption: inline_nodes(py, caption)?, caption_text: plain(caption), number: number_node(py, number)?);
             "table"
         }
         Block::Figure { body, caption, number, .. } => {
-            d.set_item("body", block_nodes(py, body)?)?;
-            d.set_item("caption", inline_nodes(py, caption)?)?;
-            d.set_item("caption_text", plain(caption))?;
-            d.set_item("number", number_node(py, number.as_ref())?)?;
+            set!(d, body: block_nodes(py, body)?, caption: inline_nodes(py, caption)?, caption_text: plain(caption), number: number_node(py, number)?);
             "figure"
         }
-        Block::CodeBlock { lang, text, .. } => {
-            d.set_item("text", text)?;
-            d.set_item("lang", lang)?;
-            "code_block"
-        }
-        Block::Script { lang, text } => {
-            d.set_item("text", text)?;
-            d.set_item("lang", lang)?;
-            "script_block"
-        }
-        Block::Math { tex, number, .. } => {
-            d.set_item("tex", tex)?;
-            d.set_item("number", number_node(py, number.as_ref())?)?;
-            "math_block"
-        }
-        Block::Raw { format, text } => {
-            d.set_item("format", format)?;
-            d.set_item("text", text)?;
-            "raw_block"
-        }
-        Block::Html { raw } => { d.set_item("raw", raw)?; "html_block" }
+        Block::CodeBlock { lang, text, .. } => { set!(d, text: text, lang: lang); "code_block" }
+        Block::Script { lang, text } => { set!(d, text: text, lang: lang); "script_block" }
+        Block::Math { tex, number, .. } => { set!(d, tex: tex, number: number_node(py, number)?); "math_block" }
+        Block::Raw { format, text } => { set!(d, format: format, text: text); "raw_block" }
+        Block::Html { raw } => { set!(d, raw: raw); "html_block" }
         Block::Operation(operation) => return operation_node(py, operation, "block"),
         Block::ThematicBreak { .. } => "thematic_break",
     };
-    d.set_item("type", kind)?;
+    set!(d, type: kind);
     Ok(d)
 }
 
-fn table_nodes(py: Python<'_>, entries: &[TableEntry], columns: usize) -> PyResult<Vec<Py<PyDict>>> {
-    entries.iter().map(|entry| {
-        let row = match entry {
-            TableEntry::Operation(op) => {
-                let value = operation_node(py, op, "row")?;
-                value.set_item("columns", columns)?;
-                return Ok(value.unbind());
-            }
-            TableEntry::Row(row) => row,
-        };
-        let value = PyDict::new(py);
-        value.set_item("type", "row")?;
-        value.set_item("attrs", semantic_attrs(py, Some(&row.attrs))?)?;
-        let cells = row.cells.iter().map(|cell| -> PyResult<Py<PyDict>> {
-            let value = PyDict::new(py);
-            value.set_item("attrs", semantic_attrs(py, Some(&cell.attrs))?)?;
-            value.set_item("align", cell.align.to_string())?;
-            value.set_item("content", block_nodes(py, &cell.content)?)?;
-            Ok(value.unbind())
-        }).collect::<PyResult<Vec<_>>>()?;
-        value.set_item("cells", cells)?;
-        Ok(value.unbind())
-    }).collect()
+fn table_nodes<'py>(py: Python<'py>, entries: &[TableEntry], columns: usize) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    nodes(entries, |entry| match entry {
+        TableEntry::Operation(op) => callback_node(py, EncodeNode::Operation(op, "row", Some(columns))),
+        TableEntry::Row(row) => {
+            let cells = nodes(&row.cells, |cell| {
+                Ok(dict!(
+                py, attrs: semantic_attrs(py, Some(&cell.attrs))?, align: cell.align.to_string(), content: block_nodes(py, &cell.content)?))
+            })?;
+            Ok(dict!(py, type: "row", attrs: semantic_attrs(py, Some(&row.attrs))?, cells: cells))
+        }
+    })
 }
 
 fn inline_node<'py>(py: Python<'py>, item: &Inline) -> PyResult<Bound<'py, PyDict>> {
-    let d = PyDict::new(py);
-    d.set_item("attrs", semantic_attrs(py, item.attrs())?)?;
-    d.set_item("form", "inline")?;
+    let d = dict!(py, attrs: semantic_attrs(py, item.attrs())?, form: "inline");
+    if let Some(children) = item.children() { set!(d, children: inline_nodes(py, children)?); }
     let kind = match item {
-        Inline::Text(text) => { d.set_item("text", text)?; "text" }
-        Inline::Emph { children, .. }
-        | Inline::Strong { children, .. }
-        | Inline::Strike { children, .. }
-        | Inline::Highlight { children, .. }
-        | Inline::Superscript { children, .. }
-        | Inline::Subscript { children, .. }
-        | Inline::Span { children, .. }
-        | Inline::Element { children, .. } => {
-            d.set_item("children", inline_nodes(py, children)?)?;
-            match item {
-                Inline::Emph { .. } => "emph", Inline::Strong { .. } => "strong", Inline::Strike { .. } => "strike", Inline::Highlight { .. } => "highlight",
-                Inline::Superscript { .. } => "superscript", Inline::Subscript { .. } => "subscript",
-                Inline::Element { tag, .. } => { d.set_item("tag", tag)?; "element_inline" } _ => "span"
-            }
-        }
-        Inline::Code { text, .. } => { d.set_item("text", text)?; "code" }
-        Inline::Link { children, url, title, .. } => {
-            d.set_item("children", inline_nodes(py, children)?)?;
-            d.set_item("url", url)?;
-            d.set_item("title", title)?;
-            "link"
-        }
-        Inline::Image { alt, url, title, .. } => {
-            d.set_item("alt", alt)?;
-            d.set_item("url", url)?;
-            d.set_item("title", title)?;
-            "image"
-        }
-        Inline::Math { display, tex, .. } => {
-            d.set_item("display", display)?;
-            d.set_item("tex", tex)?;
-            "math_inline"
-        }
-        Inline::Reference { items, .. } => {
-            d.set_item("items", items.iter().map(|item| reference_node(py, item)).collect::<PyResult<Vec<_>>>()?)?;
-            "reference"
-        }
-        Inline::FootnoteRef { label } => { d.set_item("label", label)?; "footnote_ref" }
+        Inline::Text(text) => { set!(d, text: text); "text" } Inline::Emph { .. } => "emph", Inline::Strong { .. } => "strong",
+        Inline::Strike { .. } => "strike", Inline::Highlight { .. } => "highlight", Inline::Superscript { .. } => "superscript",
+        Inline::Subscript { .. } => "subscript", Inline::Span { .. } => "span", Inline::Element { tag, .. } => { set!(d, tag: tag); "element_inline" }
+        Inline::Code { text, .. } => { set!(d, text: text); "code" } Inline::Link { url, title, .. } => { set!(d, url: url, title: title); "link" }
+        Inline::Image { alt, url, title, .. } => { set!(d, alt: alt, url: url, title: title); "image" }
+        Inline::Math { display, tex, .. } => { set!(d, display: display, tex: tex); "math_inline" }
+        Inline::Reference { items, .. } => { set!(d, items: nodes(items, |item| reference_node(py, item))?); "reference" }
+        Inline::FootnoteRef { label } => { set!(d, label: label); "footnote_ref" }
         Inline::Operation(operation) => return operation_node(py, operation, "inline"),
-        Inline::Raw { format, text } => {
-            d.set_item("format", format)?;
-            d.set_item("text", text)?;
-            "raw_inline"
-        }
-        Inline::Html(raw) => { d.set_item("raw", raw)?; "html_inline" }
-        Inline::SoftBreak => "soft_break",
-        Inline::HardBreak => "hard_break",
+        Inline::Raw { format, text } => { set!(d, format: format, text: text); "raw_inline" } Inline::Html(raw) => { set!(d, raw: raw); "html_inline" }
+        Inline::SoftBreak => "soft_break", Inline::HardBreak => "hard_break"
     };
-    d.set_item("type", kind)?;
+    set!(d, type: kind);
     Ok(d)
 }
 
-fn reference_node(py: Python<'_>, item: &Reference) -> PyResult<Py<PyDict>> {
-    let d = PyDict::new(py);
-    d.set_item("target", &item.target)?;
-    d.set_item("tokens", &item.tokens)?;
-    d.set_item("prefix", &item.prefix)?;
-    d.set_item("suffix", &item.suffix)?;
-    Ok(d.unbind())
+fn reference_node<'py>(py: Python<'py>, item: &Reference) -> PyResult<Bound<'py, PyDict>> {
+    Ok(dict!(py, target: &item.target, tokens: &item.tokens, prefix: &item.prefix, suffix: &item.suffix))
 }
 
 fn operation_node<'py>(py: Python<'py>, op: &Operation, form: &str) -> PyResult<Bound<'py, PyDict>> {
-    let d = PyDict::new(py);
-    d.set_item("type", "operation")?;
-    d.set_item("form", form)?;
-    d.set_item("attrs", PyDict::new(py))?;
-    d.set_item("syntax", &op.syntax)?;
-    d.set_item("action", &op.action)?;
-    d.set_item("name", &op.name)?;
-    d.set_item("content", op.content)?;
-    let args = op.args.iter().map(|arg| -> PyResult<Py<PyDict>> {
-        let d = PyDict::new(py);
-        d.set_item("name", &arg.name)?;
-        d.set_item("content", block_nodes(py, &arg.content)?)?;
-        Ok(d.unbind())
-    }).collect::<PyResult<Vec<_>>>()?;
-    d.set_item("args", args)?;
-    Ok(d)
+    let args = nodes(&op.args, |arg| Ok(dict!(py, name: &arg.name, content: block_nodes(py, &arg.content)?)))?;
+    Ok(
+        dict!(py, type: "operation", form: form, attrs: PyDict::new(py), syntax: &op.syntax, action: &op.action, name: &op.name, content: op.content, args: args),
+    )
 }
 
 fn callback_node<'py>(py: Python<'py>, node: EncodeNode<'_>) -> PyResult<Bound<'py, PyDict>> {
@@ -815,7 +615,7 @@ fn callback_node<'py>(py: Python<'py>, node: EncodeNode<'_>) -> PyResult<Bound<'
         EncodeNode::Inline(inline) => inline_node(py, inline),
         EncodeNode::Operation(op, form, columns) => {
             let value = operation_node(py, op, form)?;
-            if let Some(columns) = columns { value.set_item("columns", columns)?; }
+            if let Some(columns) = columns { set!(value, columns: columns); }
             Ok(value)
         }
     }

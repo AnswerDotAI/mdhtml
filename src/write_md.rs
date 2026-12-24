@@ -1,9 +1,9 @@
 use crate::Options;
 use crate::ast::{
-    Align, AssignedNumber, Attr, Block, DefinitionItem, DefinitionTerm, Disclosure, Document, Footnote, Inline, ListItem, Operation, Panel, Reference,
-    TableEntry, TableRow,
+    Align, AssignedNumber, Attr, Block, Disclosure, Document, Footnote, Inline, ListItem, Operation, Panel, Reference, TableCell, TableEntry, TableRow,
+    bibliography_items,
 };
-use crate::render::{EncodeNode, encode_block_with, encode_inlines_with, numbered_tex, panel_attrs};
+use crate::render::{EncodeNode, bibliography_attrs, encode_block_with, encode_inlines_with, numbered_tex, panel_attrs};
 use std::fmt::Write;
 use std::mem;
 use std::ops::Range;
@@ -51,175 +51,136 @@ impl Renderer<'_> {
     fn blocks(&mut self, blocks: &[Block]) -> Result<(), String> { for block in blocks { self.block(block)?; } Ok(()) }
 
     fn block(&mut self, block: &Block) -> Result<(), String> {
-        if let Some(attrs) = block.attrs() { self.anchor(attrs); if self.options.gfm && attrs.id.is_some() { self.out.push_str("\n\n"); } }
+        let gfm = self.options.gfm;
+        if gfm && let Some(anchor) = block.attrs().and_then(anchor_text) { write!(self.out, "{anchor}\n\n").unwrap(); }
         match block {
             Block::Panel(panel) => self.panel(panel)?,
-            Block::Operation(operation) if self.options.gfm => {
-                self.operation(operation, "block")?;
-                self.out.push_str("\n\n");
-            }
+            Block::Operation(operation) if gfm => self.operation_block(operation)?,
+            Block::Paragraph { children, .. } if !gfm && matches!(children.as_slice(), [Inline::Operation(_) | Inline::Html(_)]) => self.html_block(block)?,
             Block::Paragraph { attrs, children } => {
-                if !self.options.gfm && matches!(children.as_slice(), [Inline::Operation(_) | Inline::Html(_)]) { return self.html_block(block); }
-                let align = self.options.gfm.then(|| attr(attrs, "align")).flatten();
+                let align = attrs.pair("align").filter(|_| gfm);
                 if let Some(align) = align { write!(self.out, "<div align=\"{}\">\n\n", escape_attr_str(align)).unwrap(); }
                 self.inlines(children)?;
                 self.out.push('\n');
-                self.ial(attrs, "");
-                self.out.push('\n');
+                self.end_block(attrs);
                 if align.is_some() { self.out.push_str("</div>\n\n"); }
             }
             Block::Plain { children } => {
                 self.inlines(children)?;
                 self.out.push_str("\n\n");
             }
-            Block::Heading { level, attrs, children, number } => {
-                write!(self.out, "{} ", "#".repeat(*level as usize)).unwrap();
-                if self.options.gfm && let Some(number) = number {
-                    self.text(&number.display);
-                    self.out.push(' ');
-                }
-                self.inlines(children)?;
-                self.spaced_attrs(attrs);
-                self.out.push_str("\n\n");
-            }
+            Block::Heading { level, attrs, children, number } => self.heading(*level, attrs, children, number.as_ref())?,
             Block::BlockQuote { attrs, children } => {
                 let body = self.capture_blocks(children, true)?;
                 self.quote(&body);
-                self.ial(attrs, "");
-                self.out.push('\n');
+                self.end_block(attrs);
             }
             Block::List { attrs, ordered, start, tight, items } => self.list(attrs, *ordered, *start, *tight, items)?,
-            Block::DefinitionList { attrs, items } => {
-                if !self.options.gfm && items.iter().flat_map(|item| &item.definitions).any(|body| inline_body(body).is_none()) {
-                    return self.html_block(block);
-                }
+            Block::DefinitionList { items, .. } if gfm => {
                 for item in items {
                     for term in &item.terms {
                         self.anchor(&term.attrs);
-                        if self.options.gfm {
-                            self.delimited("**", &term.inlines, &Attr::default())?;
-                            self.out.push_str("\n\n");
-                        } else {
-                            self.inlines(&term.inlines)?;
-                            self.spaced_attrs(&term.attrs);
-                            self.out.push('\n');
-                        }
-                    }
-                    for body in &item.definitions {
-                        if self.options.gfm { self.blocks(body)?; } else {
-                            self.out.push_str(": ");
-                            self.inlines(inline_body(body).unwrap())?;
-                            self.out.push('\n');
-                        }
-                    }
-                }
-                self.ial(attrs, "");
-                self.out.push('\n');
-            }
-            Block::Bibliography { attrs, entries } => {
-                let items = entries.iter().map(|entry| DefinitionItem { terms: vec![DefinitionTerm {
-                    attrs: {
-                        let mut attrs = entry.attrs.clone();
-                        if let Some(year) = &entry.year {
-                            attrs.set_pair("year", year);
-                        }
-                        attrs
-                    },
-                    inlines: entry.author.clone(),
-                }], definitions: vec![entry.body.clone()] }).collect();
-                let body = self.capture(|renderer| renderer.block(&Block::DefinitionList { attrs: Attr::default(), items }))?;
-                let mut attrs = attrs.clone();
-                attrs.classes.insert(0, "bibliography".into());
-                fenced_div(&attrs, &body, &mut self.out);
-            }
-            Block::CodeBlock { attrs, lang, text } => {
-                if !self.options.gfm && lang.is_none() && !attrs.classes.is_empty() { return self.html_block(block); }
-                let mut code_attrs = attrs.clone();
-                if let Some(lang) = lang { code_attrs.classes.retain(|class| class != lang); }
-                let info = if self.options.gfm { lang.clone().unwrap_or_default() } else {
-                    let mut attrs = code_attrs;
-                    if let Some(lang) = lang { attrs.classes.insert(0, lang.clone()); }
-                    let body = attrs_body(&attrs);
-                    if body.is_empty() { String::new() } else { format!("{{{body}}}") }
-                };
-                fenced_block(&info, text, &mut self.out);
-            }
-            Block::Html { raw, .. } => {
-                self.out.push_str(raw);
-                if !raw.ends_with('\n') { self.out.push('\n'); }
-                self.out.push('\n');
-            }
-            Block::ThematicBreak { attrs } => {
-                self.out.push_str("---\n");
-                self.ial(attrs, "");
-                self.out.push('\n');
-            }
-            Block::Table { attrs, aligns, head, rows, foot, caption, number } => {
-                if let Some(aligns) = pipe_aligns(head, rows, foot, aligns, self.options.gfm) {
-                    let TableEntry::Row(header) = &head[0] else { unreachable!() };
-                    self.table(header, rows, &aligns)?;
-                    if self.options.gfm { self.caption(caption, number)?; }
-                    else if !caption.is_empty() {
-                        self.out.push_str(": ");
-                        self.inlines(caption)?;
-                        self.out.push('\n');
-                    }
-                    self.ial(attrs, "");
-                    self.out.push('\n');
-                } else { self.html_block(block)?; }
-            }
-            Block::Figure { attrs, caption, body, number } => {
-                if self.options.gfm {
-                    self.blocks(body)?;
-                    self.caption(caption, number)?;
-                } else if let Some(Inline::Image { attrs: image_attrs, url, title, .. }) = figure_image(body, caption) {
-                    self.out.push_str("![");
-                    self.inlines(caption)?;
-                    self.link_tail(url, title.as_deref(), image_attrs);
-                    self.out.push('\n');
-                    self.ial(attrs, "");
-                    self.out.push('\n');
-                } else { self.html_block(block)?; }
-            }
-            Block::Div { attrs, children } => {
-                if self.options.gfm { self.blocks(children)?; }
-                else if children.iter().any(|b| matches!(b, Block::Plain { .. })) { self.html_block(block)?; } else {
-                    let body = self.capture_blocks(children, false)?;
-                    fenced_div(attrs, &body, &mut self.out);
-                }
-            }
-            Block::Element { children, .. } if self.options.gfm => self.blocks(children)?,
-            Block::Math { attrs, tex, number, .. } => {
-                self.out.push_str(if self.options.gfm { "$$\n" } else { "\\[\n" });
-                if self.options.gfm { self.out.push_str(&numbered_tex(tex, number.as_ref())); }
-                else { self.out.push_str(tex); }
-                self.out.push_str(if self.options.gfm { "\n$$\n" } else { "\n\\]\n" });
-                self.ial(attrs, "");
-                self.out.push('\n');
-            }
-            Block::Raw { format, text } => {
-                if self.options.gfm {
-                    if self.options.raw.contains(&format.as_str()) {
-                        self.out.push_str(text);
+                        self.delimited("**", &term.inlines, &Attr::default())?;
                         self.out.push_str("\n\n");
                     }
-                } else { fenced_block(&format!("{{={format}}}"), text, &mut self.out); }
+                    for body in &item.definitions { self.blocks(body)?; }
+                }
+                self.out.push('\n');
             }
-            Block::Script { lang, text } => { if !self.options.gfm { fenced_block(&format!("{{{lang}}}"), text, &mut self.out); } }
-            _ => self.html_block(block)?,
+            Block::DefinitionList { items, .. } if items.iter().flat_map(|item| &item.definitions).any(|body| inline_body(body).is_none()) => {
+                self.html_block(block)?;
+            }
+            Block::DefinitionList { attrs, items } => {
+                for item in items {
+                    for term in &item.terms {
+                        self.inlines(&term.inlines)?;
+                        self.spaced_attrs(&term.attrs);
+                        self.out.push('\n');
+                    }
+                    for body in &item.definitions { self.colon_line(inline_body(body).unwrap())?; }
+                }
+                self.end_block(attrs);
+            }
+            Block::Bibliography { attrs, entries } => {
+                let body = self.capture(|renderer| renderer.block(&Block::DefinitionList { attrs: Attr::default(), items: bibliography_items(entries) }))?;
+                fenced_div(&bibliography_attrs(attrs), &body, &mut self.out);
+            }
+            Block::CodeBlock { attrs, lang: None, .. } if !gfm && !attrs.classes.is_empty() => self.html_block(block)?,
+            Block::CodeBlock { attrs, lang, text } => {
+                let mut attrs = attrs.clone();
+                if let Some(lang) = lang {
+                    attrs.classes.retain(|class| class != lang);
+                    attrs.classes.insert(0, lang.clone());
+                }
+                fenced_block(&if gfm { lang.clone().unwrap_or_default() } else { braced(&attrs) }, text, &mut self.out);
+            }
+            Block::Html { raw, .. } => self.html(raw),
+            Block::ThematicBreak { attrs } => {
+                self.out.push_str("---\n");
+                self.end_block(attrs);
+            }
+            Block::Table { attrs, aligns, head, rows, foot, caption, number } => {
+                let Some((header, aligns)) = pipe_table(head, rows, foot, aligns, gfm) else { return self.html_block(block) };
+                self.table(header, rows, &aligns)?;
+                if gfm { self.caption(caption, number)?; }
+                else if !caption.is_empty() { self.colon_line(caption)?; }
+                self.end_block(attrs);
+            }
+            Block::Figure { caption, body, number, .. } if gfm => {
+                self.blocks(body)?;
+                self.caption(caption, number)?;
+            }
+            Block::Figure { attrs, caption, body, .. } => {
+                let Some(Inline::Image { attrs: image_attrs, url, title, .. }) = figure_image(body, caption) else { return self.html_block(block) };
+                self.out.push_str("![");
+                self.inlines(caption)?;
+                self.link_tail(url, title.as_deref(), image_attrs);
+                self.out.push('\n');
+                self.end_block(attrs);
+            }
+            Block::Div { children, .. } | Block::Element { children, .. } if gfm => self.blocks(children)?,
+            Block::Div { attrs, children } if !children.iter().any(|b| matches!(b, Block::Plain { .. })) => {
+                let body = self.capture_blocks(children, false)?;
+                fenced_div(attrs, &body, &mut self.out);
+            }
+            Block::Math { tex, number, .. } if gfm => write!(self.out, "$$\n{}\n$$\n\n", numbered_tex(tex, number.as_ref())).unwrap(),
+            Block::Math { attrs, tex, .. } => {
+                write!(self.out, "\\[\n{tex}\n\\]\n").unwrap();
+                self.end_block(attrs);
+            }
+            Block::Raw { format, text } if gfm => { if self.options.raw.contains(&format.as_str()) { write!(self.out, "{text}\n\n").unwrap(); } }
+            Block::Raw { format, text } => fenced_block(&format!("{{={format}}}"), text, &mut self.out),
+            Block::Script { .. } if gfm => {}
+            Block::Script { lang, text } => fenced_block(&format!("{{{lang}}}"), text, &mut self.out),
+            Block::Operation(_) | Block::Element { .. } | Block::Div { .. } => self.html_block(block)?,
         }
+        Ok(())
+    }
+
+    fn heading(&mut self, level: u8, attrs: &Attr, children: &[Inline], number: Option<&AssignedNumber>) -> Result<(), String> {
+        write!(self.out, "{} ", "#".repeat(level.into())).unwrap();
+        if let Some(number) = number.filter(|_| self.options.gfm) {
+            self.text(&number.display);
+            self.out.push(' ');
+        }
+        self.inlines(children)?;
+        self.spaced_attrs(attrs);
+        self.out.push_str("\n\n");
+        Ok(())
+    }
+
+    /// A definition or a table caption.
+    fn colon_line(&mut self, items: &[Inline]) -> Result<(), String> {
+        self.out.push_str(": ");
+        self.inlines(items)?;
+        self.out.push('\n');
         Ok(())
     }
 
     fn panel(&mut self, panel: &Panel) -> Result<(), String> {
         if !self.options.gfm {
             let body = self.capture(|renderer| {
-                if let Some(title) = &panel.title {
-                    renderer.out.push_str("## ");
-                    renderer.inlines(&title.children)?;
-                    renderer.spaced_attrs(&title.attrs);
-                    renderer.out.push_str("\n\n");
-                }
+                if let Some(title) = &panel.title { renderer.heading(2, &title.attrs, &title.children, None)?; }
                 renderer.blocks(&panel.body)
             })?;
             fenced_div(&panel_attrs(panel), &body, &mut self.out);
@@ -276,8 +237,7 @@ impl Renderer<'_> {
             }
             self.ial(&item.attrs, &" ".repeat(marker.len()));
         }
-        self.ial(attrs, "");
-        self.out.push('\n');
+        self.end_block(attrs);
         Ok(())
     }
 
@@ -306,8 +266,7 @@ impl Renderer<'_> {
                         self.out.push('\n');
                         body.clear();
                     }
-                    self.operation(operation, "block")?;
-                    self.out.push_str("\n\n");
+                    self.operation_block(operation)?;
                 }
             }
         }
@@ -342,6 +301,7 @@ impl Renderer<'_> {
     fn inlines(&mut self, items: &[Inline]) -> Result<(), String> { for item in items { self.inline(item)?; } Ok(()) }
 
     fn inline(&mut self, item: &Inline) -> Result<(), String> {
+        let gfm = self.options.gfm;
         if let Some(attrs) = item.attrs() { self.anchor(attrs); }
         match item {
             Inline::Text(text) => self.text(text),
@@ -350,9 +310,9 @@ impl Renderer<'_> {
             Inline::Emph { attrs, children } => self.delimited("*", children, attrs)?,
             Inline::Strong { attrs, children } => self.delimited("**", children, attrs)?,
             Inline::Strike { attrs, children } => self.delimited("~~", children, attrs)?,
-            Inline::Highlight { attrs, children } => { if self.options.gfm { self.html_inline(item)?; } else { self.delimited("==", children, attrs)?; } }
-            Inline::Superscript { attrs, children } => self.script(item, '^', attrs, children)?,
-            Inline::Subscript { attrs, children } => self.script(item, '~', attrs, children)?,
+            Inline::Highlight { attrs, children } if !gfm => self.delimited("==", children, attrs)?,
+            Inline::Superscript { attrs, children } if !gfm => self.script(item, '^', attrs, children)?,
+            Inline::Subscript { attrs, children } if !gfm => self.script(item, '~', attrs, children)?,
             Inline::Code { attrs, text } => {
                 self.out.push_str(&code_span(text));
                 self.trailing_attrs(attrs);
@@ -362,43 +322,36 @@ impl Renderer<'_> {
                 self.inlines(children)?;
                 self.link_tail(url, title.as_deref(), attrs);
             }
+            Inline::Image { attrs, .. } if gfm && ["width", "height", "align"].iter().any(|key| attrs.pair(key).is_some()) => self.html_inline(item)?,
             Inline::Image { attrs, alt, url, title } => {
-                if self.options.gfm && ["width", "height", "align"].iter().any(|key| attr(attrs, key).is_some()) { self.html_inline(item)?; } else {
-                    self.out.push_str("![");
-                    self.text(alt);
-                    self.link_tail(url, title.as_deref(), attrs);
-                }
+                self.out.push_str("![");
+                self.text(alt);
+                self.link_tail(url, title.as_deref(), attrs);
             }
-            Inline::Reference { attrs, items } => {
-                if self.options.gfm { return Err("GFM export requires references to be baked before serialization".into()); }
-                self.reference(item, attrs, items)?;
-            }
+            Inline::Reference { .. } if gfm => return Err("GFM export requires references to be baked before serialization".into()),
+            Inline::Reference { attrs, items } => self.reference(item, attrs, items)?,
             Inline::Html(raw) => self.out.push_str(raw),
-            Inline::Operation(operation) => { if self.options.gfm { self.operation(operation, "inline")?; } else { self.html_inline(item)?; } }
+            Inline::Operation(operation) if gfm => self.out.push_str(&self.operation_text(operation, "inline")?),
+            Inline::Math { display, tex, .. } if gfm => self.out.push_str(&inline_tex(tex, *display)),
             Inline::Math { attrs, display, tex } => {
-                if self.options.gfm { self.out.push_str(&inline_tex(tex, *display)); } else {
-                    write!(self.out, "{}{}{}", if *display { "\\[" } else { "\\(" }, tex, if *display { "\\]" } else { "\\)" }).unwrap();
-                    self.trailing_attrs(attrs);
-                }
+                let (open, close) = if *display { ("\\[", "\\]") } else { ("\\(", "\\)") };
+                write!(self.out, "{open}{tex}{close}").unwrap();
+                self.trailing_attrs(attrs);
             }
             Inline::FootnoteRef { label } => write!(self.out, "[^{label}]").unwrap(),
+            Inline::Span { children, .. } if gfm => self.inlines(children)?,
             Inline::Span { attrs, children } => {
-                if self.options.gfm { self.inlines(children)?; } else {
-                    self.out.push('[');
-                    self.inlines(children)?;
-                    self.out.push(']');
-                    if attrs.is_empty() { self.out.push_str("{:}"); } else { self.trailing_attrs(attrs); }
-                }
+                self.out.push('[');
+                self.inlines(children)?;
+                write!(self.out, "]{}", braced_or_marker(attrs)).unwrap();
             }
-            Inline::Raw { format, text } => {
-                if self.options.gfm { if self.options.raw.contains(&format.as_str()) { self.out.push_str(text); } } else {
-                    self.out.push_str(&code_span(text));
-                    write!(self.out, "{{={format}}}").unwrap();
-                }
+            Inline::Raw { format, text } if gfm => { if self.options.raw.contains(&format.as_str()) { self.out.push_str(text); } }
+            Inline::Raw { format, text } => write!(self.out, "{}{{={format}}}", code_span(text)).unwrap(),
+            Inline::Element { tag, children, .. } if gfm && !matches!(tag.as_str(), "u" | "kbd" | "abbr" | "ins" | "s" | "b" | "i") => {
+                self.inlines(children)?
             }
-            Inline::Element { tag, children, .. } => {
-                if self.options.gfm && !matches!(tag.as_str(), "u" | "kbd" | "abbr" | "ins" | "s" | "b" | "i") { self.inlines(children)?; }
-                else { self.html_inline(item)?; }
+            Inline::Highlight { .. } | Inline::Superscript { .. } | Inline::Subscript { .. } | Inline::Operation(_) | Inline::Element { .. } => {
+                self.html_inline(item)?;
             }
         }
         Ok(())
@@ -431,7 +384,6 @@ impl Renderer<'_> {
     }
 
     fn script(&mut self, item: &Inline, delimiter: char, attrs: &Attr, children: &[Inline]) -> Result<(), String> {
-        if self.options.gfm { return self.html_inline(item); }
         if let [Inline::Text(text)] = children && !text.is_empty() && !text.chars().any(char::is_whitespace) {
             self.out.push(delimiter);
             self.text(text);
@@ -441,9 +393,9 @@ impl Renderer<'_> {
         } else { self.html_inline(item) }
     }
 
-    fn operation(&mut self, operation: &Operation, form: &str) -> Result<(), String> {
-        let text = self.operation_text(operation, form)?;
-        self.out.push_str(&text);
+    fn operation_block(&mut self, operation: &Operation) -> Result<(), String> {
+        let text = self.operation_text(operation, "block")?;
+        write!(self.out, "{text}\n\n").unwrap();
         Ok(())
     }
 
@@ -479,10 +431,13 @@ impl Renderer<'_> {
     fn html_block(&mut self, block: &Block) -> Result<(), String> {
         let html = if self.options.gfm { encode_block_with(block, &|node, _| self.html_leaf(node, true), true)? }
         else { encode_block_with(block, &|_, _| Ok(None), false)? };
-        self.out.push_str(&html);
-        if !html.ends_with('\n') { self.out.push('\n'); }
-        self.out.push('\n');
+        self.html(&html);
         Ok(())
+    }
+
+    fn html(&mut self, html: &str) {
+        self.out.push_str(html);
+        self.out.push_str(if html.ends_with('\n') { "\n" } else { "\n\n" });
     }
 
     fn html_inline(&mut self, inline: &Inline) -> Result<(), String> {
@@ -510,9 +465,7 @@ impl Renderer<'_> {
         self.trailing_attrs(attrs);
         Ok(())
     }
-    fn trailing_attrs(&mut self, attrs: &Attr) {
-        if !self.options.gfm { let body = attrs_body(attrs); if !body.is_empty() { write!(self.out, "{{{body}}}").unwrap(); } }
-    }
+    fn trailing_attrs(&mut self, attrs: &Attr) { if !self.options.gfm { self.out.push_str(&braced(attrs)); } }
     fn spaced_attrs(&mut self, attrs: &Attr) {
         if !self.options.gfm && !attrs.is_empty() {
             self.out.push(' ');
@@ -521,6 +474,11 @@ impl Renderer<'_> {
     }
     fn ial(&mut self, attrs: &Attr, indent: &str) {
         if !self.options.gfm { let body = attrs_body(attrs); if !body.is_empty() { writeln!(self.out, "{indent}{{: {body}}}").unwrap(); } }
+    }
+
+    fn end_block(&mut self, attrs: &Attr) {
+        self.ial(attrs, "");
+        self.out.push('\n');
     }
 
     fn capture(&mut self, render: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<String, String> {
@@ -560,21 +518,18 @@ fn figure_image<'a>(body: &'a [Block], caption: &[Inline]) -> Option<&'a Inline>
     (alt == &crate::plain(caption)).then_some(image)
 }
 
-fn pipe_aligns(head: &[TableEntry], rows: &[TableEntry], foot: &[TableEntry], defaults: &[Align], gfm: bool) -> Option<Vec<Align>> {
+/// The header row and column alignments of a table that a pipe table can hold.
+fn pipe_table<'a>(head: &'a [TableEntry], rows: &[TableEntry], foot: &[TableEntry], defaults: &[Align], gfm: bool) -> Option<(&'a TableRow, Vec<Align>)> {
     let [TableEntry::Row(header)] = head else { return None; };
     if !foot.is_empty() || !header.attrs.is_empty() || header.cells.is_empty() { return None; }
     if !gfm && rows.iter().any(|row| matches!(row, TableEntry::Operation(_))) { return None; }
-    let aligns: Vec<_> = header.cells.iter().enumerate()
-        .map(|(i, cell)| if cell.align == Align::None { defaults.get(i).copied().unwrap_or_default() } else { cell.align }).collect();
+    let align = |(i, cell): (usize, &TableCell)| if cell.align == Align::None { defaults.get(i).copied().unwrap_or_default() } else { cell.align };
+    let aligns: Vec<_> = header.cells.iter().enumerate().map(align).collect();
     for row in std::iter::once(header).chain(rows.iter().filter_map(|entry| match entry { TableEntry::Row(row) => Some(row), _ => None })) {
-        if !row.attrs.is_empty() || row.cells.len() != aligns.len() { return None; }
-        for (i, cell) in row.cells.iter().enumerate() {
-            if !cell.attrs.is_empty() || inline_body(&cell.content).is_none() { return None; }
-            let align = if cell.align == Align::None { defaults.get(i).copied().unwrap_or_default() } else { cell.align };
-            if align != aligns[i] { return None; }
-        }
+        if !row.attrs.is_empty() || !row.cells.iter().enumerate().map(align).eq(aligns.iter().copied()) { return None; }
+        if row.cells.iter().any(|cell| !cell.attrs.is_empty() || inline_body(&cell.content).is_none()) { return None; }
     }
-    Some(aligns)
+    Some((header, aligns))
 }
 
 fn generated_html(text: &str) -> String {
@@ -586,8 +541,6 @@ fn generated_html(text: &str) -> String {
 
 /// GitHub needs both dollar signs next to the expression.
 fn inline_tex(tex: &str, display: bool) -> String { format!("${}{}$", if display { "\\displaystyle " } else { "" }, tex.trim()) }
-
-fn attr<'a>(attrs: &'a Attr, key: &str) -> Option<&'a str> { attrs.pairs.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_str()) }
 
 fn escape_text_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -611,13 +564,17 @@ pub(crate) fn attrs_body(attrs: &Attr) -> String {
     parts.join(" ")
 }
 
+/// `attrs` as an attribute list, or nothing when there are none.
+fn braced(attrs: &Attr) -> String { if attrs.is_empty() { String::new() } else { format!("{{{}}}", attrs_body(attrs)) } }
+
+/// `attrs` as an attribute list, `{:}` when there are none, for syntax that needs one.
+fn braced_or_marker(attrs: &Attr) -> String { if attrs.is_empty() { "{:}".into() } else { braced(attrs) } }
+
 pub(crate) fn longest_run(text: &str, marker: char) -> usize { text.split(|ch| ch != marker).map(str::len).max().unwrap_or(0) }
 
 pub(crate) fn fenced_div(attrs: &Attr, body: &str, out: &mut String) {
     let fence = ":".repeat((longest_run(body, ':') + 1).max(3));
-    let attrs = attrs_body(attrs);
-    let attrs = if attrs.is_empty() { "{:}".into() } else { format!("{{{attrs}}}") };
-    write!(out, "{fence} {attrs}\n{body}").unwrap();
+    write!(out, "{fence} {}\n{body}", braced_or_marker(attrs)).unwrap();
     if !body.ends_with('\n') { out.push('\n'); }
     writeln!(out, "{fence}\n").unwrap();
 }

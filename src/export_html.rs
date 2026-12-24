@@ -92,6 +92,8 @@ fn is_unlisted(dom: &Dom, mut el: NodeId) -> bool {
     false
 }
 
+fn code_child(dom: &Dom, pre: NodeId) -> Option<NodeId> { dom.element_children(pre).into_iter().find(|&c| dom.is_tag(c, "code", None)) }
+
 impl Exporter {
     fn run(&mut self, opts: &HtmlExportOptions) -> Result<(), String> {
         self.lower_panels();
@@ -103,18 +105,16 @@ impl Exporter {
         if opts.auto_ids { self.auto_ids(&els, opts); }
         let refs = els.iter().copied().filter(|&e| self.dom.has_class(e, "xref")).collect();
         self.prefix_ids(&els, &refs, opts);
-        for &t in &els {
-            if self.dom.tag(t) == Some("table") {
-                if self.dom.attr(t, "colwidths").is_some() { self.colgroup(t)?; }
-                self.table_width(t);
+        for &e in &els {
+            if self.dom.tag(e) == Some("table") {
+                self.colgroup(e)?;
+                self.table_width(e);
             }
+            if self.dom.tag(e) == Some("pre") { self.hl(e, opts)?; }
         }
-        let hl_on = opts.hl.is_some();
-        if hl_on || opts.hl_lang.is_some() || opts.code_wrap.is_some() { for &pre in &els { if self.dom.tag(pre) == Some("pre") { self.hl(pre, opts)?; } } }
         if opts.toc {
             let nav = self.toc_nav();
-            let first = self.dom.children(DOCUMENT).first().copied();
-            self.dom.insert_before(DOCUMENT, nav, first).unwrap();
+            self.prepend(DOCUMENT, nav);
         }
         Ok(())
     }
@@ -138,8 +138,7 @@ impl Exporter {
                 let title = self.dom.create_element(if folds { "summary" } else { "header" }, &[]);
                 let text = self.dom.create_text(&label);
                 self.dom.append_child(title, text).unwrap();
-                let first = self.dom.children(e).first().copied();
-                self.dom.insert_before(e, title, first).unwrap();
+                self.prepend(e, title);
             }
         }
     }
@@ -179,30 +178,22 @@ impl Exporter {
 
     /// Lower a `colwidths` attribute to a colgroup; `fr` values share the width remaining after fixed lengths.
     fn colgroup(&mut self, el: NodeId) -> Result<(), String> {
-        let toks: Vec<String> =
-            self.dom.remove_attr(el, "colwidths").unwrap().expect("caller checked colwidths").split_whitespace().map(str::to_string).collect();
-        let fixed: Vec<&str> = toks.iter().filter(|t| !t.ends_with("fr")).map(String::as_str).collect();
-        let mut tot = 0.0;
-        for t in toks.iter().filter(|t| t.ends_with("fr")) {
-            let v: f64 = t[..t.len() - 2].parse().map_err(|_| format!("bad colwidths value {t:?}"))?;
-            tot += v;
-        }
+        let Some(widths) = self.dom.remove_attr(el, "colwidths").unwrap() else { return Ok(()) };
+        let fraction = |width: &str| width.strip_suffix("fr").map(str::parse::<f64>).transpose().map_err(|_| format!("bad colwidths value {width:?}"));
+        let widths = widths.split_whitespace().map(|width| Ok((width, fraction(width)?))).collect::<Result<Vec<_>, String>>()?;
+        let total: f64 = widths.iter().filter_map(|(_, fraction)| *fraction).sum();
+        let fixed = widths.iter().filter(|(_, fraction)| fraction.is_none()).map(|(width, _)| *width).collect::<Vec<_>>().join(" - ");
         let cg = self.dom.create_element("colgroup", &[]);
-        for t in &toks {
-            let w = if t.ends_with("fr") {
-                let v: f64 = t[..t.len() - 2].parse().map_err(|_| format!("bad colwidths value {t:?}"))?;
-                let share = v / tot;
-                if fixed.is_empty() { format!("{}%", fmt_g(share * 100.0)) } else { format!("calc((100% - {}) * {})", fixed.join(" - "), fmt_g(share)) }
-            } else { t.clone() };
-            let col = self.dom.create_element("col", &[("style", &format!("width:{w}"))]);
+        for (width, fraction) in &widths {
+            let width = match fraction {
+                Some(v) if fixed.is_empty() => format!("{}%", fmt_g(v / total * 100.0)), Some(v) => format!("calc((100% - {fixed}) * {})", fmt_g(v / total)),
+                None => width.to_string()
+            };
+            let col = self.dom.create_element("col", &[("style", &format!("width:{width}"))]);
             self.dom.append_child(cg, col).unwrap();
         }
-        let style = match self.dom.attr(el, "style") { Some(s) => format!("{};", s.trim_end_matches([';', ' '])), None => String::new() };
-        self.dom.set_attr(el, "style", &format!("{style}table-layout:fixed;width:100%")).unwrap();
-        let kids = self.dom.children(el);
-        let pos = if kids.first().is_some_and(|&k| self.dom.tag(k) == Some("caption")) { 1 } else { 0 };
-        let reference = self.dom.children(el).get(pos).copied();
-        self.dom.insert_before(el, cg, reference).unwrap();
+        self.add_style(el, "table-layout:fixed;width:100%");
+        self.prepend(el, cg);
         Ok(())
     }
 
@@ -212,61 +203,60 @@ impl Exporter {
         let val = if w.parse::<f64>().is_ok() { format!("{w}px") } else { w };
         if !css_length(&val) { return; }
         self.dom.remove_attr(el, "width").unwrap();
-        let style = match self.dom.attr(el, "style") { Some(s) => format!("{};", s.trim_end_matches([';', ' '])), None => String::new() };
-        self.dom.set_attr(el, "style", &format!("{style}width:{val}")).unwrap();
+        self.add_style(el, &format!("width:{val}"));
+    }
+
+    fn prepend(&mut self, parent: NodeId, child: NodeId) {
+        let first = self.dom.children(parent).first().copied();
+        self.dom.insert_before(parent, child, first).unwrap();
+    }
+
+    fn add_style(&mut self, el: NodeId, css: &str) {
+        let style = self.dom.attr(el, "style").map(|s| format!("{};", s.trim_end_matches([';', ' ']))).unwrap_or_default();
+        self.dom.set_attr(el, "style", &format!("{style}{css}")).unwrap();
     }
 
     fn hl(&mut self, pre: NodeId, opts: &HtmlExportOptions) -> Result<(), String> {
-        let Some(code) = self.dom.element_children(pre).into_iter().find(|&c| self.dom.is_tag(c, "code", None)) else { return Ok(()) };
-        let mut lang: Option<String> =
-            self.dom.attr(code, "class").unwrap_or("").split_whitespace().find_map(|c| c.strip_prefix("language-")).map(str::to_string);
+        let Some(code) = code_child(&self.dom, pre) else { return Ok(()) };
+        let mut lang = crate::html::code_language(&self.dom, code).map(str::to_string);
         let text = self.dom.to_text(code);
         if let Some(hook) = opts.hl_lang {
             let new = hook(&text, lang.as_deref())?;
-            if new != lang { lang = new; if let Some(l) = &lang { self.dom.set_attr(code, "class", &format!("language-{l}")).unwrap(); } }
+            if new != lang && let Some(l) = &new { self.dom.set_attr(code, "class", &format!("language-{l}")).unwrap(); }
+            lang = new;
         }
-        let mut cur = pre;
-        if opts.hl.is_some() && let Some(l) = &lang {
-            // The dialect highlights itself: `md` fences go through
-            // `highlight_md` (always span-shaped); every other language goes
-            // to the `hl_fn` hook, when one is provided.
-            let own = matches!(l.as_str(), "markdown" | "md");
-            if !own && opts.hl_fn.is_none() && !self.warnings.iter().any(|w| w.starts_with("highlighting requested")) {
-                self.warnings
-                    .push("highlighting requested but no highlighter provided: code blocks render plain (from Python, pip install 'mdhtml[hl]')".to_string());
-            }
-            let markup = if own { Some(crate::highlight::highlight_md(&text, "hl-")) }
-            else if opts.hl == Some(HlMode::Spans) {
-                match opts.hl_fn { Some(hook) => hook(&text, l, HlMode::Spans)?, None => None }
-            } else { None };
-            if let Some(markup) = markup {
-                // A hook may return inner spans or a whole `<pre><code>` block;
-                // either way our own wrapper elements and their attributes stay.
-                let frag = parse_fragment(&markup, "body");
-                let mut src = DOCUMENT;
-                if let [root] = frag.element_children(DOCUMENT)[..] && frag.is_tag(root, "pre", None)
-                    && let Some(c) = frag.element_children(root).into_iter().find(|&c| frag.is_tag(c, "code", None)) { src = c; }
+        let mut block = pre;
+        if let Some(mode) = opts.hl && let Some(l) = &lang && let Some(markup) = self.highlighted(&text, l, mode, opts)? {
+            // The markup is a component with `toks`, a whole `<pre><code>`, or only its spans. Our own `<pre>` and `<code>` keep their attributes in every case.
+            let markup = parse_fragment(&markup, "body");
+            let root = match markup.element_children(DOCUMENT)[..] { [root] => Some(root), _ => None };
+            if let Some(toks) = root.and_then(|root| markup.attr(root, "toks")) {
+                block = self.dom.create_element("hl-code", &[("toks", toks)]);
+                self.dom.replace(pre, block).unwrap();
+                self.dom.append_child(block, pre).unwrap();
+            } else {
+                let spans = root.filter(|&root| markup.is_tag(root, "pre", None)).and_then(|pre| code_child(&markup, pre)).unwrap_or(DOCUMENT);
                 self.dom.clear_children(code);
-                for child in frag.children(src).to_vec() {
-                    let imported = self.dom.import(&frag, child);
-                    self.dom.append_child(code, imported).unwrap();
+                for &span in markup.children(spans) {
+                    let span = self.dom.import(&markup, span);
+                    self.dom.append_child(code, span).unwrap();
                 }
-            } else if opts.hl == Some(HlMode::Api) && let Some(hook) = opts.hl_fn && let Some(markup) = hook(&text, l, HlMode::Api)? {
-                let frag = parse_fragment(&markup, "body");
-                let root = frag.element_children(DOCUMENT).first().copied();
-                let toks = root.and_then(|r| frag.attr(r, "toks")).unwrap_or("").to_string();
-                let hlc = self.dom.create_element("hl-code", &[("toks", &toks)]);
-                self.dom.replace(pre, hlc).unwrap();
-                self.dom.append_child(hlc, pre).unwrap();
-                cur = hlc;
             }
         }
-        if let Some(hook) = opts.code_wrap && let Some(repl) = hook(&self.dom.to_html(cur), lang.as_deref(), &text)? {
-            let frag = parse_fragment(&repl, "body");
-            let imported = self.dom.import(&frag, DOCUMENT);
-            self.dom.replace(cur, imported).unwrap();
+        if let Some(hook) = opts.code_wrap && let Some(wrapped) = hook(&self.dom.to_html(block), lang.as_deref(), &text)? {
+            let wrapped = self.dom.import(&parse_fragment(&wrapped, "body"), DOCUMENT);
+            self.dom.replace(block, wrapped).unwrap();
         }
         Ok(())
+    }
+
+    /// Markup for `text`: the dialect highlights itself, and every other language goes to the `hl_fn` hook.
+    fn highlighted(&mut self, text: &str, lang: &str, mode: HlMode, opts: &HtmlExportOptions) -> Result<Option<String>, String> {
+        const MISSING: &str = "highlighting requested but no highlighter provided: code blocks render plain (from Python, pip install 'mdhtml[hl]')";
+        if matches!(lang, "markdown" | "md") { return Ok(Some(crate::highlight::highlight_md(text, "hl-"))); }
+        if let Some(hook) = opts.hl_fn { return hook(text, lang, mode); }
+        if !self.warnings.iter().any(|w| w == MISSING) { self.warnings.push(MISSING.into()); }
+        Ok(None)
     }
 
     fn toc_nav(&mut self) -> NodeId {

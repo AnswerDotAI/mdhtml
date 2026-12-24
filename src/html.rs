@@ -77,27 +77,26 @@ impl<'a> Node<'a> {
     }
     pub fn language(self) -> Option<&'a str> {
         if let Some(lang) = self.attr("type").and_then(|t| t.strip_prefix("text/")).and_then(|t| t.strip_suffix("-block")) { return Some(lang); }
-        self.code().and_then(|id| self.dom.attr(id, "class")).and_then(|s| s.split_whitespace().find_map(|s| s.strip_prefix("language-")))
+        self.code().and_then(|id| code_language(self.dom, id))
     }
     pub fn payload(self) -> (Option<String>, Option<String>) {
         let text = self.dom.to_text(self.id);
         crate::resolve::decode_raw(&text, self.attr("data-encoding"))
     }
+    /// The escaped label of the footnote that this item defines or this superscript refers to.
     pub fn note(self) -> Option<&'a str> {
         if self.dom.tag(self.id) == Some("li") {
-            let mut parent = self.dom.get(self.id).parent;
-            while let Some(id) = parent {
-                if self.dom.tag(id) == Some("section") && self.dom.has_class(id, "footnotes") { return self.attr("id").filter(|s| s.starts_with("fn-")); }
-                parent = self.dom.get(id).parent;
-            }
-            return None;
+            let mut ancestors = std::iter::successors(self.dom.parent(self.id), |&id| self.dom.parent(id));
+            let in_footnotes = ancestors.any(|id| self.dom.tag(id) == Some("section") && self.dom.has_class(id, "footnotes"));
+            return self.attr("id").filter(|_| in_footnotes)?.strip_prefix("fn-");
         }
-        self.children().iter().find_map(|&id| {
-            let node = Self::new(self.dom, id);
-            node.has_class("footnote-ref").then(|| node.attr("href").and_then(|s| s.strip_prefix('#'))).flatten()
-        })
+        self.children().iter().map(|&id| Self::new(self.dom, id)).filter(|node| node.has_class("footnote-ref"))
+            .find_map(|node| node.attr("href")?.strip_prefix("#fn-"))
     }
 }
+
+/// The language that a `code` element's `language-*` class names.
+pub fn code_language(dom: &Dom, code: NodeId) -> Option<&str> { dom.attr(code, "class")?.split_whitespace().find_map(|s| s.strip_prefix("language-")) }
 
 pub fn blank(dom: &Dom, id: NodeId) -> bool { matches!(&dom.get(id).data, NodeData::Text { contents } if contents.trim().is_empty()) }
 

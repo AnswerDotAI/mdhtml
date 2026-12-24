@@ -34,6 +34,7 @@ impl<'a> Importer<'a> {
         }
         result
     }
+    fn attr(&self, id: NodeId, name: &str) -> &'a str { self.dom.attr(id, name).unwrap_or("") }
     fn math_attrs(&self, id: NodeId) -> Attr {
         let mut attrs = self.attrs(id, &[]);
         attrs.classes.retain(|c| !matches!(c.as_str(), "math" | "inline" | "display"));
@@ -54,72 +55,57 @@ impl<'a> Importer<'a> {
         }).collect()
     }
     fn block(&mut self, id: NodeId) -> Option<Block> {
-        let kind = self.node(id).kind();
+        let node = self.node(id);
+        let kind = node.kind();
         let attrs = self.attrs(id, &[]);
         Some(match kind {
-            "p" => Block::Paragraph { attrs, children: self.prose(self.dom.children(id)) },
-            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                Block::Heading { attrs, level: kind.as_bytes()[1] - b'0', children: self.prose(self.dom.children(id)), number: None }
-            }
+            "p" => Block::Paragraph { attrs, children: self.prose_of(id) },
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => Block::Heading { attrs, level: kind.as_bytes()[1] - b'0', children: self.prose_of(id), number: None },
             "blockquote" => Block::BlockQuote { attrs, children: self.blocks(id) },
             "hr" => Block::ThematicBreak { attrs },
             "panel" => {
-                let title = self.node(id).title().map(|title| PanelTitle { attrs: self.attrs(title, &[]), children: self.prose(self.dom.children(title)) });
-                let kind = self.dom.attr(id, "data-callout").unwrap_or("").into();
-                let disclosure = match self.dom.attr(id, "data-disclosure") {
-                    Some("open") => Disclosure::Open, Some("closed") => Disclosure::Closed, _ => Disclosure::Fixed
-                };
-                let body = self.block_nodes(&self.node(id).body(), false, false);
-                Block::Panel(Panel { attrs: self.attrs(id, &["data-panel", "data-callout", "data-disclosure"]), kind, disclosure, title, body })
+                let mut panel = Panel::from_attrs(&attrs)?;
+                panel.title = node.title().map(|title| PanelTitle { attrs: self.attrs(title, &[]), children: self.prose_of(title) });
+                panel.body = self.block_nodes(&node.body(), false, false);
+                Block::Panel(panel)
             }
             "math" => Block::Math { attrs: self.math_attrs(id), tex: self.dom.to_text(id), number: None },
-            "code_block" => {
-                Block::CodeBlock { attrs, lang: self.node(id).language().map(str::to_string), text: self.dom.to_text(self.node(id).code().unwrap_or(id)) }
-            }
-            "active_code" => Block::Script { lang: self.node(id).language().unwrap().into(), text: self.payload(id) },
-            "raw" => Block::Raw { format: self.dom.attr(id, "data-format").unwrap_or("").into(), text: self.payload(id) },
+            "code_block" => Block::CodeBlock { attrs, lang: node.language().map(str::to_string), text: self.dom.to_text(node.code().unwrap_or(id)) },
+            "active_code" => Block::Script { lang: node.language().unwrap().into(), text: self.payload(id) },
+            "raw" => Block::Raw { format: self.attr(id, "data-format").into(), text: self.payload(id) },
             "template" => match self.operation(id) { Some(op) => Block::Operation(op), None => Block::Html { raw: self.dom.to_html(id) } },
             "ul" | "ol" => {
+                let mut tight = true;
                 let items = self.dom.element_children(id).into_iter().filter(|&id| self.dom.tag(id) == Some("li")).map(|item| {
-                    let mut children = self.dom.children(item).to_vec();
-                    let checked = children.first().copied().filter(|&id| self.node(id).kind() == "checkbox").map(|id| {
-                        children.remove(0);
-                        self.dom.attr(id, "checked").is_some()
-                    });
-                    ListItem { attrs: self.attrs(item, &[]), checked, blocks: self.block_nodes(&children, false, false) }
+                    tight &= !self.dom.element_children(item).iter().any(|&id| self.dom.tag(id) == Some("p"));
+                    let (checked, children) = match self.dom.children(item) {
+                        [first, rest @ ..] if self.node(*first).kind() == "checkbox" => (Some(self.dom.attr(*first, "checked").is_some()), rest),
+                        children => (None, children),
+                    };
+                    ListItem { attrs: self.attrs(item, &[]), checked, blocks: self.block_nodes(children, false, false) }
                 }).collect();
-                Block::List { attrs: self.attrs(id, &["start"]), ordered: kind == "ol",
-                    start: self.dom.attr(id, "start").and_then(|s| s.parse().ok()).unwrap_or(1),
-                    tight: !self.dom.element_children(id).iter().any(|&item| self.dom.element_children(item).iter().any(|&id| self.dom.tag(id) == Some("p"))),
-                    items }
+                Block::List { attrs: self.attrs(id, &["start"]), ordered: kind == "ol", start: self.attr(id, "start").parse().unwrap_or(1), tight, items }
             }
             "table" => self.table(id),
-            "figure" => {
-                let caption = self.node(id).title().map(|id| self.prose(self.dom.children(id))).unwrap_or_default();
-                Block::Figure { attrs, caption, body: self.block_nodes(&self.node(id).body(), false, false), number: None }
-            }
+            "figure" => Block::Figure { attrs, caption: self.caption(id), body: self.block_nodes(&node.body(), false, false), number: None },
             "dl" => {
-                let mut items: Vec<DefinitionItem> = Vec::new();
-                for child in self.dom.element_children(id) {
-                    if self.dom.tag(child) == Some("dt") {
-                        if items.last().is_none_or(|item| !item.definitions.is_empty()) {
-                            items.push(DefinitionItem { terms: Vec::new(), definitions: Vec::new() });
-                        }
-                        items.last_mut().unwrap().terms.push(DefinitionTerm { attrs: self.attrs(child, &[]), inlines: self.prose(self.dom.children(child)) });
-                    } else if self.dom.tag(child) == Some("dd") {
-                        if items.is_empty() { items.push(DefinitionItem { terms: Vec::new(), definitions: Vec::new() }); }
-                        items.last_mut().unwrap().definitions.push(self.blocks(child));
-                    }
-                }
+                let is_term = |&id: &NodeId| self.dom.tag(id) == Some("dt");
+                let entries: Vec<_> = self.dom.element_children(id).into_iter().filter(|id| is_term(id) || self.dom.tag(*id) == Some("dd")).collect();
+                // A term after a definition starts the next item.
+                let items = entries.chunk_by(|a, b| is_term(a) || !is_term(b)).map(|item| {
+                    let (terms, definitions) = item.split_at(item.partition_point(is_term));
+                    DefinitionItem { terms: terms.iter().map(|&id| DefinitionTerm { attrs: self.attrs(id, &[]), inlines: self.prose_of(id) }).collect(),
+                        definitions: definitions.iter().map(|&id| self.blocks(id)).collect() }
+                }).collect();
                 Block::DefinitionList { attrs, items }
             }
-            "bibliography" => crate::ast::bibliography_block(attrs, self.blocks(id)),
+            "bibliography" => bibliography_block(attrs, self.blocks(id)),
             "footnotes" => {
                 for item in self.dom.descendants(id) {
-                    if self.node(item).kind() != "footnote" { continue; }
-                    let label = unescape(self.node(item).note().unwrap().strip_prefix("fn-").unwrap());
+                    let node = self.node(item);
+                    if node.kind() != "footnote" { continue; }
                     let blocks = self.blocks(item);
-                    self.notes.push(Footnote { label, blocks });
+                    self.notes.push(Footnote { label: unescape(node.note()?), blocks });
                 }
                 return None;
             }
@@ -129,18 +115,18 @@ impl<'a> Importer<'a> {
             _ => Block::Element { tag: self.dom.tag(id).unwrap_or("div").into(), attrs, children: self.flow_blocks(id) },
         })
     }
+    fn caption(&mut self, id: NodeId) -> Vec<Inline> { self.node(id).title().map(|title| self.prose_of(title)).unwrap_or_default() }
     fn table(&mut self, id: NodeId) -> Block {
-        let mut head = Vec::new();
-        let mut rows = Vec::new();
-        let mut foot = Vec::new();
+        let (mut head, mut rows, mut foot) = (Vec::new(), Vec::new(), Vec::new());
         for (section, row) in self.node(id).rows() {
             let entry = if self.node(row).kind() == "template" {
                 let Some(op) = self.operation(row) else { return Block::Html { raw: self.dom.to_html(id) }; };
                 TableEntry::Operation(op)
             } else {
-                let cells = self.node(row).cells().into_iter().map(|id| TableCell { attrs: self.attrs(id, &["align"]), align: match self.dom.attr(id, "align") {
-                    Some("left") => Align::Left, Some("center") => Align::Center, Some("right") => Align::Right, _ => Align::None
-                }, content: self.blocks(id) }).collect();
+                let cells = self.node(row).cells().into_iter().map(|cell| {
+                    let align = match self.attr(cell, "align") { "left" => Align::Left, "center" => Align::Center, "right" => Align::Right, _ => Align::None };
+                    TableCell { attrs: self.attrs(cell, &["align"]), align, content: self.blocks(cell) }
+                }).collect();
                 TableEntry::Row(TableRow { attrs: self.attrs(row, &[]), cells })
             };
             match section { "thead" => head.push(entry), "tfoot" => foot.push(entry), _ => rows.push(entry) }
@@ -148,10 +134,10 @@ impl<'a> Importer<'a> {
         let aligns = head.iter().find_map(|e| match e {
             TableEntry::Row(row) => Some(row.cells.iter().map(|c| c.align).collect()), _ => None
         }).unwrap_or_default();
-        let caption = self.node(id).title().map(|id| self.prose(self.dom.children(id))).unwrap_or_default();
-        Block::Table { attrs: self.attrs(id, &[]), aligns, head, rows, foot, caption, number: None }
+        Block::Table { attrs: self.attrs(id, &[]), aligns, head, rows, foot, caption: self.caption(id), number: None }
     }
     fn inlines(&mut self, id: NodeId) -> Vec<Inline> { self.inline_nodes(self.dom.children(id)) }
+    fn prose_of(&mut self, id: NodeId) -> Vec<Inline> { self.prose(self.dom.children(id)) }
     fn prose(&mut self, ids: &[NodeId]) -> Vec<Inline> {
         let mut items = self.inline_nodes(ids);
         let space = |item: &Inline| matches!(item, Inline::Text(text) if text.trim_matches(' ').is_empty());
@@ -188,13 +174,13 @@ impl<'a> Importer<'a> {
                 items: self.dom.element_children(id).into_iter().map(|id| self.reference(id)).collect() },
             "a" if self.dom.attr(id, "href").is_some() => Inline::Link { attrs: self.attrs(id, &["href", "title"]),
                 url: self.dom.attr(id, "href").unwrap().into(), title: self.dom.attr(id, "title").map(str::to_string), children: self.inlines(id) },
-            "img" => Inline::Image { attrs: self.attrs(id, &["src", "alt", "title"]), alt: self.dom.attr(id, "alt").unwrap_or("").into(),
-                url: self.dom.attr(id, "src").unwrap_or("").into(), title: self.dom.attr(id, "title").map(str::to_string) },
+            "img" => Inline::Image { attrs: self.attrs(id, &["src", "alt", "title"]), alt: self.attr(id, "alt").into(), url: self.attr(id, "src").into(),
+                title: self.dom.attr(id, "title").map(str::to_string) },
             "span" => Inline::Span { attrs, children: self.inlines(id) },
             "br" if attrs.is_empty() => Inline::HardBreak,
             "br" => Inline::Element { tag: "br".into(), attrs, children: Vec::new() },
-            "footnote_ref" => Inline::FootnoteRef { label: unescape(self.node(id).note().unwrap().strip_prefix("fn-").unwrap()) },
-            "raw" => Inline::Raw { format: self.dom.attr(id, "data-format").unwrap_or("").into(), text: self.payload(id) },
+            "footnote_ref" => Inline::FootnoteRef { label: unescape(self.node(id).note()?) },
+            "raw" => Inline::Raw { format: self.attr(id, "data-format").into(), text: self.payload(id) },
             "template" => self.operation(id).map(Inline::Operation).unwrap_or_else(|| Inline::Html(self.dom.to_html(id))),
             "backref" => return None,
             "inert" => Inline::Html(self.dom.to_html(id)),
@@ -203,8 +189,8 @@ impl<'a> Importer<'a> {
     }
     fn reference(&self, id: NodeId) -> Reference {
         Reference { target: self.dom.attr(id, "href").unwrap_or("#").trim_start_matches('#').into(),
-            tokens: self.dom.attr(id, "data-ref").unwrap_or("").split_whitespace().map(str::to_string).collect(), prefix: self.dom.to_text(id),
-            suffix: self.dom.attr(id, "data-suffix").unwrap_or("").into() }
+            tokens: self.attr(id, "data-ref").split_whitespace().map(str::to_string).collect(), prefix: self.dom.to_text(id),
+            suffix: self.attr(id, "data-suffix").into() }
     }
     fn operation(&mut self, id: NodeId) -> Option<Operation> {
         let (syntax, action) = self.dom.attr(id, "data-op").unwrap().split_once(':').unwrap_or(("", "unknown"));

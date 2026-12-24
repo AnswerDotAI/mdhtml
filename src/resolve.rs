@@ -8,7 +8,7 @@ use std::mem;
 use base64::Engine;
 
 use crate::Diagnostic;
-use crate::ast::{AssignedNumber, Attr, Block, Document, Inline, Reference, TableEntry};
+use crate::ast::{AssignedNumber, Attr, BibliographyEntry, Block, Content, Document, Inline, Panel, Reference};
 
 /// Heading numbering disabled, named, or specified as `(lvlText, numFmt)` pairs.
 #[derive(Clone, Debug)]
@@ -95,16 +95,6 @@ fn ref_variant(tokens: &HashSet<String>) -> String {
     VARIANTS.iter().find(|v| tokens.contains(**v)).map(|v| v.to_string()).unwrap_or_else(|| "full".to_string())
 }
 
-/// Per-item `(separator, prefix?, plural?)` for a `data-refs` group: one pluralized prefix for a same-type group, per-item prefixes for mixed.
-fn group_plan(types: &[&str], individual: bool) -> Vec<(&'static str, bool, bool)> {
-    let n = types.len();
-    let mixed = individual || types.iter().collect::<HashSet<_>>().len() > 1;
-    (0..n).map(|i| {
-        let sep = if i == 0 { "" } else if i == n - 1 { " and " } else { ", " };
-        (sep, mixed || i == 0, !mixed && n > 1)
-    }).collect()
-}
-
 /// Decoded payload of an MDHTML raw-data script as `(payload, warning)`, one side `None`.
 pub fn decode_raw(payload: &str, encoding: Option<&str>) -> (Option<String>, Option<String>) {
     match encoding {
@@ -123,7 +113,9 @@ pub fn decode_raw(payload: &str, encoding: Option<&str>) -> (Option<String>, Opt
     }
 }
 
-fn letter(n: u32) -> String { let ch = (b'a' + ((n - 1) % 26) as u8) as char; ch.to_string().repeat(((n - 1) / 26 + 1) as usize) }
+fn letter(n: u32) -> String {
+    n.checked_sub(1).map(|i| char::from(b'a' + (i % 26) as u8).to_string().repeat((i / 26 + 1) as usize)).unwrap_or_default()
+}
 
 fn roman(n: u32) -> String {
     let mut out = String::new();
@@ -157,7 +149,9 @@ impl HeadingNums {
         let len = scheme.len();
         for (lvl_text, fmt) in &scheme {
             if !["decimal", "lowerLetter", "upperLetter", "lowerRoman", "upperRoman"].contains(&fmt.as_str()) { return Err(format!("unknown numFmt {fmt:?}")); }
-            for k in placeholders(lvl_text) { if k as usize > len { return Err(format!("lvlText {lvl_text:?} references level %{k} beyond the scheme")); } }
+            for k in lvl_text.split('%').skip(1).filter_map(|rest| rest.chars().next()?.to_digit(10)) {
+                if k as usize > len { return Err(format!("lvlText {lvl_text:?} references level %{k} beyond the scheme")); }
+            }
         }
         let counts = vec![0; len];
         Ok(HeadingNums { scheme, counts })
@@ -177,35 +171,23 @@ impl HeadingNums {
         Some(self.display(lvl))
     }
 
+    /// The number for the next heading at level `lvl`, or `None` when the scheme shows none there.
+    fn assign(&mut self, lvl: usize) -> Option<AssignedNumber> {
+        let display = self.bump(lvl).filter(|value| !value.is_empty())?;
+        let undotted = |number: &str| number.strip_suffix('.').unwrap_or(number).to_string();
+        Some(AssignedNumber { reference: undotted(&self.full(lvl)), leaf: undotted(&display), display })
+    }
+
     /// The number as shown at a level-`lvl` heading: its lvlText with each `%k` formatted per level k's numFmt.
     pub fn display(&self, lvl: usize) -> String {
-        let text = &self.scheme[lvl].0;
-        let mut out = String::new();
-        let mut chars = text.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '%' && let Some(d) = chars.peek().and_then(|p| p.to_digit(10)) {
-                chars.next();
-                let k = d as usize - 1;
-                out.push_str(&format_num(&self.scheme[k].1, self.counts[k]));
-            } else { out.push(c); }
-        }
-        out
+        self.scheme.iter().zip(&self.counts).enumerate().fold(self.scheme[lvl].0.clone(), |text, (k, ((_, fmt), &n))| {
+            let placeholder = format!("%{}", k + 1);
+            if text.contains(&placeholder) { text.replace(&placeholder, &format_num(fmt, n)) } else { text }
+        })
     }
 
     /// Word-style full context: ancestor displays concatenated, unless `lvl`'s own lvlText already includes them (it carries `%2`, the top visible counter).
     pub fn full(&self, lvl: usize) -> String { if self.scheme[lvl].0.contains("%2") { return self.display(lvl); } (0..=lvl).map(|i| self.display(i)).collect() }
-}
-
-fn placeholders(lvl_text: &str) -> Vec<u32> {
-    let mut out = Vec::new();
-    let mut chars = lvl_text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '%' && let Some(d) = chars.peek().and_then(|p| p.to_digit(10)) {
-            chars.next();
-            out.push(d);
-        }
-    }
-    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -267,68 +249,66 @@ impl ReferenceIndex {
     /// Check target existence, reference tokens, and target-kind compatibility.
     pub fn validate(&self, reference: &Reference) -> Result<(), String> { self.checked(reference).map(|_| ()) }
 
+    /// The reference type that names `reference`'s target: its own sequence, else its id's prefix.
+    fn reftype<'r>(&self, reference: &'r Reference) -> &'r str {
+        self.targets.get(&reference.target).and_then(|target| target.kind.sequence()).unwrap_or_else(|| reference.target.split('-').next().unwrap_or(""))
+    }
+
     fn prefix_text(&self, reference: &Reference, target: &Target, tokens: &HashSet<String>, plural: bool) -> Result<String, String> {
-        let prefix = normalized(&reference.prefix);
-        if !prefix.is_empty() { return Ok(format!("{prefix} ")); }
+        let prefix = own_prefix(reference);
+        if !prefix.is_empty() { return Ok(prefix); }
         if tokens.contains("bare") || ref_variant(tokens) == "text" || matches!(target.kind, TargetKind::Text | TargetKind::Paragraph | TargetKind::Citation) {
             return Ok(String::new());
         }
-        let kind = target.kind.sequence().unwrap_or_else(|| reference.target.split('-').next().unwrap_or(""));
+        let kind = self.reftype(reference);
         let words = self.reftypes.get(kind).ok_or_else(|| format!("unknown reference type '{kind}'; pass reftypes= to define its prefix"))?;
         Ok(format!("{} ", if plural { &words.1 } else { &words.0 }))
     }
 
     /// Plan ordinary inline content and native fields. Citation punctuation and all affixes are shared by exporters.
     pub fn plan<'a>(&'a self, references: &'a [Reference], mode: RefsMode) -> Result<(Vec<ReferencePart<'a>>, Vec<String>), String> {
-        let kinds: HashSet<_> = references.iter().filter_map(|r| self.targets.get(&r.target).map(|t| t.kind == TargetKind::Citation)).collect();
-        if kinds.len() > 1 && mode != RefsMode::Ids { return Err("a reference group mixes citations with other references".into()); }
-        let citation = mode != RefsMode::Ids && kinds.contains(&true);
+        let has = |citation| {
+            mode != RefsMode::Ids && references.iter().any(|r| self.targets.get(&r.target).is_some_and(|t| (t.kind == TargetKind::Citation) == citation))
+        };
+        let citation = has(true);
+        if citation && has(false) { return Err("a reference group mixes citations with other references".into()); }
         let numeric = self.cite_style == CiteStyle::Numeric;
         let narrative = citation && references.iter().any(|r| r.tokens.iter().any(|t| t == "text"));
         if narrative && (references.len() != 1 || !references[0].prefix.is_empty()) {
             return Err("an in-text citation requires one work and no prefix".into());
         }
-        let types = references.iter().map(|reference| {
-            self.targets.get(&reference.target).and_then(|target| target.kind.sequence()).unwrap_or_else(|| reference.target.split('-').next().unwrap_or(""))
-        }).collect::<Vec<_>>();
+        let separator = if citation && !(numeric && references.iter().all(|r| r.suffix.is_empty())) { "; " } else { ", " };
+        // References of one type share a single prefix, plural for a group.
+        let shared = references.iter().all(|r| r.prefix.is_empty() && self.reftype(r) == self.reftype(&references[0]));
         let mut out = Vec::new();
         let mut warnings = Vec::new();
         let content = |out: &mut Vec<ReferencePart<'a>>, text: &str| {
             if !text.is_empty() { out.push(ReferencePart::Content(Inline::Text(text.into()))); }
         };
-        if citation && !narrative {
-            if numeric && !references[0].prefix.is_empty() { content(&mut out, &format!("{} ", normalized(&references[0].prefix))); }
-            content(&mut out, if numeric { "[" } else { "(" });
-        }
-        let individual = references.iter().any(|r| !r.prefix.is_empty());
-        for (i, (reference, (separator, prefix, plural))) in references.iter().zip(group_plan(&types, individual)).enumerate() {
-            let separator = if citation && i > 0 { if numeric && references.iter().all(|r| r.suffix.is_empty()) { ", " } else { "; " } } else { separator };
-            content(&mut out, separator);
-            let checked = if mode == RefsMode::Ids { None } else {
-                match self.checked(reference).and_then(|(target, tokens)| {
-                    let prefix = if !citation && (prefix || !reference.prefix.is_empty()) { self.prefix_text(reference, target, &tokens, plural)? }
-                    else { String::new() };
-                    Ok((target, tokens, prefix))
-                }) { Ok(value) => Some(value), Err(error) if mode == RefsMode::Lenient => { warnings.push(error); None } Err(error) => return Err(error) }
-            };
-            if let Some((target, tokens, prefix)) = checked {
-                if citation {
-                    let prefix = if reference.prefix.is_empty() || numeric && i == 0 { String::new() } else { format!("{} ", normalized(&reference.prefix)) };
-                    let text = format!("{prefix}{}", citation_text(target, reference, self.cite_style, narrative));
-                    out.push(ReferencePart::Content(reference_link(reference, text, false)));
+        let (open, close) = if !citation || narrative { ("", "") } else if numeric { ("[", "]") } else { ("(", ")") };
+        if citation && numeric { content(&mut out, &own_prefix(&references[0])); }
+        content(&mut out, open);
+        for (i, reference) in references.iter().enumerate() {
+            if i > 0 { content(&mut out, if !citation && i == references.len() - 1 { " and " } else { separator }); }
+            let own = if citation && numeric && i == 0 { String::new() } else { own_prefix(reference) };
+            let part = self.checked(reference).and_then(|(target, tokens)| {
+                Ok(if citation {
+                    ReferencePart::Content(reference_link(reference, format!("{own}{}", citation_text(target, reference, self.cite_style, narrative)), false))
                 } else {
-                    let bare = tokens.contains("bare");
-                    let variant = ref_variant(&tokens);
-                    out.push(ReferencePart::Field { reference, target, prefix, variant, bare });
-                    content(&mut out, &reference.suffix);
+                    let prefix = if !shared || i == 0 { self.prefix_text(reference, target, &tokens, shared && references.len() > 1)? } else { String::new() };
+                    ReferencePart::Field { reference, target, prefix, variant: ref_variant(&tokens), bare: tokens.contains("bare") }
+                })
+            });
+            match part {
+                Ok(part) if mode != RefsMode::Ids => { out.push(part); if !citation { content(&mut out, &reference.suffix); } }
+                Err(error) if mode == RefsMode::Resolve => return Err(error),
+                part => {
+                    if mode == RefsMode::Lenient { warnings.extend(part.err()); }
+                    out.push(ReferencePart::Content(reference_link(reference, format!("{own}{}{}", reference.target, reference.suffix), true)));
                 }
-            } else {
-                let prefix =
-                    if reference.prefix.is_empty() || citation && numeric && i == 0 { String::new() } else { format!("{} ", normalized(&reference.prefix)) };
-                out.push(ReferencePart::Content(reference_link(reference, format!("{prefix}{}{}", reference.target, reference.suffix), true)));
             }
         }
-        if citation && !narrative { content(&mut out, if numeric { "]" } else { ")" }); }
+        content(&mut out, close);
         Ok((out, warnings))
     }
 
@@ -390,7 +370,10 @@ fn number_error(target: &str) -> String {
 
 fn normalized(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ") }
 
-fn is_unnumbered(attrs: &Attr) -> bool { attrs.classes.iter().any(|c| c == "unnumbered") }
+/// The prefix written on `reference`, spaced to go before its number or text; empty when it has none.
+fn own_prefix(reference: &Reference) -> String { let prefix = normalized(&reference.prefix); if prefix.is_empty() { prefix } else { format!("{prefix} ") } }
+
+fn is_unnumbered(attrs: &Attr) -> bool { attrs.has_class("unnumbered") }
 
 struct Scan<'a> { index: ReferenceIndex, references: Vec<&'a Reference>, entries: u32, errors: Vec<String> }
 
@@ -414,101 +397,60 @@ impl<'a> Scan<'a> {
         Ok(scan)
     }
 
-    fn target(&mut self, attrs: &Attr, kind: TargetKind, text: String, number: Option<&AssignedNumber>) {
-        if let Some(id) = &attrs.id {
-            if self.index.targets.contains_key(id) { self.errors.push(format!("duplicate reference target #{id}")); }
-            self.index.targets.insert(id.clone(), Target { kind, text: normalized(&text), number: number.cloned(), year: None });
-        }
+    fn target(&mut self, attrs: &Attr, kind: TargetKind, text: &[Inline], number: Option<&AssignedNumber>) {
+        let Some(id) = &attrs.id else { return };
+        let target = Target { kind, text: normalized(&crate::plain(text)), number: number.cloned(), year: None };
+        if self.index.targets.insert(id.clone(), target).is_some() { self.errors.push(format!("duplicate reference target #{id}")); }
     }
 
     fn blocks(&mut self, blocks: &'a [Block], unnumbered: bool) {
         for block in blocks {
             let unnumbered = unnumbered || block.attrs().is_some_and(is_unnumbered);
             match block {
-                Block::Paragraph { attrs, children } => {
-                    self.target(attrs, TargetKind::Paragraph, crate::plain(children), None);
-                    self.inlines(children);
-                }
-                Block::Plain { children } => self.inlines(children),
+                Block::Paragraph { attrs, children } => self.target(attrs, TargetKind::Paragraph, children, None),
                 Block::Heading { attrs, children, number, .. } => {
                     let kind = if unnumbered { TargetKind::Text } else { TargetKind::Heading };
-                    self.target(attrs, kind, crate::plain(children), number.as_ref());
-                    self.inlines(children);
+                    self.target(attrs, kind, children, number.as_ref());
                 }
-                Block::Figure { attrs, caption, body, number } => {
-                    self.target(attrs, TargetKind::Figure, crate::plain(caption), number.as_ref());
-                    self.inlines(caption);
-                    self.blocks(body, unnumbered);
-                }
-                Block::Table { attrs, caption, head, rows, foot, number, .. } => {
-                    self.target(attrs, TargetKind::Table, crate::plain(caption), number.as_ref());
-                    self.inlines(caption);
-                    for entry in head.iter().chain(rows).chain(foot) {
-                        if let TableEntry::Row(row) = entry { for cell in &row.cells { self.blocks(&cell.content, unnumbered); } }
-                    }
-                }
-                Block::Math { attrs, tex, number } => self.target(attrs, TargetKind::Equation, tex.clone(), number.as_ref()),
-                Block::Panel(panel) => {
-                    if let Some(title) = &panel.title {
-                        self.target(&title.attrs, TargetKind::Text, crate::plain(&title.children), None);
-                        self.inlines(&title.children);
-                    }
-                    self.blocks(&panel.body, unnumbered);
-                }
+                Block::Figure { attrs, caption, number, .. } => self.target(attrs, TargetKind::Figure, caption, number.as_ref()),
+                Block::Table { attrs, caption, number, .. } => self.target(attrs, TargetKind::Table, caption, number.as_ref()),
+                Block::Math { attrs, tex, number } => self.target(attrs, TargetKind::Equation, &[Inline::Text(tex.clone())], number.as_ref()),
+                Block::Panel(Panel { title: Some(title), .. }) => self.target(&title.attrs, TargetKind::Text, &title.children, None),
                 Block::DefinitionList { items, .. } => {
-                    for item in items {
-                        for term in &item.terms {
-                            self.target(&term.attrs, TargetKind::Text, crate::plain(&term.inlines), None);
-                            self.inlines(&term.inlines);
-                        }
-                        for definition in &item.definitions { self.blocks(definition, unnumbered); }
-                    }
+                    for term in items.iter().flat_map(|item| &item.terms) { self.target(&term.attrs, TargetKind::Text, &term.inlines, None); }
                 }
-                Block::Bibliography { entries, .. } => {
-                    for entry in entries {
-                        self.entries += 1;
-                        let value = self.entries.to_string();
-                        let number = (self.index.cite_style == CiteStyle::Numeric).then(|| AssignedNumber { display: format!("[{value}]"),
-                            reference: value.clone(), leaf: value });
-                        if entry.attrs.id.as_ref().is_none_or(|id| id.is_empty()) { self.errors.push("a bibliography entry requires an id".into()); }
-                        if crate::plain(&entry.author).trim().is_empty() || entry.year.as_ref().is_some_and(|year| year.trim().is_empty()) {
-                            self.errors.push("a bibliography entry requires author text and a nonempty year when supplied".into());
-                        }
-                        self.target(&entry.attrs, TargetKind::Citation, crate::plain(&entry.author), number.as_ref());
-                        if let Some(target) = entry.attrs.id.as_ref().and_then(|id| self.index.targets.get_mut(id)) { target.year = entry.year.clone(); }
-                        self.inlines(&entry.author);
-                        self.blocks(&entry.body, unnumbered);
-                    }
-                }
-                Block::Div { attrs, .. } if attrs.classes.iter().any(|c| c == "bibliography") => {
+                Block::Bibliography { entries, .. } => { for entry in entries { self.citation(entry); } }
+                Block::Div { attrs, .. } if attrs.has_class("bibliography") => {
                     self.errors.push("a bibliography requires one definition list, with one identified author term per entry".into());
+                    continue;
                 }
-                Block::Element { children, .. } | Block::BlockQuote { children, .. } | Block::Div { children, .. } => self.blocks(children, unnumbered),
-                Block::List { items, .. } => { for item in items { self.blocks(&item.blocks, unnumbered || is_unnumbered(&item.attrs)); } }
-                Block::CodeBlock { .. } | Block::Html { .. } | Block::Raw { .. } | Block::Script { .. } | Block::ThematicBreak { .. } | Block::Operation(_) => {
-                }
+                Block::List { items, .. } => { for item in items { self.blocks(&item.blocks, unnumbered || is_unnumbered(&item.attrs)); } continue; }
+                _ => {}
+            }
+            for content in block.contents() {
+                match content { Content::Inlines(items) => self.inlines(items), Content::Blocks(items) => self.blocks(items, unnumbered) }
             }
         }
     }
 
+    fn citation(&mut self, entry: &BibliographyEntry) {
+        self.entries += 1;
+        let value = self.entries.to_string();
+        let number =
+            (self.index.cite_style == CiteStyle::Numeric).then(|| AssignedNumber { display: format!("[{value}]"), reference: value.clone(), leaf: value });
+        if entry.attrs.id.as_ref().is_none_or(|id| id.is_empty()) { self.errors.push("a bibliography entry requires an id".into()); }
+        if crate::plain(&entry.author).trim().is_empty() || entry.year.as_ref().is_some_and(|year| year.trim().is_empty()) {
+            self.errors.push("a bibliography entry requires author text and a nonempty year when supplied".into());
+        }
+        self.target(&entry.attrs, TargetKind::Citation, &entry.author, number.as_ref());
+        if let Some(target) = entry.attrs.id.as_ref().and_then(|id| self.index.targets.get_mut(id)) { target.year = entry.year.clone(); }
+    }
+
     fn inlines(&mut self, inlines: &'a [Inline]) {
         for inline in inlines {
-            match inline {
-                Inline::Reference { items, .. } => self.references.extend(items),
-                Inline::Span { attrs, children } => {
-                    self.target(attrs, TargetKind::Text, crate::plain(children), None);
-                    self.inlines(children);
-                }
-                Inline::Emph { children, .. }
-                | Inline::Strong { children, .. }
-                | Inline::Strike { children, .. }
-                | Inline::Superscript { children, .. }
-                | Inline::Subscript { children, .. }
-                | Inline::Highlight { children, .. }
-                | Inline::Link { children, .. }
-                | Inline::Element { children, .. } => self.inlines(children),
-                _ => {}
-            }
+            if let Inline::Reference { items, .. } = inline { self.references.extend(items); }
+            if let Inline::Span { attrs, children } = inline { self.target(attrs, TargetKind::Text, children, None); }
+            if let Some(children) = inline.children() { self.inlines(children); }
         }
     }
 }
@@ -572,28 +514,23 @@ impl Baker<'_> {
         Some(AssignedNumber { display, reference: leaf.clone(), leaf })
     }
 
+    /// Number a figure, table or equation that something can refer to or that shows a caption.
+    fn captioned(&mut self, kind: TargetKind, attrs: &Attr, caption: &[Inline], slot: &mut Option<AssignedNumber>) {
+        let number = if attrs.id.is_some() || !caption.is_empty() { self.sequence(kind) } else { None };
+        self.assigned(attrs, slot, number);
+    }
+
     fn number_blocks(&mut self, blocks: &mut [Block], unnumbered: bool) {
         for block in blocks {
             let unnumbered = unnumbered || block.attrs().is_some_and(is_unnumbered);
             match block {
                 Block::Heading { attrs, level, number, .. } => {
-                    let assigned = self.headings.as_mut().filter(|_| !unnumbered).and_then(|numbers| {
-                        let level = usize::from(*level) - 1;
-                        let display = numbers.bump(level).filter(|value| !value.is_empty())?;
-                        let full = numbers.full(level);
-                        Some(AssignedNumber { reference: full.strip_suffix('.').unwrap_or(&full).into(),
-                            leaf: display.strip_suffix('.').unwrap_or(&display).into(), display })
-                    });
+                    let assigned = self.headings.as_mut().filter(|_| !unnumbered).and_then(|numbers| numbers.assign(usize::from(*level) - 1));
                     self.assigned(attrs, number, assigned);
                 }
-                Block::Figure { attrs, caption, number, .. } => {
-                    let assigned = if attrs.id.is_some() || !caption.is_empty() { self.sequence(TargetKind::Figure) } else { None };
-                    self.assigned(attrs, number, assigned);
-                }
-                Block::Table { attrs, caption, number, .. } => {
-                    let assigned = if attrs.id.is_some() || !caption.is_empty() { self.sequence(TargetKind::Table) } else { None };
-                    self.assigned(attrs, number, assigned);
-                }
+                Block::Figure { attrs, caption, number, .. } => self.captioned(TargetKind::Figure, attrs, caption, number),
+                Block::Table { attrs, caption, number, .. } => self.captioned(TargetKind::Table, attrs, caption, number),
+                Block::Math { attrs, number, .. } => self.captioned(TargetKind::Equation, attrs, &[], number),
                 Block::Bibliography { attrs, entries } if self.opts.refs != RefsMode::Ids => {
                     let mut attrs = mem::take(attrs);
                     attrs.push_class("bibliography-entries");
@@ -608,30 +545,10 @@ impl Baker<'_> {
                     }).collect();
                     *block = Block::Div { attrs, children };
                 }
-                Block::Math { attrs, number, .. } => {
-                    let assigned = if attrs.id.is_some() { self.sequence(TargetKind::Equation) } else { None };
-                    self.assigned(attrs, number, assigned);
-                }
+                Block::List { items, .. } => { for item in items { self.number_blocks(&mut item.blocks, unnumbered || is_unnumbered(&item.attrs)); } continue; }
                 _ => {}
             }
-            match block {
-                Block::Panel(panel) => self.number_blocks(&mut panel.body, unnumbered),
-                Block::Element { children, .. } | Block::BlockQuote { children, .. } | Block::Div { children, .. } => {
-                    self.number_blocks(children, unnumbered);
-                }
-                Block::Figure { body, .. } => self.number_blocks(body, unnumbered),
-                Block::List { items, .. } => { for item in items { self.number_blocks(&mut item.blocks, unnumbered || is_unnumbered(&item.attrs)); } }
-                Block::DefinitionList { items, .. } => {
-                    for item in items { for definition in &mut item.definitions { self.number_blocks(definition, unnumbered); } }
-                }
-                Block::Bibliography { entries, .. } => { for entry in entries { self.number_blocks(&mut entry.body, unnumbered); } }
-                Block::Table { head, rows, foot, .. } => {
-                    for entry in head.iter_mut().chain(rows).chain(foot) {
-                        if let TableEntry::Row(row) = entry { for cell in &mut row.cells { self.number_blocks(&mut cell.content, unnumbered); } }
-                    }
-                }
-                _ => {}
-            }
+            for content in block.contents_mut() { if let Content::Blocks(items) = content { self.number_blocks(items, unnumbered); } }
         }
     }
 }
