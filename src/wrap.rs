@@ -11,7 +11,7 @@ pub fn wrap_md(src: &str, width: Option<usize>) -> String {
     let source = src.replace("\r\n", "\n").replace('\r', "\n");
     let options = Options::default();
     let parsed = parse_source(&source, &options, TraceLevel::Full);
-    let ctx = InlineContext { options: &options, link_defs: &parsed.link_defs, footnote_defs: &parsed.footnote_defs, events: None, notes: Default::default() };
+    let ctx = InlineContext::new(&options, &parsed.link_defs, &parsed.footnote_defs);
     let trailing_newline = source.ends_with('\n');
     let mut lines: Vec<String> = source.split_terminator('\n').map(str::to_string).collect();
     for event in parsed.trace.events.into_iter().rev() {

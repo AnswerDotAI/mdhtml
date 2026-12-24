@@ -480,7 +480,7 @@ html = md2mdhtml(markdown, callbacks={"math_inline": render_math, "math_block": 
 
 With `nested=True`, `blocks` also reports all blocks inside containers such as lists and block quotes. Each container comes before its contents. A list item's first paragraph starts on the item's marker line.
 
-Each returned dictionary contains `type` and half-open, zero-based `start`/`end` line indices. `depth` is 0 for a top-level block and adds one for each enclosing block quote, list, div, footnote, or markdown container. Types use the callback names above, plus `link_ref`, `abbr_def`, `attr_def`, and `footnote_def`. Additional fields depend on the block type:
+Each returned dictionary contains `type` and half-open, zero-based `start`/`end` line indices. `depth` is 0 for a top-level block and adds one for each enclosing block quote, list, div, footnote, or markdown container. Types use the callback names above, plus `link_ref` and `footnote_def`. Additional fields depend on the block type:
 
 - Blocks with parsed attributes include `attrs`, with `id`, `classes`, and a list of `(name, value)` `pairs`, matching render callbacks.
 - Code and math blocks include their inner `text`.

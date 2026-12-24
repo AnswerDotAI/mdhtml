@@ -94,21 +94,15 @@ Convert `md` or MediaWiki directly to canonical MDHTML (`Mdhtml`), normalized `m
 """
 
 
+@delegates(parse_md, but='return')
 def md2mdhtml(
     markdown: str,                                  # Source text in the `md` dialect
     *,
-    math: MathMode = "brackets",                    # Math syntax mode (`'brackets'`, `'dollars'`, or `'off'`)
-    bare_autolinks: bool = True,                    # Link bare `http://`/`https://` URLs in prose?
-    implicit_figures: bool = False,                 # Promote image-only paragraphs to `<figure>` elements?
-    frontmatter: bool = True,                       # Extract leading `---` YAML frontmatter?
-    templates: Iterable[TemplateDelimiter] | None = None, # Template delimiters to recognize
     callbacks: dict | None = None,                  # Render callbacks keyed by block/inline node type
-    max_block_depth: int | None = None,             # Maximum nested container depth
-    max_link_paren_depth: int | None = None,        # Maximum nested parenthesis depth in inline link URLs
+    **kwargs
 ) -> Mdhtml:                                        # Canonical MDHTML fragment carrying `.warnings`, `.frontmatter`, and `.meta`
     "Render `md` source to a canonical `Mdhtml` fragment."
-    document = parse_md(markdown, math=math, bare_autolinks=bare_autolinks, implicit_figures=implicit_figures,
-        frontmatter=frontmatter, templates=templates, max_block_depth=max_block_depth, max_link_paren_depth=max_link_paren_depth)
+    document = parse_md(markdown, **kwargs)
     return Mdhtml(document.mdhtml(callbacks=callbacks), document.warnings, document.frontmatter)
 
 

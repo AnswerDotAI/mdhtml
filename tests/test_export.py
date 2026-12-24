@@ -108,6 +108,8 @@ def test_agreement_exports():
     assert '## Payment\n' in md2gfm(disabled) and '#set heading(numbering: none)' in mdhtml2typst(md2mdhtml(disabled))
     doc = md2mdhtml('## Payment {#sec-pay}\n\nSee [-@sec-pay]{ref=text}.\n')
     assert 'heading-number' not in mdhtml2html(doc, number_headings=False)
+    skipped = md2mdhtml('## A\n\n#### B {#sec-b}\n\n[@sec-b]')            # a skipped level has no letter
+    assert '>Section 1.()(i)</a>' in mdhtml2html(skipped, number_headings='legal')
     assert '#set heading(numbering: none)' in mdhtml2typst(doc, number_headings=False)
     page = mdhtml2typst(md2mdhtml('## Payment {#sec-pay}\n\nPage [-@sec-pay]{ref=page}.'), number_headings=False)
     assert 'form: "page"' in page and '#set heading(numbering: none)' in page

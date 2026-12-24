@@ -47,7 +47,7 @@ pub fn highlight_md(src: &str, prefix: &str) -> String {
     for (i, line) in map.lines.iter().enumerate() {
         for (s, e) in punct_runs(&line[..map.content_start(i)]) { spans.push((map.starts[i] + s, map.starts[i] + e, PUNCT)); }
     }
-    let ctx = InlineContext { options: &options, link_defs: &parsed.link_defs, footnote_defs: &parsed.footnote_defs, events: None, notes: Default::default() };
+    let ctx = InlineContext::new(&options, &parsed.link_defs, &parsed.footnote_defs);
     for unit in map.units(&parsed.trace) { scan_unit(&src, &unit, &ctx, &mut spans); }
     for (s, e) in map.html_ranges(&parsed.trace) {
         let slice = &src[s..e];
@@ -66,10 +66,7 @@ pub fn highlight_md(src: &str, prefix: &str) -> String {
                 let last = span.end.min(map.lines.len()).saturating_sub(1);
                 spans.push((map.starts[span.start], map.line_end(last), HEADING));
             }
-            "link_ref" | "attr_def" => {
-                let class = if span.kind == "link_ref" { LINK } else { ATTR };
-                for i in span.start..span.end.min(map.lines.len()) { spans.push((map.starts[i], map.line_end(i), class)); }
-            }
+            "link_ref" => { for i in span.start..span.end.min(map.lines.len()) { spans.push((map.starts[i], map.line_end(i), LINK)); } }
             _ => {}
         }
     }

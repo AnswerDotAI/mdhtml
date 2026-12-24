@@ -173,6 +173,7 @@ def test_para_attrs_ial_only():
     assert md2mdhtml('{: .x}\ntext') == '<p class="x">text</p>\n'    # glued IAL above binds
     html = md2mdhtml('text\n\n{: .x}')                               # isolated IAL is literal
     assert '<p>{: .x}</p>' in html and 'class' not in html
+    assert md2mdhtml('# H\n\n[a]: /u\n{: .x}\ntext') == '<h1>H</h1>\n<p class="x">text</p>\n'
     html = md2mdhtml('one\n\n{: .x}\n\ntwo')
     assert '<p>{: .x}</p>' in html and 'class' not in html
     assert md2mdhtml('# H {.x}') == '<h1 class=\"x\">H</h1>\n'                # headings keep same-line attrs
