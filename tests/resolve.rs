@@ -202,6 +202,10 @@ Merity et al. {#b year=forthcoming}
 ";
     let document = mdhtml::parse(source, &Default::default());
     assert_eq!(mdhtml::parse(&mdhtml::render_md(&document), &Default::default()).blocks, document.blocks);
+    let gfm_bib = mdhtml::write_md::export_markdown(
+        &mdhtml::parse("::: bibliography\nHoward {#a year=2018a}\n: Entry.\n:::\n", &Default::default()),
+        &mdhtml::write_md::MarkdownOptions { gfm: true, ..Default::default() }).unwrap();
+    assert!(!gfm_bib.contains(":::") && gfm_bib.contains("**Howard**") && gfm_bib.contains("Entry."), "{gfm_bib}");
     let mut baked = document.clone();
     bake_document(&mut baked, &BakeOptions { links: false, ..Default::default() }).unwrap();
     assert_eq!(

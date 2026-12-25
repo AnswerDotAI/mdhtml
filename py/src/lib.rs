@@ -105,11 +105,13 @@ impl PyDocument {
         let Some(callbacks) = callbacks else { return Ok(canonical_mdhtml(&render_document(&self.doc))); };
         let error = RefCell::new(None);
         let hook = |node: EncodeNode<'_>, default: &str| -> Result<Option<String>, String> {
-            let result = callback_node(py, node).and_then(|node| {
-                let kind: String = node.get_item("type")?.unwrap().extract()?;
+            let result = (|| -> PyResult<Option<String>> {
+                let kind = match &node {
+                    EncodeNode::Block(b) => block_kind(b), EncodeNode::Inline(i) => inline_kind(i), EncodeNode::Operation(..) => "operation"
+                };
                 let Some(callback) = callbacks.get_item(kind)? else { return Ok(None); };
-                callback.call1((node, default))?.extract()
-            });
+                callback.call1((callback_node(py, node)?, default))?.extract()
+            })();
             result.map_err(|e| { *error.borrow_mut() = Some(e); "Python callback raised".into() })
         };
         let result = mdhtml::render::encode_document_with(&self.doc, &hook, true);
@@ -501,29 +503,45 @@ fn target_node<'py>(py: Python<'py>, target: &resolve::Target) -> PyResult<Bound
 fn block_nodes<'py>(py: Python<'py>, blocks: &[Block]) -> PyResult<Vec<Bound<'py, PyDict>>> { nodes(blocks, |block| block_node(py, block)) }
 fn inline_nodes<'py>(py: Python<'py>, inlines: &[Inline]) -> PyResult<Vec<Bound<'py, PyDict>>> { nodes(inlines, |inline| inline_node(py, inline)) }
 
+fn block_kind(block: &Block) -> &'static str {
+    match block {
+        Block::Paragraph { .. } => "paragraph", Block::Plain { .. } => "plain", Block::Heading { .. } => "heading", Block::Panel(_) => "panel",
+        Block::BlockQuote { .. } => "block_quote", Block::Div { .. } => "div", Block::Element { .. } => "element", Block::List { .. } => "list",
+        Block::DefinitionList { .. } => "definition_list", Block::Bibliography { .. } => "bibliography", Block::Table { .. } => "table",
+        Block::Figure { .. } => "figure", Block::CodeBlock { .. } => "code_block", Block::Script { .. } => "script_block", Block::Math { .. } => "math_block",
+        Block::Raw { .. } => "raw_block", Block::Html { .. } => "html_block", Block::Operation(_) => "operation",
+        Block::ThematicBreak { .. } => "thematic_break"
+    }
+}
+
+fn inline_kind(item: &Inline) -> &'static str {
+    match item {
+        Inline::Text(_) => "text", Inline::Emph { .. } => "emph", Inline::Strong { .. } => "strong", Inline::Strike { .. } => "strike",
+        Inline::Highlight { .. } => "highlight", Inline::Superscript { .. } => "superscript", Inline::Subscript { .. } => "subscript",
+        Inline::Span { .. } => "span", Inline::Element { .. } => "element_inline", Inline::Code { .. } => "code", Inline::Link { .. } => "link",
+        Inline::Image { .. } => "image", Inline::Math { .. } => "math_inline", Inline::Reference { .. } => "reference",
+        Inline::FootnoteRef { .. } => "footnote_ref", Inline::Operation(_) => "operation", Inline::Raw { .. } => "raw_inline", Inline::Html(_) => "html_inline",
+        Inline::SoftBreak => "soft_break", Inline::HardBreak => "hard_break"
+    }
+}
+
 fn block_node<'py>(py: Python<'py>, block: &Block) -> PyResult<Bound<'py, PyDict>> {
+    if let Block::Operation(operation) = block { return operation_node(py, operation, "block"); }
     let attributes = |attrs| semantic_attrs(py, Some(attrs));
     let d = dict!(py, attrs: semantic_attrs(py, block.attrs())?, form: "block");
-    let kind = match block {
-        Block::Paragraph { children, .. } => { set!(d, children: inline_nodes(py, children)?); "paragraph" }
-        Block::Plain { children } => { set!(d, children: inline_nodes(py, children)?); "plain" }
-        Block::Heading { level, children, number, .. } => {
-            set!(d, level: level, children: inline_nodes(py, children)?, number: number_node(py, number)?);
-            "heading"
-        }
+    match block {
+        Block::Paragraph { children, .. } | Block::Plain { children } => { set!(d, children: inline_nodes(py, children)?); }
+        Block::Heading { level, children, number, .. } => { set!(d, level: level, children: inline_nodes(py, children)?, number: number_node(py, number)?); }
         Block::Panel(panel) => {
             let title =
                 panel.title.as_ref().map(|title| Ok::<_, PyErr>(dict!(py, attrs: attributes(&title.attrs)?, children: inline_nodes(py, &title.children)?)));
             set!(d, kind: &panel.kind, label: panel.label(), disclosure: panel.disclosure.as_str(), title: title.transpose()?, body: block_nodes(py, &panel.body)?);
-            "panel"
         }
-        Block::BlockQuote { children, .. } => { set!(d, children: block_nodes(py, children)?); "block_quote" }
-        Block::Div { children, .. } => { set!(d, children: block_nodes(py, children)?); "div" }
-        Block::Element { tag, children, .. } => { set!(d, children: block_nodes(py, children)?, tag: tag); "element" }
+        Block::BlockQuote { children, .. } | Block::Div { children, .. } => { set!(d, children: block_nodes(py, children)?); }
+        Block::Element { tag, children, .. } => { set!(d, children: block_nodes(py, children)?, tag: tag); }
         Block::List { ordered, start, tight, items, .. } => {
             let items = nodes(items, |item| Ok(dict!(py, attrs: attributes(&item.attrs)?, checked: item.checked, blocks: block_nodes(py, &item.blocks)?)))?;
             set!(d, ordered: ordered, start: start, tight: tight, items: items);
-            "list"
         }
         Block::DefinitionList { items, .. } => {
             let items = nodes(items, |item| {
@@ -532,7 +550,6 @@ fn block_node<'py>(py: Python<'py>, block: &Block) -> PyResult<Bound<'py, PyDict
                 Ok(dict!(py, terms: terms, definitions: definitions))
             })?;
             set!(d, items: items);
-            "definition_list"
         }
         Block::Bibliography { entries, .. } => {
             let entries = nodes(entries, |entry| {
@@ -540,28 +557,24 @@ fn block_node<'py>(py: Python<'py>, block: &Block) -> PyResult<Bound<'py, PyDict
                 py, attrs: attributes(&entry.attrs)?, author: inline_nodes(py, &entry.author)?, year: &entry.year, body: block_nodes(py, &entry.body)?))
             })?;
             set!(d, entries: entries);
-            "bibliography"
         }
         Block::Table { aligns, head, rows, foot, caption, number, .. } => {
             let columns = mdhtml::ast::table_columns(aligns, head, rows, foot);
             let entries = |entries| table_nodes(py, entries, columns);
             set!(d, columns: columns, aligns: aligns.iter().map(ToString::to_string).collect::<Vec<_>>(), head: entries(head)?, rows: entries(rows)?,
                 foot: entries(foot)?, caption: inline_nodes(py, caption)?, caption_text: plain(caption), number: number_node(py, number)?);
-            "table"
         }
         Block::Figure { body, caption, number, .. } => {
             set!(d, body: block_nodes(py, body)?, caption: inline_nodes(py, caption)?, caption_text: plain(caption), number: number_node(py, number)?);
-            "figure"
         }
-        Block::CodeBlock { lang, text, .. } => { set!(d, text: text, lang: lang); "code_block" }
-        Block::Script { lang, text } => { set!(d, text: text, lang: lang); "script_block" }
-        Block::Math { tex, number, .. } => { set!(d, tex: tex, number: number_node(py, number)?); "math_block" }
-        Block::Raw { format, text } => { set!(d, format: format, text: text); "raw_block" }
-        Block::Html { raw } => { set!(d, raw: raw); "html_block" }
-        Block::Operation(operation) => return operation_node(py, operation, "block"),
-        Block::ThematicBreak { .. } => "thematic_break",
-    };
-    set!(d, type: kind);
+        Block::CodeBlock { lang, text, .. } => { set!(d, text: text, lang: lang); }
+        Block::Script { lang, text } => { set!(d, text: text, lang: lang); }
+        Block::Math { tex, number, .. } => { set!(d, tex: tex, number: number_node(py, number)?); }
+        Block::Raw { format, text } => { set!(d, format: format, text: text); }
+        Block::Html { raw } => { set!(d, raw: raw); }
+        Block::ThematicBreak { .. } | Block::Operation(_) => {}
+    }
+    set!(d, type: block_kind(block));
     Ok(d)
 }
 
@@ -579,22 +592,19 @@ fn table_nodes<'py>(py: Python<'py>, entries: &[TableEntry], columns: usize) -> 
 }
 
 fn inline_node<'py>(py: Python<'py>, item: &Inline) -> PyResult<Bound<'py, PyDict>> {
+    if let Inline::Operation(operation) = item { return operation_node(py, operation, "inline"); }
     let d = dict!(py, attrs: semantic_attrs(py, item.attrs())?, form: "inline");
     if let Some(children) = item.children() { set!(d, children: inline_nodes(py, children)?); }
-    let kind = match item {
-        Inline::Text(text) => { set!(d, text: text); "text" } Inline::Emph { .. } => "emph", Inline::Strong { .. } => "strong",
-        Inline::Strike { .. } => "strike", Inline::Highlight { .. } => "highlight", Inline::Superscript { .. } => "superscript",
-        Inline::Subscript { .. } => "subscript", Inline::Span { .. } => "span", Inline::Element { tag, .. } => { set!(d, tag: tag); "element_inline" }
-        Inline::Code { text, .. } => { set!(d, text: text); "code" } Inline::Link { url, title, .. } => { set!(d, url: url, title: title); "link" }
-        Inline::Image { alt, url, title, .. } => { set!(d, alt: alt, url: url, title: title); "image" }
-        Inline::Math { display, tex, .. } => { set!(d, display: display, tex: tex); "math_inline" }
-        Inline::Reference { items, .. } => { set!(d, items: nodes(items, |item| reference_node(py, item))?); "reference" }
-        Inline::FootnoteRef { label } => { set!(d, label: label); "footnote_ref" }
-        Inline::Operation(operation) => return operation_node(py, operation, "inline"),
-        Inline::Raw { format, text } => { set!(d, format: format, text: text); "raw_inline" } Inline::Html(raw) => { set!(d, raw: raw); "html_inline" }
-        Inline::SoftBreak => "soft_break", Inline::HardBreak => "hard_break"
-    };
-    set!(d, type: kind);
+    match item {
+        Inline::Text(text) => { set!(d, text: text); } Inline::Element { tag, .. } => { set!(d, tag: tag); }
+        Inline::Code { text, .. } => { set!(d, text: text); } Inline::Link { url, title, .. } => { set!(d, url: url, title: title); }
+        Inline::Image { alt, url, title, .. } => { set!(d, alt: alt, url: url, title: title); }
+        Inline::Math { display, tex, .. } => { set!(d, display: display, tex: tex); }
+        Inline::Reference { items, .. } => { set!(d, items: nodes(items, |item| reference_node(py, item))?); }
+        Inline::FootnoteRef { label } => { set!(d, label: label); } Inline::Raw { format, text } => { set!(d, format: format, text: text); }
+        Inline::Html(raw) => { set!(d, raw: raw); } _ => {}
+    }
+    set!(d, type: inline_kind(item));
     Ok(d)
 }
 

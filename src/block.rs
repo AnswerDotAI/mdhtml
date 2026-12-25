@@ -269,8 +269,9 @@ fn finalize_block(block: DraftBlock, ctx: &InlineContext<'_>) -> Block {
         DraftBlock::Raw { format, text } => Block::Raw { format, text },
         DraftBlock::Script { lang, text } => Block::Script { lang, text },
         DraftBlock::TemplateToken(token) => Block::Operation(token.into()),
+        DraftBlock::Html { raw, tokens } if tokens.is_empty() => Block::Html { raw },
         DraftBlock::Html { raw, tokens } => {
-            let mut encoded = String::new();
+            let mut encoded = String::with_capacity(raw.len());
             let mut at = 0;
             for t in tokens {
                 encoded.push_str(&raw[at..t.start]);

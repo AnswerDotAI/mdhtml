@@ -217,6 +217,7 @@ impl Exporter {
     }
 
     fn hl(&mut self, pre: NodeId, opts: &HtmlExportOptions) -> Result<(), String> {
+        if opts.hl_lang.is_none() && opts.hl.is_none() && opts.code_wrap.is_none() { return Ok(()); }
         let Some(code) = code_child(&self.dom, pre) else { return Ok(()) };
         let mut lang = crate::html::code_language(&self.dom, code).map(str::to_string);
         let text = self.dom.to_text(code);

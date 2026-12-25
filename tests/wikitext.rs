@@ -103,12 +103,14 @@ fn math_uses_bracket_delimiters() {
 
 #[test]
 fn common_literal_html_uses_document_nodes() {
-    let source = "<span class=\"anchor\" id=\"point\">J<sub>e</sub><sup>2</sup></span><br><small>note</small>\n\n<blockquote>\n quoted ''text''\n</blockquote>";
+    let source = "<span class=\"anchor\" id=\"point\">J<sub>e</sub><sup>2</sup></span><br><small>note</small>\n\n<blockquote>\n quoted ''text''\n</blockquote>\n\n<blockquote>hello ''world''</blockquote>\n\nAfter";
     let html = wiki2mdhtml(source);
     assert!(html.contains("<span id=\"point\" class=\"anchor\">J<sub>e</sub><sup>2</sup></span><br />"), "{html}");
     assert!(html.contains("<span class=\"small\">note</span>"), "{html}");
     assert!(html.contains("<blockquote>\n<p>quoted <em>text</em></p>\n</blockquote>"), "{html}");
+    assert!(html.contains("<blockquote>\n<p>hello <em>world</em></p>\n</blockquote>\n<p>After</p>"), "{html}");
     assert!(!html.contains("data-format=\"html\""), "{html}");
+    assert_eq!(wiki2mdhtml("\"blockquote>hello\n\nAfter"), "<p>\"blockquote&gt;hello</p>\n<p>After</p>\n");
 }
 
 #[test]
@@ -147,4 +149,13 @@ fn block_html_with_wikitext_inside_is_one_raw_island() {
     assert_eq!(html.matches("data-format=\"wikitext\"").count(), 1, "{html}");
     assert!(!html.contains("```"), "{html}");
     assert!(html.ends_with("<p>After</p>\n"), "{html}");
+    let html = wiki2mdhtml("<div class=\"x\" />\n\n<gallery />\n\n<div><divider>x</divider></div>\n\nAfter");
+    assert!(html.matches("data-format=\"wikitext\"").count() == 3 && html.ends_with("<p>After</p>\n"), "{html}");
+}
+
+#[test]
+fn behavior_switches_work_mid_line_without_capturing_blank_underscores() {
+    let html = wiki2mdhtml("Before __NOTOC__ and ____ and ___NOTOC__ after");
+    assert_eq!(html.matches(r#"<span data-mediawiki-behavior="NOTOC"></span>"#).count(), 2, "{html}");
+    assert!(html.contains("and ____ and _<span"), "{html}");
 }
