@@ -1,5 +1,4 @@
 "Repo tooling: generating the documentation artifacts checked in to the mdhtml repo."
-import shutil
 from pathlib import Path
 
 from . import rewrite, md2mdhtml, fill_md, frontmatter_data
@@ -36,13 +35,11 @@ def sample_clean():
 
 def gen_docs(check: bool = False):  # Verify the checked-in files instead of writing them?
     "Generate `examples/sample-render.md`, `examples/sample-clean.md`, and `docs/sample.html`, plus its image, from `examples/sample.md`"
-    md, clean = sample_md(), sample_clean()
+    md = sample_md()
     html = md2mdhtml(md, implicit_figures=True)
-    if not check:
-        shutil.copy(SAMPLE_MD.parent/"puppy.jpg", SAMPLE_HTML.parent/"puppy.jpg")
-        SAMPLE_RENDER.write_text(md, encoding="utf-8")
-        SAMPLE_CLEAN.write_text(clean, encoding="utf-8")
-        return SAMPLE_HTML.write_text(html, encoding="utf-8")
-    if SAMPLE_RENDER.read_text(encoding="utf-8") != md: raise ValueError("examples/sample-render.md is out of date; run gen_docs()")
-    if SAMPLE_CLEAN.read_text(encoding="utf-8") != clean: raise ValueError("examples/sample-clean.md is out of date; run gen_docs()")
-    if SAMPLE_HTML.read_text(encoding="utf-8") != html: raise ValueError("docs/sample.html is out of date; run gen_docs()")
+    files = {SAMPLE_RENDER: md.encode(), SAMPLE_CLEAN: sample_clean().encode(), SAMPLE_HTML: html.encode(),
+        SAMPLE_HTML.with_name("puppy.jpg"): SAMPLE_MD.with_name("puppy.jpg").read_bytes()}
+    for path, content in files.items():
+        if not check: path.write_bytes(content)
+        elif not path.is_file() or path.read_bytes() != content: raise ValueError(f"{path.relative_to(ROOT)} is out of date; run gen_docs()")
+    if not check: return len(html)
