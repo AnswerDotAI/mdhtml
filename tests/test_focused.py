@@ -1,7 +1,7 @@
 "Focused dialect/math/raw-HTML behavior (ported from tests/focused.rs)."
 from pathlib import Path
 
-from mdhtml import blocks, inlines, md2mdhtml
+from mdhtml import blocks, inlines, md2mdhtml, parse_md
 from helpers import assert_html
 
 FIX = Path(__file__).parent / "fixtures"
@@ -232,3 +232,9 @@ def test_strict_numbered_lists():
     assert_html(h, "<ol><li>a</li><li>b</li></ol><ul><li>x</li><li>y</li></ul><p>3. c</p>")
     assert_html(md2mdhtml("- a\n  1. x\n"), "<ul><li>a\n1. x</li></ul>")     # the rules apply at every nesting level
     assert_html(md2mdhtml("1) a\n2) b\n"), "<p>1) a\n2) b</p>")                     # only the dot marker makes a numbered list
+
+def test_empty_inlines_and_escaped_subscript():
+    doc = parse_md('# \n\n| A | B |\n|---|---|\n| 1 | |\n')
+    assert doc.blocks[0]['children'] == []
+    assert doc.blocks[1]['rows'][0]['cells'][1]['content'][0]['children'] == []
+    assert_html(md2mdhtml(r'~a\~~ ~\~~ ~a~~b~'), '<p><sub>a~</sub> <sub>~</sub> <sub>a~~b</sub></p>')

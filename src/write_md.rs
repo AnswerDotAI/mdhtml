@@ -4,6 +4,7 @@ use crate::ast::{
     bibliography_items,
 };
 use crate::render::{EncodeNode, bibliography_attrs, encode_block_with, encode_inlines_with, numbered_tex, panel_attrs};
+use std::borrow::Cow;
 use std::fmt::Write;
 use std::mem;
 use std::ops::Range;
@@ -102,17 +103,20 @@ impl Renderer<'_> {
                 self.end_block(attrs);
             }
             Block::Bibliography { attrs, entries } => {
-                let body = self.capture(|renderer| renderer.block(&Block::DefinitionList { attrs: Attr::default(), items: bibliography_items(entries) }))?;
-                fenced_div(&bibliography_attrs(attrs), &body, &mut self.out);
-            }
-            Block::CodeBlock { attrs, lang: None, .. } if !gfm && !attrs.classes.is_empty() => self.html_block(block)?,
-            Block::CodeBlock { attrs, lang, text } => {
-                let mut attrs = attrs.clone();
-                if let Some(lang) = lang {
-                    attrs.classes.retain(|class| class != lang);
-                    attrs.classes.insert(0, lang.clone());
+                let list = Block::DefinitionList { attrs: Attr::default(), items: bibliography_items(entries) };
+                if gfm { self.block(&list)?; } else {
+                    let body = self.capture(|renderer| renderer.block(&list))?;
+                    fenced_div(&bibliography_attrs(attrs), &body, &mut self.out);
                 }
-                fenced_block(&if gfm { lang.clone().unwrap_or_default() } else { braced(&attrs) }, text, &mut self.out);
+            }
+            Block::CodeBlock { lang, text, .. } if gfm => fenced_block(lang.as_deref().unwrap_or(""), text, &mut self.out),
+            Block::CodeBlock { attrs, lang: None, .. } if !attrs.classes.is_empty() => self.html_block(block)?,
+            Block::CodeBlock { attrs, lang: None, text } => fenced_block(&braced(attrs), text, &mut self.out),
+            Block::CodeBlock { attrs, lang: Some(lang), text } => {
+                let mut attrs = attrs.clone();
+                attrs.classes.retain(|class| class != lang);
+                attrs.classes.insert(0, lang.clone());
+                fenced_block(&braced(&attrs), text, &mut self.out);
             }
             Block::Html { raw, .. } => self.html(raw),
             Block::ThematicBreak { attrs } => {
@@ -358,27 +362,26 @@ impl Renderer<'_> {
     }
 
     fn reference(&mut self, original: &Inline, attrs: &Attr, items: &[Reference]) -> Result<(), String> {
-        let Some(first) = items.first() else { return self.html_inline(original); };
-        let variants: Vec<_> = first.tokens.iter().filter(|token| token.as_str() != "bare").collect();
-        if variants.len() > 1 || variants.iter().any(|token| !matches!(token.as_str(), "page" | "text" | "leaf" | "rel"))
-            || items.iter().any(|item| item.tokens.iter().filter(|token| token.as_str() != "bare").collect::<Vec<_>>() != variants) {
+        if items.is_empty() { return self.html_inline(original); }
+        let mut variant = None;
+        for (i, item) in items.iter().enumerate() {
+            let mut non_bare = item.tokens.iter().map(String::as_str).filter(|&t| t != "bare");
+            let v = non_bare.next();
+            if non_bare.next().is_some() || v.is_some_and(|t| !crate::resolve::VARIANTS.contains(&t)) || (i > 0 && v != variant) {
                 return self.html_inline(original);
             }
+            variant = v;
+        }
         self.out.push('[');
         for (i, reference) in items.iter().enumerate() {
             if i > 0 { self.out.push_str("; "); }
-            if !reference.prefix.is_empty() {
-                self.out.push_str(&reference.prefix);
-                self.out.push(' ');
-            }
+            if !reference.prefix.is_empty() { write!(self.out, "{} ", reference.prefix).unwrap(); }
             if reference.tokens.iter().any(|token| token == "bare") { self.out.push('-'); }
-            self.out.push('@');
-            self.out.push_str(&reference.target);
-            self.out.push_str(&reference.suffix);
+            write!(self.out, "@{}{}", reference.target, reference.suffix).unwrap();
         }
         self.out.push(']');
-        let mut attrs = attrs.clone();
-        if let Some(variant) = variants.first() { attrs.set_pair("ref", variant.as_str()); }
+        let mut attrs = Cow::Borrowed(attrs);
+        if let Some(v) = variant { attrs.to_mut().set_pair("ref", v); }
         self.trailing_attrs(&attrs);
         Ok(())
     }

@@ -73,7 +73,7 @@ pub fn reftypes() -> Vec<(&'static str, (&'static str, &'static str))> {
     ]
 }
 
-const VARIANTS: [&str; 4] = ["page", "text", "leaf", "rel"];
+pub(crate) const VARIANTS: [&str; 4] = ["page", "text", "leaf", "rel"];
 #[cfg(feature = "dom")] pub(crate) const HEADS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
 
 fn quoted_list(mut items: Vec<&String>) -> String {

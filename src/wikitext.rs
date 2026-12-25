@@ -10,30 +10,37 @@ pub fn wiki2md(src: &str) -> String { crate::render_md(&parse(src)) }
 
 fn html_list_item(line: &str) -> Option<&str> {
     let line = line.trim();
-    if !line.to_ascii_lowercase().starts_with("<li") { return None; }
+    if !starts_tag(line, "li") { return None; }
     let start = line.find('>')? + 1;
-    let mut body = line[start..].trim();
-    if body.to_ascii_lowercase().ends_with("</li>") { body = body[..body.len() - 5].trim_end() }
-    else if body.to_ascii_lowercase().ends_with("<li>") { body = body[..body.len() - 4].trim_end() }
-    Some(body)
+    let body = line[start..].trim();
+    Some(strip_suffix_ascii_case(body, "</li>").or_else(|| strip_suffix_ascii_case(body, "<li>")).map_or(body, str::trim_end))
 }
 
-fn html_block_name(line: &str) -> Option<&'static str> {
-    let line = line.trim_start();
-    ["div", "center", "table"].into_iter().find(|name| starts_tag(line, name))
-}
-
-fn html_block_end(lines: &[&str], start: usize, name: &str) -> usize {
-    let open = format!("<{name}");
-    let close = format!("</{name}");
-    let mut depth = 0isize;
-    for (offset, line) in lines[start..].iter().enumerate() {
-        let lower = line.to_ascii_lowercase();
-        depth += lower.matches(&open).count() as isize;
-        depth -= lower.matches(&close).count() as isize;
-        if depth <= 0 { return start + offset; }
+fn raw_block_end(lines: &[&str], start: usize) -> Option<usize> {
+    let line = lines[start].trim_start();
+    if let Some(name) = ["div", "center", "table"].into_iter().find(|n| starts_tag(line, n)) {
+        let mut depth = 0isize;
+        for (off, line) in lines[start..].iter().enumerate() {
+            let mut rest = *line;
+            while let Some(at) = rest.find('<') {
+                rest = &rest[at..];
+                if starts_tag(rest, name) {
+                    let end = rest.find('>');
+                    if !end.is_some_and(|e| rest[..=e].trim_end().ends_with("/>")) { depth += 1; }
+                    rest = &rest[end.map_or(rest.len(), |e| e + 1)..];
+                } else if rest.strip_prefix("</").is_some_and(|s| starts_ascii_case(s, name) && tag_boundary(s, name.len())) {
+                    depth -= 1;
+                    rest = &rest[name.len() + 2..];
+                } else { rest = &rest[1..]; }
+            }
+            if depth <= 0 { return Some(start + off); }
+        }
+        return Some(lines.len() - 1);
     }
-    lines.len() - 1
+    let name = ["gallery", "imagemap", "timeline", "syntaxhighlight", "source"].into_iter().find(|n| starts_tag(line, n))?;
+    if line.find('>').is_some_and(|e| line[..=e].trim_end().ends_with("/>")) { return Some(start); }
+    let close = format!("</{name}>");
+    Some(lines[start..].iter().position(|l| find_ascii_case(l, &close).is_some()).map_or(lines.len() - 1, |off| start + off))
 }
 
 fn heading(line: &str) -> Option<(usize, &str)> {
@@ -99,18 +106,10 @@ fn link_target(target: &str) -> String {
 }
 
 fn behavior_switch(src: &str) -> Option<usize> {
-    if !src.starts_with("__") { return None; }
-    let end = src[2..].find("__")? + 4;
-    src[2..end - 2].chars().all(|ch| ch.is_ascii_uppercase() || ch == '_').then_some(end)
+    let rest = src.strip_prefix("__")?;
+    let name = &rest[..rest.find("__")?];
+    (name.starts_with(|ch: char| ch.is_ascii_uppercase()) && name.chars().all(|ch| ch.is_ascii_uppercase() || ch == '_')).then_some(name.len() + 4)
 }
-
-fn ref_len(src: &str) -> usize {
-    let Some(open) = src.find('>') else { return src.len() };
-    if src[..=open].trim_end().ends_with("/>") { return open + 1; }
-    find_ascii_case(src, "</ref>").map_or(src.len(), |end| end + 6)
-}
-
-fn ref_tag(src: &str) -> bool { starts_tag(src, "ref") }
 
 fn starts_tag(src: &str, name: &str) -> bool { src.strip_prefix('<').is_some_and(|src| starts_ascii_case(src, name) && tag_boundary(src, name.len())) }
 
@@ -129,17 +128,9 @@ fn find_ascii_case(src: &str, needle: &str) -> Option<usize> {
 
 fn starts_ascii_case(src: &str, prefix: &str) -> bool { src.as_bytes().get(..prefix.len()).is_some_and(|part| part.eq_ignore_ascii_case(prefix.as_bytes())) }
 
-fn is_block_extension(line: &str) -> bool {
-    let lower = line.trim_start().to_ascii_lowercase();
-    ["<gallery", "<imagemap", "<timeline", "<syntaxhighlight", "<source"].iter().any(|tag| lower.starts_with(tag))
-}
-
-fn extension_block(lines: &[&str], start: usize) -> (usize, String) {
-    let open = lines[start].trim_start();
-    let name = open[1..].split(|ch: char| ch == '>' || ch.is_whitespace()).next().unwrap_or("");
-    let close = format!("</{name}>");
-    let end = lines[start..].iter().position(|line| line.to_ascii_lowercase().contains(&close)).map_or(lines.len() - 1, |end| start + end);
-    (end, lines[start..=end].join("\n"))
+fn strip_suffix_ascii_case<'a>(src: &'a str, suffix: &str) -> Option<&'a str> {
+    let cut = src.len().checked_sub(suffix.len())?;
+    src.as_bytes()[cut..].eq_ignore_ascii_case(suffix.as_bytes()).then(|| &src[..cut])
 }
 
 mod document {
@@ -151,80 +142,63 @@ mod document {
     pub fn parse(src: &str) -> Document {
         let normalized = src.replace("\r\n", "\n").replace('\r', "\n");
         let lines = logical_lines(&normalized);
-        let mut blocks = Vec::new();
-        let mut para = Vec::new();
-        let mut notes = Vec::new();
-        let mut at = 0;
+        let (mut blocks, mut para, mut notes, mut at) = (Vec::new(), Vec::new(), Vec::new(), 0);
         while at < lines.len() {
-            let line = lines[at];
-            if line.trim().is_empty() {
+            let (line, trimmed) = (lines[at], lines[at].trim());
+            if trimmed.is_empty() {
                 flush_para(&mut blocks, &mut para, &mut notes);
                 at += 1;
-                continue;
-            }
-            if line.trim_start().starts_with("{|") {
+            } else if trimmed.starts_with("{|") {
                 flush_para(&mut blocks, &mut para, &mut notes);
-                let end = lines[at..].iter().position(|line| line.trim_start().starts_with("|}"));
-                let Some(end) = end else { blocks.push(raw(&lines[at..].join("\n"))); break; };
-                let table = &lines[at..=at + end];
-                let known = notes.len();
+                let Some(end) = lines[at..].iter().position(|l| l.trim_start().starts_with("|}")) else { blocks.push(raw(&lines[at..].join("\n"))); break; };
+                let (table, known) = (&lines[at..=at + end], notes.len());
                 blocks.push(table_block(table, &mut notes).unwrap_or_else(|| {
                     notes.truncate(known);
                     paragraph(inlines(&table.join("\n"), &mut notes))
                 }));
                 at += end + 1;
-                continue;
-            }
-            if html_open(line.trim()).is_some_and(|(name, _, _, closed)| name == "blockquote" && !closed) {
+            } else if let Some((name, attrs, open, false)) = html_open(trimmed) && name == "blockquote" {
                 flush_para(&mut blocks, &mut para, &mut notes);
-                let end = lines[at + 1..].iter().position(|line| line.trim().eq_ignore_ascii_case("</blockquote>"));
-                let Some(end) = end else { blocks.push(raw(&lines[at..].join("\n"))); break; };
-                let end = at + end + 1;
-                blocks.push(blockquote(line, &lines[at + 1..end], &mut notes).unwrap_or_else(|| raw(&lines[at..=end].join("\n"))));
-                at = end + 1;
-                continue;
-            }
-            if let Some(name) = html_block_name(line) {
+                let (block, next) = blockquote(&lines, at, attrs, open, &mut notes);
+                blocks.push(block);
+                at = next;
+            } else if let Some(end) = raw_block_end(&lines, at) {
                 flush_para(&mut blocks, &mut para, &mut notes);
-                let end = html_block_end(&lines, at, name);
                 blocks.push(raw(&lines[at..=end].join("\n")));
                 at = end + 1;
-                continue;
-            }
-            if let Some((level, text)) = heading(line) {
+            } else if let Some((level, text)) = heading(line) {
                 flush_para(&mut blocks, &mut para, &mut notes);
                 blocks.push(Block::Heading { level: level as u8, attrs: Attr::default(), children: inlines(text.trim(), &mut notes), number: None });
-            } else if html_list_item(line).is_some() {
+                at += 1;
+            } else if let Some(first) = html_list_item(line) {
                 flush_para(&mut blocks, &mut para, &mut notes);
-                let start = at;
-                while at < lines.len() && html_list_item(lines[at]).is_some() { at += 1; }
-                let items = lines[start..at].iter()
-                    .map(|line| ListItem { attrs: Attr::default(), checked: None, blocks: vec![paragraph(inlines(html_list_item(line).unwrap(), &mut notes))] })
-                    .collect();
+                let (mut items, mut next) = (Vec::new(), Some(first));
+                while let Some(body) = next {
+                    items.push(ListItem { attrs: Attr::default(), checked: None, blocks: vec![paragraph(inlines(body, &mut notes))] });
+                    at += 1;
+                    next = lines.get(at).and_then(|l| html_list_item(l));
+                }
                 blocks.push(Block::List { attrs: Attr::default(), ordered: false, start: 1, tight: true, items });
-                continue;
             } else if line.starts_with(' ') {
                 flush_para(&mut blocks, &mut para, &mut notes);
                 let start = at;
-                while at + 1 < lines.len() && lines[at + 1].starts_with(' ') { at += 1; }
-                let text = lines[start..=at].iter().map(|line| &line[1..]).collect::<Vec<_>>().join("\n");
+                while lines.get(at + 1).is_some_and(|l| l.starts_with(' ')) { at += 1; }
+                let text = lines[start..=at].iter().map(|l| &l[1..]).collect::<Vec<_>>().join("\n");
                 blocks.push(Block::CodeBlock { attrs: Attr::default(), lang: None, text });
+                at += 1;
             } else if list_prefix(line).is_some() {
                 flush_para(&mut blocks, &mut para, &mut notes);
                 let start = at;
-                while at < lines.len() && list_prefix(lines[at]).is_some() { at += 1; }
+                while lines.get(at).is_some_and(|l| list_prefix(l).is_some()) { at += 1; }
                 blocks.extend(list_blocks(&lines[start..at], &mut notes));
-                continue;
-            } else if line.trim().chars().all(|ch| ch == '-') && line.trim().len() >= 4 {
+            } else if trimmed.len() >= 4 && trimmed.bytes().all(|b| b == b'-') {
                 flush_para(&mut blocks, &mut para, &mut notes);
                 blocks.push(Block::ThematicBreak { attrs: Attr::default() });
-            } else if is_block_extension(line) {
-                flush_para(&mut blocks, &mut para, &mut notes);
-                let (end, text) = extension_block(&lines, at);
-                blocks.push(raw(&text));
-                at = end;
-            } else { para.push(line); }
-            at += 1;
+                at += 1;
+            } else {
+                para.push(line);
+                at += 1;
+            }
         }
         flush_para(&mut blocks, &mut para, &mut notes);
         Document { blocks, footnotes: notes, ..Document::default() }
@@ -239,7 +213,7 @@ mod document {
         while at < src.len() {
             let rest = &src[at..];
             let protected = if rest.starts_with("<!--") { rest.find("-->").map(|end| end + 3) }
-            else if ref_tag(rest) { Some(ref_len(rest)) }
+            else if starts_tag(rest, "ref") { Some(tagged_len(rest, "ref").unwrap_or(rest.len())) }
             else if starts_tag(rest, "math") { tagged_len(rest, "math") }
             else if starts_tag(rest, "nowiki") { tagged_len(rest, "nowiki") }
             else if rest.starts_with("{{{") { balanced(rest, 3, "}}}").map(|end| end + 3) }
@@ -259,11 +233,20 @@ mod document {
 
     fn raw(text: &str) -> Block { Block::Raw { format: "wikitext".into(), text: text.into() } }
 
-    fn blockquote(opening: &str, lines: &[&str], notes: &mut Vec<Footnote>) -> Option<Block> {
-        let (_, attrs, _, _) = html_open(opening.trim())?;
-        let mut children = Vec::new();
-        let mut text = Vec::new();
-        for line in lines.iter().copied().chain(std::iter::once("")) {
+    fn blockquote(lines: &[&str], at: usize, attrs: Attr, open: usize, notes: &mut Vec<Footnote>) -> (Block, usize) {
+        let rest = &lines[at].trim()[open..];
+        let (body, next) = if let Some(close) = find_ascii_case(rest, "</blockquote>") {
+            if !rest[close + 13..].trim().is_empty() { return (raw(lines[at]), at + 1); }
+            (vec![&rest[..close]], at + 1)
+        } else if let Some((end, tail)) =
+            lines[at + 1..].iter().enumerate().find_map(|(i, l)| strip_suffix_ascii_case(l.trim_end(), "</blockquote>").map(|t| (at + 1 + i, t))) {
+                let mut body = vec![rest];
+                body.extend_from_slice(&lines[at + 1..end]);
+                body.push(tail);
+                (body, end + 1)
+            } else { return (raw(&lines[at..].join("\n")), lines.len()); };
+        let (mut children, mut text) = (Vec::new(), Vec::new());
+        for line in body.into_iter().chain([""]) {
             if line.trim().is_empty() {
                 if !text.is_empty() {
                     children.push(paragraph(inlines(&text.join("\n"), notes)));
@@ -271,7 +254,7 @@ mod document {
                 }
             } else { text.push(line.strip_prefix(' ').unwrap_or(line)); }
         }
-        Some(Block::BlockQuote { attrs, children })
+        (Block::BlockQuote { attrs, children }, next)
     }
 
     fn flush_para(blocks: &mut Vec<Block>, lines: &mut Vec<&str>, notes: &mut Vec<Footnote>) {
@@ -400,7 +383,7 @@ mod document {
         while at < src.len() {
             let rest = &src[at..];
             at += construct(rest, &mut out, notes).unwrap_or_else(|| {
-                let len = rest.char_indices().skip(1).find(|(_, ch)| matches!(ch, '<' | '{' | '[' | '\'')).map_or(rest.len(), |(at, _)| at);
+                let len = rest.char_indices().skip(1).find(|(_, ch)| matches!(ch, '<' | '{' | '[' | '\'' | '_')).map_or(rest.len(), |(at, _)| at);
                 push_text(&mut out, &rest[..len]);
                 len
             });
@@ -415,8 +398,8 @@ mod document {
             Some(len)
         };
         if src.starts_with("<!--") { return Some(src.find("-->").map_or(src.len(), |end| end + 3)); }
-        if ref_tag(src) {
-            let len = ref_len(src);
+        if starts_tag(src, "ref") {
+            let len = tagged_len(src, "ref").unwrap_or(src.len());
             let Some(reference) = reference(&src[..len], notes) else { return raw(out, "wikitext", len) };
             out.push(reference);
             return Some(len);
@@ -515,8 +498,9 @@ mod document {
     }
 
     fn html_open(src: &str) -> Option<(String, Attr, usize, bool)> {
-        let end = src.find('>')?;
-        let mut body = src.get(1..end)?.trim();
+        let rest = src.strip_prefix('<')?;
+        let end = rest.find('>')?;
+        let mut body = rest[..end].trim();
         if body.starts_with('/') || body.starts_with('!') || body.starts_with('?') { return None; }
         let closed = body.ends_with('/');
         if closed { body = body[..body.len() - 1].trim_end() }
@@ -524,7 +508,8 @@ mod document {
         let name = body[..name_end].to_ascii_lowercase();
         if name.is_empty() || !name.chars().all(|ch| ch.is_ascii_alphanumeric()) { return None; }
         let attrs = html_attrs(&body[name_end..])?;
-        Some((name, attrs, end + 1, closed || matches!(body[..name_end].to_ascii_lowercase().as_str(), "br")))
+        let closed = closed || name == "br";
+        Some((name, attrs, end + 2, closed))
     }
 
     fn html_attrs(mut src: &str) -> Option<Attr> {

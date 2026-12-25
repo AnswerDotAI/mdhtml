@@ -245,6 +245,7 @@ fn caption_plain(items: &[Inline], notes: &[Footnote]) -> String {
 }
 
 fn parse_inner(src: &str, ctx: &InlineContext<'_>) -> Vec<Node> {
+    if src.is_empty() { return Vec::new(); }
     if plain_text_fast_path(src, ctx) { return vec![Node::new(Inline::Text(src.to_string()))]; }
     let mut scanner = InlineScanner { src, ctx, nodes: Vec::new(), delimiters: Vec::new(), brackets: Vec::new(), text: String::new(),
         next_note: ctx.notes.borrow().len() + 1, failed: FailedScans::default() };
@@ -997,34 +998,15 @@ fn find_closing_dollar(src: &str, mut i: usize) -> Option<usize> {
     None
 }
 
-fn script_end(src: &str, mut i: usize, marker: char) -> Option<usize> {
-    if i >= src.len() { return None; }
-    let mut escaped = false;
-    let mut saw = false;
-    while i < src.len() {
-        let ch = next_char(src, i);
-        if escaped {
-            escaped = false;
-            saw = true;
-            i += ch.len_utf8();
-            continue;
-        }
-        if ch == '\\' {
-            escaped = true;
-            i += 1;
-            continue;
-        }
-        if ch == marker {
-            if marker == '~' && (prev_char(src, i) == '~' || src[i + 1..].starts_with('~')) {
-                saw = true;
-                i += ch.len_utf8();
-                continue;
-            }
-            return saw.then_some(i);
-        }
-        if ch.is_whitespace() { return None; }
-        saw = true;
-        i += ch.len_utf8();
+fn script_end(src: &str, start: usize, marker: char) -> Option<usize> {
+    let mut chars = src[start..].char_indices();
+    while let Some((off, ch)) = chars.next() {
+        if ch == '\\' { chars.next()?; }
+        else if ch == marker {
+            let run = if marker == '~' { count_char_run(src, start + off, '~') } else { 1 };
+            if run == 1 { return (off > 0).then_some(start + off); }
+            for _ in 1..run { chars.next(); }
+        } else if ch.is_whitespace() { return None; }
     }
     None
 }
