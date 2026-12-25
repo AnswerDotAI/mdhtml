@@ -21,16 +21,20 @@ fn main() -> anyhow::Result<()> {
     let targets = env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), Into::into);
     let pkg = root.join("wasm/pkg");
     fs::create_dir_all(&pkg)?;
-    let module_out = pkg.join(MODULE);
-    fs::copy(targets.join(TARGET).join(profile).join(MODULE), &module_out)?;
+    let write = |name: &str, data: Vec<u8>| {
+        let path = pkg.join(name);
+        if fs::read(&path).is_ok_and(|old| old == data) { return Ok(()); }
+        fs::write(path, data)
+    };
+    let module = targets.join(TARGET).join(profile).join(MODULE);
     if profile == "wasm" {
         let optimized = Command::new("wasm-opt")
-            .args(["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-mutable-globals"]).arg(&module_out)
-            .arg("-o").arg(&module_out).status()
+            .args(["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-mutable-globals"]).arg(module).arg("-o")
+            .arg(pkg.join(MODULE)).status()
             .map_err(|e| anyhow::anyhow!("failed to run `wasm-opt` (install Binaryen, e.g. `brew install binaryen` or `apt install binaryen`): {e}"))?;
         anyhow::ensure!(optimized.success(), "wasm-opt failed");
-    }
-    fs::copy(root.join("wasm/mdhtml.js"), pkg.join("mdhtml.js"))?;
+    } else { write(MODULE, fs::read(module)?)?; }
+    write("mdhtml.js", fs::read(root.join("wasm/mdhtml.js"))?)?;
     let pyproject: toml::Table = fs::read_to_string(root.join("pyproject.toml"))?.parse()?;
     let project = &pyproject["project"];
     let repository = project["urls"]["Repository"].as_str().expect("pyproject.toml's Repository is a URL");
@@ -44,7 +48,8 @@ fn main() -> anyhow::Result<()> {
         "main": "mdhtml.js",
         "publishConfig": { "access": "public" },
     });
-    fs::write(pkg.join("package.json"), serde_json::to_string_pretty(&package)?)?;
-    fs::copy(root.join(project["readme"].as_str().expect("pyproject.toml's readme is a path")), pkg.join("README.md"))?;
+    write("package.json", serde_json::to_vec_pretty(&package)?)?;
+    let readme = project["readme"].as_str().expect("pyproject.toml's readme is a path");
+    write("README.md", fs::read(root.join(readme))?)?;
     Ok(())
 }
