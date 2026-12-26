@@ -103,8 +103,7 @@ impl Exporter {
         // marker, which anchor displays key on; auto ids stay unmarked.
         for &e in &els { if let Some(i) = self.dom.attr(e, "id").map(str::to_string) { self.dom.set_attr(e, "data-id", &i).unwrap(); } }
         if opts.auto_ids { self.auto_ids(&els, opts); }
-        let refs = els.iter().copied().filter(|&e| self.dom.has_class(e, "xref")).collect();
-        self.prefix_ids(&els, &refs, opts);
+        self.prefix_ids(&els, opts);
         for &e in &els {
             if self.dom.tag(e) == Some("table") {
                 self.colgroup(e)?;
@@ -162,17 +161,19 @@ impl Exporter {
     }
 
     /// Namespace ids under `id_prefix`, plus links to in-fragment ids (`data-id` already holds each authored id, unprefixed).
-    fn prefix_ids(&mut self, els: &[NodeId], refs: &HashSet<NodeId>, opts: &HtmlExportOptions) {
+    fn prefix_ids(&mut self, els: &[NodeId], opts: &HtmlExportOptions) {
         if opts.id_prefix.is_empty() && opts.fn_salt.is_empty() { return; }
         let ids: HashSet<String> = els.iter().filter_map(|&e| self.dom.attr(e, "id").map(str::to_string)).collect();
-        let pfx = |i: &str| {
-            let salt = if i.starts_with("fn-") || i.starts_with("fnref-") { opts.fn_salt.as_str() } else { "" };
-            format!("{}{salt}", opts.id_prefix)
+        let prefixed = |lead: &str, id: &str| {
+            let salt = if id.starts_with("fn-") || id.starts_with("fnref-") { opts.fn_salt.as_str() } else { "" };
+            (!opts.id_prefix.is_empty() || !salt.is_empty()).then(|| format!("{lead}{}{salt}{id}", opts.id_prefix))
         };
         for &e in els {
-            if let Some(i) = self.dom.attr(e, "id").map(str::to_string) { self.dom.set_attr(e, "id", &format!("{}{i}", pfx(&i))).unwrap(); }
-            if self.dom.tag(e) == Some("a") && let Some(h) = self.dom.attr(e, "href").map(str::to_string) && let Some(rest) = h.strip_prefix('#')
-                && (ids.contains(rest) || refs.contains(&e)) { self.dom.set_attr(e, "href", &format!("#{}{rest}", pfx(rest))).unwrap(); }
+            if let Some(new) = self.dom.attr(e, "id").and_then(|id| prefixed("", id)) { self.dom.set_attr(e, "id", &new).unwrap(); }
+            if self.dom.tag(e) == Some("a") && let Some(new) = self.dom.attr(e, "href").and_then(|h| h.strip_prefix('#'))
+                    .filter(|&rest| ids.contains(rest) || self.dom.has_class(e, "xref")).and_then(|rest| prefixed("#", rest)) {
+                        self.dom.set_attr(e, "href", &new).unwrap();
+                    }
         }
     }
 

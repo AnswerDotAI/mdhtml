@@ -24,16 +24,15 @@ pub fn parse_md(source: &str, options: &Options) -> Document {
 
 struct Importer<'a> { dom: &'a Dom, notes: Vec<Footnote>, diagnostics: Vec<Diagnostic> }
 
+fn node_attrs(dom: &Dom, id: NodeId, skip: &[&str]) -> Attr {
+    let mut result = Attr::default();
+    for (key, value) in dom.attrs(id) { let key = fast5ever::attr_name(key); if !skip.contains(&key.as_ref()) { result.set_pair(key.as_ref(), value); } }
+    result
+}
+
 impl<'a> Importer<'a> {
     fn node(&self, id: NodeId) -> Node<'a> { Node::new(self.dom, id) }
-    fn attrs(&self, id: NodeId, skip: &[&str]) -> Attr {
-        let mut result = Attr::default();
-        for (key, value) in self.dom.attrs(id) {
-            let key = fast5ever::attr_name(key);
-            if !skip.contains(&key.as_ref()) { result.set_pair(key.as_ref(), value); }
-        }
-        result
-    }
+    fn attrs(&self, id: NodeId, skip: &[&str]) -> Attr { node_attrs(self.dom, id, skip) }
     fn attr(&self, id: NodeId, name: &str) -> &'a str { self.dom.attr(id, name).unwrap_or("") }
     fn math_attrs(&self, id: NodeId) -> Attr {
         let mut attrs = self.attrs(id, &[]);
@@ -55,22 +54,28 @@ impl<'a> Importer<'a> {
         }).collect()
     }
     fn block(&mut self, id: NodeId) -> Option<Block> {
-        let node = self.node(id);
+        let (dom, node) = (self.dom, self.node(id));
         let kind = node.kind();
-        let attrs = self.attrs(id, &[]);
+        let attrs = || node_attrs(dom, id, &[]);
         Some(match kind {
-            "p" => Block::Paragraph { attrs, children: self.prose_of(id) },
-            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => Block::Heading { attrs, level: kind.as_bytes()[1] - b'0', children: self.prose_of(id), number: None },
-            "blockquote" => Block::BlockQuote { attrs, children: self.blocks(id) },
-            "hr" => Block::ThematicBreak { attrs },
+            "p" => Block::Paragraph { attrs: attrs(), children: self.prose_of(id) },
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                Block::Heading { attrs: attrs(), level: kind.as_bytes()[1] - b'0', children: self.prose_of(id), number: None }
+            }
+            "blockquote" => Block::BlockQuote { attrs: attrs(), children: self.blocks(id) },
+            "hr" => Block::ThematicBreak { attrs: attrs() },
             "panel" => {
-                let mut panel = Panel::from_attrs(&attrs)?;
+                let mut panel = Panel::from_attrs(&attrs())?;
                 panel.title = node.title().map(|title| PanelTitle { attrs: self.attrs(title, &[]), children: self.prose_of(title) });
                 panel.body = self.block_nodes(&node.body(), false, false);
                 Block::Panel(panel)
             }
             "math" => Block::Math { attrs: self.math_attrs(id), tex: self.dom.to_text(id), number: None },
-            "code_block" => Block::CodeBlock { attrs, lang: node.language().map(str::to_string), text: self.dom.to_text(node.code().unwrap_or(id)) },
+            "code_block" => {
+                let code = node.code();
+                Block::CodeBlock { attrs: attrs(), lang: code.and_then(|c| html::code_language(dom, c)).map(str::to_string),
+                    text: dom.to_text(code.unwrap_or(id)) }
+            }
             "active_code" => Block::Script { lang: node.language().unwrap().into(), text: self.payload(id) },
             "raw" => Block::Raw { format: self.attr(id, "data-format").into(), text: self.payload(id) },
             "template" => match self.operation(id) { Some(op) => Block::Operation(op), None => Block::Html { raw: self.dom.to_html(id) } },
@@ -87,7 +92,7 @@ impl<'a> Importer<'a> {
                 Block::List { attrs: self.attrs(id, &["start"]), ordered: kind == "ol", start: self.attr(id, "start").parse().unwrap_or(1), tight, items }
             }
             "table" => self.table(id),
-            "figure" => Block::Figure { attrs, caption: self.caption(id), body: self.block_nodes(&node.body(), false, false), number: None },
+            "figure" => Block::Figure { attrs: attrs(), caption: self.caption(id), body: self.block_nodes(&node.body(), false, false), number: None },
             "dl" => {
                 let is_term = |&id: &NodeId| self.dom.tag(id) == Some("dt");
                 let entries: Vec<_> = self.dom.element_children(id).into_iter().filter(|id| is_term(id) || self.dom.tag(*id) == Some("dd")).collect();
@@ -97,22 +102,24 @@ impl<'a> Importer<'a> {
                     DefinitionItem { terms: terms.iter().map(|&id| DefinitionTerm { attrs: self.attrs(id, &[]), inlines: self.prose_of(id) }).collect(),
                         definitions: definitions.iter().map(|&id| self.blocks(id)).collect() }
                 }).collect();
-                Block::DefinitionList { attrs, items }
+                Block::DefinitionList { attrs: attrs(), items }
             }
-            "bibliography" => bibliography_block(attrs, self.blocks(id)),
+            "bibliography" => bibliography_block(attrs(), self.blocks(id)),
             "footnotes" => {
-                for item in self.dom.descendants(id) {
-                    let node = self.node(item);
-                    if node.kind() != "footnote" { continue; }
-                    let blocks = self.blocks(item);
-                    self.notes.push(Footnote { label: unescape(node.note()?), blocks });
+                for ol in dom.element_children(id).into_iter().filter(|&c| dom.tag(c) == Some("ol")) {
+                    for item in dom.element_children(ol).into_iter().filter(|&c| dom.tag(c) == Some("li")) {
+                        if let Some(label) = dom.attr(item, "id").and_then(|s| s.strip_prefix("fn-")) {
+                            let blocks = self.blocks(item);
+                            self.notes.push(Footnote { label: unescape(label), blocks });
+                        }
+                    }
                 }
                 return None;
             }
-            "div" => Block::Div { attrs, children: self.flow_blocks(id) },
+            "div" => Block::Div { attrs: attrs(), children: self.flow_blocks(id) },
             "backref" => return None,
             "inert" => Block::Html { raw: self.dom.to_html(id) },
-            _ => Block::Element { tag: self.dom.tag(id).unwrap_or("div").into(), attrs, children: self.flow_blocks(id) },
+            _ => Block::Element { tag: self.dom.tag(id).unwrap_or("div").into(), attrs: attrs(), children: self.flow_blocks(id) },
         })
     }
     fn caption(&mut self, id: NodeId) -> Vec<Inline> { self.node(id).title().map(|title| self.prose_of(title)).unwrap_or_default() }
@@ -156,16 +163,16 @@ impl<'a> Importer<'a> {
             let text = contents.chars().map(|ch| if matches!(ch, '\t' | '\n' | '\r' | '\x0c') { ' ' } else { ch }).collect();
             return Some(Inline::Text(text));
         }
-        let kind = self.node(id).kind();
-        let attrs = self.attrs(id, &[]);
+        let (dom, kind) = (self.dom, self.node(id).kind());
+        let attrs = || node_attrs(dom, id, &[]);
         Some(match kind {
-            "em" => Inline::Emph { attrs, children: self.inlines(id) },
-            "strong" => Inline::Strong { attrs, children: self.inlines(id) },
-            "del" => Inline::Strike { attrs, children: self.inlines(id) },
-            "mark" => Inline::Highlight { attrs, children: self.inlines(id) },
-            "sup" => Inline::Superscript { attrs, children: self.inlines(id) },
-            "sub" => Inline::Subscript { attrs, children: self.inlines(id) },
-            "code" => Inline::Code { attrs, text: self.dom.to_text(id) },
+            "em" => Inline::Emph { attrs: attrs(), children: self.inlines(id) },
+            "strong" => Inline::Strong { attrs: attrs(), children: self.inlines(id) },
+            "del" => Inline::Strike { attrs: attrs(), children: self.inlines(id) },
+            "mark" => Inline::Highlight { attrs: attrs(), children: self.inlines(id) },
+            "sup" => Inline::Superscript { attrs: attrs(), children: self.inlines(id) },
+            "sub" => Inline::Subscript { attrs: attrs(), children: self.inlines(id) },
+            "code" => Inline::Code { attrs: attrs(), text: self.dom.to_text(id) },
             "math" => Inline::Math { attrs: self.math_attrs(id), display: self.node(id).display(), tex: self.dom.to_text(id) },
             "a" if self.dom.attr(id, "data-ref").is_some() => {
                 Inline::Reference { attrs: self.attrs(id, &["href", "data-ref", "data-suffix"]), items: vec![self.reference(id)] }
@@ -176,15 +183,14 @@ impl<'a> Importer<'a> {
                 url: self.dom.attr(id, "href").unwrap().into(), title: self.dom.attr(id, "title").map(str::to_string), children: self.inlines(id) },
             "img" => Inline::Image { attrs: self.attrs(id, &["src", "alt", "title"]), alt: self.attr(id, "alt").into(), url: self.attr(id, "src").into(),
                 title: self.dom.attr(id, "title").map(str::to_string) },
-            "span" => Inline::Span { attrs, children: self.inlines(id) },
-            "br" if attrs.is_empty() => Inline::HardBreak,
-            "br" => Inline::Element { tag: "br".into(), attrs, children: Vec::new() },
+            "span" => Inline::Span { attrs: attrs(), children: self.inlines(id) },
+            "br" => match attrs() { a if a.is_empty() => Inline::HardBreak, attrs => Inline::Element { tag: "br".into(), attrs, children: Vec::new() } },
             "footnote_ref" => Inline::FootnoteRef { label: unescape(self.node(id).note()?) },
             "raw" => Inline::Raw { format: self.attr(id, "data-format").into(), text: self.payload(id) },
             "template" => self.operation(id).map(Inline::Operation).unwrap_or_else(|| Inline::Html(self.dom.to_html(id))),
             "backref" => return None,
             "inert" => Inline::Html(self.dom.to_html(id)),
-            _ => Inline::Element { tag: self.dom.tag(id).unwrap_or("span").into(), attrs, children: self.inlines(id) },
+            _ => Inline::Element { tag: self.dom.tag(id).unwrap_or("span").into(), attrs: attrs(), children: self.inlines(id) },
         })
     }
     fn reference(&self, id: NodeId) -> Reference {

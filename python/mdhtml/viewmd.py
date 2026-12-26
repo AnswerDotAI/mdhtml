@@ -13,12 +13,12 @@ from aihist.hist import dlg2md
 from aidialog.ipynb import read_ipynb
 from fastcore.nbio import nb_frontmatter
 
-from . import DASHES, replacements, mdhtml2html, md2mdhtml
+from . import DASHES, replacements, md2mdhtml
 from .export import _fastpylight
 from .mustache import MUSTACHE, mustache_pill
 from .fill import instantiate, instantiate_nb
 from ._cli import parse_args, read_src
-from .md2html import ANSWERUI_CSS, _browse, _with_meta, HlMode, NumMode, RefsMode, _code_wrap, _inline_imgs, page
+from .md2html import ANSWERUI_CSS, _browse, _render, HlMode, NumMode, RefsMode, _code_wrap, page
 
 __all__ = ["main"]
 
@@ -78,11 +78,8 @@ def main(
         if fill: text = instantiate(text, strict=False)
     src = md2mdhtml(text, implicit_figures=implicit_figures, frontmatter=frontmatter,
         templates=MUSTACHE, callbacks={'operation': mustache_pill, 'text': replacements(*DASHES)}, **kwargs)
-    html = mdhtml2html(src, auto_ids=auto_ids, refs=refs, number_headings=number_headings, toc=True, cite_style=cite_style,
-        hl=None if hl == HlMode.off else hl, code_wrap=_copy_wrap)
-    for w in [*getattr(text, 'warnings', ()), *html.warnings]: print(w)
-    base = Path(file).resolve().parent if file else Path.cwd()
-    title,html = _with_meta(file, src.meta, html)
-    res = page(_inline_imgs(html, base) + _assets(), title=title, preview=refs != RefsMode.resolve,
+    title,html = _render(file, src, hl, inline=True, warnings=getattr(text, 'warnings', ()), code_wrap=_copy_wrap,
+        auto_ids=auto_ids, refs=refs, number_headings=number_headings, toc=True, cite_style=cite_style)
+    res = page(html + _assets(), title=title, preview=refs != RefsMode.resolve,
         head=[f'<link rel="stylesheet" href="{ANSWERUI_CSS}">', *(_head_section(f) for f in head or ())])
     _browse(title, res)

@@ -20,7 +20,7 @@ impl<'a> Node<'a> {
             "script" if self.language().is_some() => "active_code", "script" => "inert", "template" if self.attr("data-op").is_some() => "template",
             "template" => "inert", "pre" => "code_block", "sup" if self.note().is_some() => "footnote_ref",
             "a" if self.has_class("footnote-backref") => "backref", "section" if self.has_class("footnotes") => "footnotes",
-            "li" if self.note().is_some() => "footnote", "input" if self.attr("type") == Some("checkbox") => "checkbox", _ => tag
+            "input" if self.attr("type") == Some("checkbox") => "checkbox", _ => tag
         }
     }
     pub fn is_block(self) -> bool {
@@ -48,7 +48,7 @@ impl<'a> Node<'a> {
             _ => None,
         }
     }
-    pub fn body(self) -> Vec<NodeId> { self.children().iter().copied().filter(|&id| Some(id) != self.title()).collect() }
+    pub fn body(self) -> Vec<NodeId> { let title = self.title(); self.children().iter().copied().filter(|&id| Some(id) != title).collect() }
     pub fn rows(self) -> Vec<(&'a str, NodeId)> {
         let mut rows = Vec::new();
         for &id in self.children() {
@@ -83,13 +83,8 @@ impl<'a> Node<'a> {
         let text = self.dom.to_text(self.id);
         crate::resolve::decode_raw(&text, self.attr("data-encoding"))
     }
-    /// The escaped label of the footnote that this item defines or this superscript refers to.
+    /// The escaped label of the footnote that this superscript refers to.
     pub fn note(self) -> Option<&'a str> {
-        if self.dom.tag(self.id) == Some("li") {
-            let mut ancestors = std::iter::successors(self.dom.parent(self.id), |&id| self.dom.parent(id));
-            let in_footnotes = ancestors.any(|id| self.dom.tag(id) == Some("section") && self.dom.has_class(id, "footnotes"));
-            return self.attr("id").filter(|_| in_footnotes)?.strip_prefix("fn-");
-        }
         self.children().iter().map(|&id| Self::new(self.dom, id)).filter(|node| node.has_class("footnote-ref"))
             .find_map(|node| node.attr("href")?.strip_prefix("#fn-"))
     }

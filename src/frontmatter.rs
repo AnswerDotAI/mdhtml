@@ -5,41 +5,57 @@
 //!
 //! Flat metadata exposes simple unindented keys: an ASCII alphanumeric or `_`, followed by alphanumerics, `_`, `-`, `.`, or spaces. Values remain strings with one matching pair of surrounding quotes stripped. Other entries remain in the preserved header without joining the flat view.
 
-/// Extract a leading frontmatter block: `(meta, byte length of the block including the closing fence's newline)`, or `None` if the document does not open with a recognized header.
-pub fn extract(src: &str) -> Option<(Vec<(String, String)>, usize)> { let parsed = scan(src)?; Some((parsed.meta, src.len() - parsed.body.len())) }
+/// Byte length of a leading frontmatter block including the closing fence's newline, or `None` when absent.
+pub fn extent(src: &str) -> Option<usize> { scan_extent(src).map(|e| e.body_start) }
+
+/// Flat `meta` pairs from a leading frontmatter block in source order, or empty when absent.
+pub fn meta(src: &str) -> Vec<(String, String)> { scan_extent(src).map_or_else(Vec::new, |e| parse_meta(&src[e.payload_start..e.payload_end])) }
 
 /// The recognized YAML payload without fences and the remaining document. Without frontmatter, returns an empty payload and the original source.
-pub fn split(src: &str) -> (&str, &str) { scan(src).map_or(("", src), |parsed| (parsed.payload, parsed.body)) }
+pub fn split(src: &str) -> (&str, &str) { scan_extent(src).map_or(("", src), |e| (&src[e.payload_start..e.payload_end], &src[e.body_start..])) }
 
-struct Parsed<'a> { meta: Vec<(String, String)>, payload: &'a str, body: &'a str }
+struct Extent { payload_start: usize, payload_end: usize, body_start: usize }
 
-fn scan(src: &str) -> Option<Parsed<'_>> {
-    let mut pos = 0;
-    let mut lines = src.split_inclusive('\n');
-    let first = lines.next()?;
+fn next_line(src: &str, start: usize) -> Option<(&str, usize)> {
+    if start >= src.len() { return None; }
+    let rest = &src.as_bytes()[start..];
+    let end = match rest.iter().position(|&b| b == b'\n' || b == b'\r') {
+        Some(i) if rest[i] == b'\r' && rest.get(i + 1) == Some(&b'\n') => start + i + 2, Some(i) => start + i + 1, None => src.len()
+    };
+    Some((&src[start..end], end))
+}
+
+fn scan_extent(src: &str) -> Option<Extent> {
+    let (first, mut pos) = next_line(src, 0)?;
     if first.trim_end() != "---" { return None; }
-    pos += first.len();
     let payload_start = pos;
-    let mut meta = Vec::new();
     let mut mapping = false;
-    for line in lines {
+    while let Some((line, next)) = next_line(src, pos) {
         let payload_end = pos;
-        pos += line.len();
+        pos = next;
         let t = line.trim_end();
-        if t == "---" || t == "..." {
-            return if mapping { Some(Parsed { meta, payload: &src[payload_start..payload_end], body: &src[pos..] }) } else { None };
-        }
+        if t == "---" || t == "..." { return mapping.then_some(Extent { payload_start, payload_end, body_start: pos }); }
         let t = t.trim();
         if t.is_empty() || t.starts_with('#') { continue; }
-        let pair = mapping_pair(t);
         if !mapping {
-            pair?;
+            mapping_pair(t)?;
             mapping = true;
         }
-        if line.starts_with([' ', '\t']) { continue; }
-        if let Some((k, v)) = pair && well_shaped_key(k) { meta.push((k.to_string(), unquote(v).to_string())); }
     }
     None
+}
+
+fn parse_meta(payload: &str) -> Vec<(String, String)> {
+    let mut meta = Vec::new();
+    let mut pos = 0;
+    while let Some((line, next)) = next_line(payload, pos) {
+        pos = next;
+        if line.starts_with([' ', '\t']) { continue; }
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') { continue; }
+        if let Some((k, v)) = mapping_pair(t) && well_shaped_key(k) { meta.push((k.to_string(), unquote(v).to_string())); }
+    }
+    meta
 }
 
 fn mapping_pair(line: &str) -> Option<(&str, &str)> {

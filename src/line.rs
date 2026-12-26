@@ -1,19 +1,5 @@
 const TAB_STOP: usize = 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SourceLocation { pub line: usize, pub column: usize }
-
-impl SourceLocation { pub const fn new(line: usize, column: usize) -> Self { Self { line, column } } }
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SourceSpan { pub start: usize, pub end: usize, pub start_location: Option<SourceLocation>, pub end_location: Option<SourceLocation> }
-
-impl SourceSpan {
-    pub const fn bytes(start: usize, end: usize) -> Self { Self { start, end, start_location: None, end_location: None } }
-
-    pub const fn line(line: usize) -> Self { let loc = Some(SourceLocation::new(line, 1)); Self { start: 0, end: 0, start_location: loc, end_location: loc } }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct Line<'a> { raw: &'a str }
 

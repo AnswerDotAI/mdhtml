@@ -52,7 +52,17 @@ fn heading(line: &str) -> Option<(usize, &str)> {
 
 fn cell_attr(cell: &str) -> bool { balanced(cell, 0, "|").is_some_and(|at| cell[..at].contains('=')) }
 
-fn structural_template(text: &str) -> bool { text.contains("{{!") || text.contains("{{pipe") }
+fn is_structural_template(name: &str) -> bool { name.eq_ignore_ascii_case("pipe") || matches!(name, "!" | "!-" | "!!") }
+
+fn has_structural_template(mut text: &str) -> bool {
+    while let Some(at) = text.find("{{") {
+        text = &text[at + 2..];
+        if text.starts_with('{') { continue; }
+        let head = text.split(['|', '}']).next().unwrap_or("").trim();
+        if is_structural_template(head) { return true; }
+    }
+    false
+}
 
 fn balanced(src: &str, start: usize, close: &str) -> Option<usize> {
     let mut nesting = Nesting::default();
@@ -151,13 +161,10 @@ mod document {
             } else if trimmed.starts_with("{|") {
                 flush_para(&mut blocks, &mut para, &mut notes);
                 let Some(end) = lines[at..].iter().position(|l| l.trim_start().starts_with("|}")) else { blocks.push(raw(&lines[at..].join("\n"))); break; };
-                let (table, known) = (&lines[at..=at + end], notes.len());
-                blocks.push(table_block(table, &mut notes).unwrap_or_else(|| {
-                    notes.truncate(known);
-                    paragraph(inlines(&table.join("\n"), &mut notes))
-                }));
+                let table = &lines[at..=at + end];
+                blocks.push(table_block(table, &mut notes).unwrap_or_else(|| paragraph(inlines(&table.join("\n"), &mut notes))));
                 at += end + 1;
-            } else if let Some((name, attrs, open, false)) = html_open(trimmed) && name == "blockquote" {
+            } else if starts_tag(trimmed, "blockquote") && let Some((_, attrs, open, false)) = html_open(trimmed) {
                 flush_para(&mut blocks, &mut para, &mut notes);
                 let (block, next) = blockquote(&lines, at, attrs, open, &mut notes);
                 blocks.push(block);
@@ -318,51 +325,56 @@ mod document {
         blocks
     }
 
-    fn display_math_parts(src: &str) -> Option<(&str, &str)> {
-        if !starts_ascii_case(src, "<math") { return None; }
+    fn math_tag(src: &str) -> Option<(&str, &str, usize)> {
+        if !starts_tag(src, "math") { return None; }
         let open = src.find('>')?;
         let end = find_ascii_case(&src[open + 1..], "</math>")? + open + 1;
-        let suffix = &src[end + 7..];
-        suffix.trim().chars().all(|ch| ch.is_ascii_punctuation()).then(|| (&src[open + 1..end], suffix))
+        Some((&src[..open], &src[open + 1..end], end + 7))
+    }
+
+    fn display_math_parts(src: &str) -> Option<(&str, &str)> {
+        let (_, tex, end) = math_tag(src)?;
+        let suffix = &src[end..];
+        suffix.trim().chars().all(|ch| ch.is_ascii_punctuation()).then_some((tex, suffix))
     }
 
     fn table_block(lines: &[&str], notes: &mut Vec<Footnote>) -> Option<Block> {
         let attrs = lines.first()?.trim_start().strip_prefix("{|")?.trim();
         if !attrs.is_empty() && !attrs.split_whitespace().all(|part| part == "class=\"wikitable\"" || part == "class=wikitable") { return None; }
-        let mut rows: Vec<(bool, Vec<Vec<Inline>>)> = Vec::new();
-        let mut row: Option<(bool, Vec<Vec<Inline>>)> = None;
-        let mut caption = Vec::new();
+        let mut raw_rows: Vec<(bool, Vec<&str>)> = Vec::new();
+        let mut row: Option<(bool, Vec<&str>)> = None;
+        let mut raw_caption: Option<&str> = None;
         for line in &lines[1..lines.len() - 1] {
             let line = line.trim_start();
             if let Some(rest) = line.strip_prefix("|-") {
                 if !rest.trim().is_empty() { return None; }
-                if let Some(row) = row.take() { rows.push(row) }
+                if let Some(row) = row.take() { raw_rows.push(row) }
                 continue;
             }
             if let Some(text) = line.strip_prefix("|+") {
-                if !caption.is_empty() { return None; }
-                caption = inlines(text.trim(), notes);
+                if raw_caption.is_some() { return None; }
+                let trimmed = text.trim();
+                if !trimmed.is_empty() { raw_caption = Some(trimmed); }
                 continue;
             }
             let (head, text, separator) = if let Some(text) = line.strip_prefix('!') { (true, text, "!!") } else { (false, line.strip_prefix('|')?, "||") };
-            if structural_template(text) { return None; }
-            let mut cells = Vec::new();
-            for cell in split_top(text, separator) {
-                if cell_attr(cell) { return None; }
-                cells.push(inlines(cell.trim(), notes));
-            }
+            if has_structural_template(text) { return None; }
+            let cells = split_top(text, separator);
+            if cells.iter().any(|cell| cell_attr(cell)) { return None; }
             if let Some((row_head, row_cells)) = &mut row {
                 if *row_head != head { return None; }
                 row_cells.extend(cells);
             } else { row = Some((head, cells)); }
         }
-        if let Some(row) = row { rows.push(row) }
-        let width = rows.first()?.1.len();
-        if width == 0 || !rows[0].0 || rows.iter().any(|(_, cells)| cells.len() != width) { return None; }
-        let make_row = |cells: Vec<Vec<Inline>>| TableRowData { attrs: Attr::default(),
-            cells: cells.into_iter().map(|content| TableCellData { attrs: Attr::default(), align: Align::None, content: Block::prose(content) }).collect() };
-        let head = vec![crate::ast::TableEntry::Row(make_row(rows.remove(0).1))];
-        let rows = rows.into_iter().map(|(_, cells)| TableEntry::Row(make_row(cells))).collect();
+        if let Some(row) = row { raw_rows.push(row) }
+        let width = raw_rows.first()?.1.len();
+        if width == 0 || !raw_rows[0].0 || raw_rows.iter().any(|(_, cells)| cells.len() != width) { return None; }
+        let caption = raw_caption.map(|text| inlines(text, notes)).unwrap_or_default();
+        let mut make_row = |cells: Vec<&str>| TableRowData { attrs: Attr::default(), cells: cells.into_iter()
+                .map(|cell| TableCellData { attrs: Attr::default(), align: Align::None, content: Block::prose(inlines(cell.trim(), notes)) }).collect() };
+        let mut rows_iter = raw_rows.into_iter();
+        let head = vec![TableEntry::Row(make_row(rows_iter.next().unwrap().1))];
+        let rows = rows_iter.map(|(_, cells)| TableEntry::Row(make_row(cells))).collect();
         Some(Block::Table { attrs: if attrs.is_empty() { Attr::default() } else { Attr::with_class("wikitable") }, aligns: vec![Align::None; width], head, rows,
             foot: Vec::new(), caption, number: None })
     }
@@ -399,23 +411,22 @@ mod document {
         };
         if src.starts_with("<!--") { return Some(src.find("-->").map_or(src.len(), |end| end + 3)); }
         if starts_tag(src, "ref") {
-            let len = tagged_len(src, "ref").unwrap_or(src.len());
-            let Some(reference) = reference(&src[..len], notes) else { return raw(out, "wikitext", len) };
-            out.push(reference);
-            return Some(len);
+            if let Some((item, len)) = reference(src, notes) { out.push(item); return Some(len); }
+            return raw(out, "wikitext", tagged_len(src, "ref").unwrap_or(src.len()));
         }
-        if starts_ascii_case(src, "<nowiki>") {
-            let Some(end) = find_ascii_case(src, "</nowiki>") else { return raw(out, "wikitext", src.len()) };
-            push_text(out, &src[8..end]);
+        if starts_tag(src, "nowiki") {
+            let Some(open) = src.find('>') else { return raw(out, "wikitext", src.len()) };
+            if src[..=open].trim_end().ends_with("/>") { return Some(open + 1); }
+            let Some(end) = find_ascii_case(&src[open + 1..], "</nowiki>").map(|e| open + 1 + e) else { return raw(out, "wikitext", src.len()) };
+            push_text(out, &src[open + 1..end]);
             return Some(end + 9);
         }
-        if starts_ascii_case(src, "<math") {
-            let body = src.find('>').and_then(|open| find_ascii_case(&src[open + 1..], "</math>").map(|len| open + 1..open + 1 + len));
-            let Some(body) = body else { return raw(out, "wikitext", src.len()) };
-            let display = src[..body.start - 1].split_whitespace()
-                .any(|part| matches!(part.to_ascii_lowercase().as_str(), "display=block" | "display='block'" | "display=\"block\""));
-            out.push(Inline::Math { attrs: Attr::default(), display, tex: src[body.clone()].to_string() });
-            return Some(body.end + 7);
+        if starts_tag(src, "math") {
+            let Some((header, tex, end)) = math_tag(src) else { return raw(out, "wikitext", src.len()) };
+            let display =
+                header.split_whitespace().any(|part| matches!(part.to_ascii_lowercase().as_str(), "display=block" | "display='block'" | "display=\"block\""));
+            out.push(Inline::Math { attrs: Attr::default(), display, tex: tex.to_string() });
+            return Some(end);
         }
         for (open, close) in [("{{{", "}}}"), ("{{", "}}"), ("[[", "]]")] {
             if !src.starts_with(open) { continue; }
@@ -539,39 +550,16 @@ mod document {
         Some(out)
     }
 
-    fn reference(source: &str, notes: &mut Vec<Footnote>) -> Option<Inline> {
-        let open = source.find('>')?;
-        let opening = &source[4..open];
-        let self_closing = opening.trim_end().ends_with('/');
-        let name = ref_name(opening.trim_end_matches('/').trim())?;
-        if self_closing { return name.map(|label| Inline::FootnoteRef { label }); }
-        let close = find_ascii_case(&source[open + 1..], "</ref>")? + open + 1;
-        let body = &source[open + 1..close];
-        let blocks = Block::prose(inlines(body, notes));
+    fn reference(src: &str, notes: &mut Vec<Footnote>) -> Option<(Inline, usize)> {
+        let (_, attrs, open, self_closing) = html_open(src)?;
+        if attrs.id.is_some() || !attrs.classes.is_empty() || attrs.pairs.len() > 1 { return None; }
+        let name = match attrs.pairs.as_slice() { [] => None, [(k, v)] if k == "name" && !v.is_empty() => Some(v.clone()), _ => return None };
+        if self_closing { return name.map(|label| (Inline::FootnoteRef { label }, open)); }
+        let close = find_ascii_case(&src[open..], "</ref>")? + open;
+        let blocks = Block::prose(inlines(&src[open..close], notes));
         let label = name.unwrap_or_else(|| format!("__note{}", notes.len() + 1));
         if !notes.iter().any(|note| note.label == label) { notes.push(Footnote { label: label.clone(), blocks }); }
-        Some(Inline::FootnoteRef { label })
-    }
-
-    fn ref_name(mut attrs: &str) -> Option<Option<String>> {
-        if attrs.is_empty() { return Some(None); }
-        let mut name = None;
-        while !attrs.is_empty() {
-            attrs = attrs.trim_start();
-            let end = attrs.find(|ch: char| ch.is_whitespace() || ch == '=').unwrap_or(attrs.len());
-            let key = &attrs[..end];
-            attrs = attrs[end..].trim_start();
-            if !attrs.starts_with('=') || !key.eq_ignore_ascii_case("name") { return None; }
-            attrs = attrs[1..].trim_start();
-            let (value, rest) = if let Some(quote @ ('\'' | '"')) = attrs.chars().next() {
-                let body = &attrs[quote.len_utf8()..];
-                let end = body.find(quote)?;
-                (&body[..end], &body[end + quote.len_utf8()..])
-            } else { let end = attrs.find(char::is_whitespace).unwrap_or(attrs.len()); (&attrs[..end], &attrs[end..]) };
-            if value.is_empty() || name.replace(value.to_string()).is_some() { return None; }
-            attrs = rest;
-        }
-        Some(name)
+        Some((Inline::FootnoteRef { label }, close + 6))
     }
 
     fn strip_comments(src: &str) -> String {
@@ -589,9 +577,7 @@ mod document {
         let parts = split_top(body, "|");
         let head = strip_comments(parts[0]);
         let head = head.as_str();
-        if kind == "template" && matches!(head.to_ascii_lowercase().as_str(), "!" | "!-" | "!!" | "pipe") {
-            return Inline::Raw { format: "wikitext".into(), text: source.into() };
-        }
+        if kind == "template" && is_structural_template(head) { return Inline::Raw { format: "wikitext".into(), text: source.into() }; }
         let (action, name, first) = if kind == "parameter" { ("parameter", head, None) }
         else if let Some(rest) = head.strip_prefix("#invoke:") { ("invoke", rest.trim(), None) }
         else if let Some(rest) = head.strip_prefix('#') {

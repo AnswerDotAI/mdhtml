@@ -143,7 +143,7 @@ impl<'a> Renderer<'a> {
                 out.push_str(" />\n");
             }
             Block::Table { attrs, aligns, head, rows, foot, caption, number } => {
-                let columns = crate::ast::table_columns(aligns, head, rows, foot);
+                let mut columns = None;
                 open_line("table", attrs, out);
                 self.caption("caption", caption, number.as_ref(), out)?;
                 for (tag, entries, cell_tag) in [("thead", head, "th"), ("tbody", rows, "td"), ("tfoot", foot, "td")] {
@@ -153,7 +153,8 @@ impl<'a> Renderer<'a> {
                         match entry {
                             TableEntry::Row(row) => self.table_row(row, aligns, cell_tag, out)?,
                             TableEntry::Operation(operation) => {
-                                self.operation(operation, "row", Some(columns), out)?;
+                                let cols = *columns.get_or_insert_with(|| crate::ast::table_columns(aligns, head, rows, foot));
+                                self.operation(operation, "row", Some(cols), out)?;
                                 out.push('\n');
                             }
                         }
@@ -243,7 +244,7 @@ impl<'a> Renderer<'a> {
         for (col, cell) in row.cells.iter().enumerate() {
             let align = if cell.align == Align::None { aligns.get(col).copied().unwrap_or_default() } else { cell.align };
             let mut attrs = cell.attrs.clone();
-            if align != Align::None { attrs.set_pair("align", align.to_string()); }
+            if align != Align::None { attrs.set_pair("align", align.as_str()); }
             open_tag(cell_tag, &attrs, out);
             self.content(&cell.content, out, true)?;
             write_close(cell_tag, out);

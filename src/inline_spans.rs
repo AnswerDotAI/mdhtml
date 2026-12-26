@@ -1,6 +1,6 @@
 //! Inline nodes in source coordinates: each prose unit the parser scanned, mapped back through container prefixes and recorded line syntax.
 
-use crate::block::{BlockSpan, Event, Parsed, RegionKind, SyntaxScope, Trace, TraceLevel, parse_source};
+use crate::block::{BlockSpan, Parsed, RegionKind, SpanMode, SyntaxScope, Trace, TraceLevel, parse_source};
 use crate::inline::{InlineContext, InlineData, InlineNode, inline_nodes};
 use crate::template::{TemplateToken, html_tokens};
 use crate::{Options, TemplateForm};
@@ -32,11 +32,11 @@ impl<'s> LineMap<'s> {
         }
         let content = lines.iter().enumerate().map(|(i, line)| trace.content_starts.get(i).copied().unwrap_or(0).min(line.len())).collect();
         let mut syn = vec![Vec::new(); lines.len()];
-        for event in &trace.events {
-            if let Event::Syntax { line, start, end, scope } = event && *line < lines.len() {
-                let len = lines[*line].len();
-                let (s, e) = ((*start).min(len), (*end).min(len));
-                if s < e { syn[*line].push((s, e, *scope)); }
+        for range in &trace.syntax {
+            if range.line < lines.len() {
+                let len = lines[range.line].len();
+                let (s, e) = (range.start.min(len), range.end.min(len));
+                if s < e { syn[range.line].push((s, e, range.scope)); }
             }
         }
         for ranges in &mut syn { ranges.sort_by_key(|r| r.0); }
@@ -63,10 +63,9 @@ impl<'s> LineMap<'s> {
     /// Each prose unit's segments, in trace order. One inline parse saw exactly a unit's segments joined with `\n`.
     pub fn units(&self, trace: &Trace) -> Vec<Vec<(usize, usize)>> {
         let mut out = Vec::new();
-        for event in &trace.events {
-            let Event::Region { kind, start, end, .. } = event else { continue };
-            let lines = *start..(*end).min(self.lines.len());
-            match kind {
+        for region in &trace.regions {
+            let lines = region.start..region.end.min(self.lines.len());
+            match region.kind {
                 RegionKind::Prose => out.push(lines.flat_map(|i| self.segments(i)).collect()),
                 RegionKind::ProseLines => out.extend(lines.map(|i| self.segments(i))),
                 RegionKind::ProseCells => out.extend(lines.flat_map(|i| self.segments(i)).map(|seg| vec![seg])), RegionKind::Html => {}
@@ -78,25 +77,57 @@ impl<'s> LineMap<'s> {
 
     /// Byte ranges of the raw HTML blocks, which hold no inline Markdown.
     pub fn html_ranges(&self, trace: &Trace) -> Vec<(usize, usize)> {
-        trace.events.iter().filter_map(|event| match event {
-            Event::Region { kind: RegionKind::Html, start, end, .. } if *start < (*end).min(self.lines.len()) => {
-                Some((self.starts[*start], self.line_end((*end).min(self.lines.len()) - 1)))
-            }
-            _ => None,
+        trace.regions.iter().filter_map(|region| {
+            let end = region.end.min(self.lines.len());
+            (region.kind == RegionKind::Html && region.start < end).then(|| (self.starts[region.start], self.line_end(end - 1)))
         }).collect()
+    }
+}
+
+/// Cumulative-offset map between one joined prose unit and its source segments.
+pub(crate) struct UnitMap<'a> { segments: &'a [(usize, usize)], offsets: Vec<usize> }
+
+impl<'a> UnitMap<'a> {
+    pub fn new(src: &str, segments: &'a [(usize, usize)]) -> (String, Self) {
+        let total = segments.iter().map(|&(s, e)| e - s).sum::<usize>() + segments.len().saturating_sub(1);
+        let mut text = String::with_capacity(total);
+        let mut offsets = Vec::with_capacity(segments.len());
+        for (i, &(s, e)) in segments.iter().enumerate() {
+            if i > 0 { text.push('\n'); }
+            offsets.push(text.len());
+            text.push_str(&src[s..e]);
+        }
+        (text, Self { segments, offsets })
+    }
+
+    pub fn to_src(&self, u: usize) -> usize {
+        let idx = self.offsets.partition_point(|&off| off <= u).saturating_sub(1);
+        let (s, e) = self.segments[idx];
+        s + (u - self.offsets[idx]).min(e - s)
+    }
+
+    pub fn split_range(&self, start: usize, end: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+        let first = self.offsets.partition_point(|&off| off <= start).saturating_sub(1);
+        (first..self.segments.len()).take_while(move |&i| self.offsets[i] < end).filter_map(move |i| {
+            let ((s, e), off) = (self.segments[i], self.offsets[i]);
+            let (a, b) = (start.max(off), end.min(off + (e - s)));
+            (a < b).then(|| s + (a - off)..s + (b - off))
+        })
     }
 }
 
 /// Every inline node of `src` in document order, with byte ranges into `src`, which must use `\n` line ends. A construct's range may cross a container prefix; a text run never includes one.
 pub fn inline_spans(src: &str, options: &Options) -> Vec<InlineNode> {
-    let parsed = parse_source(src, options, TraceLevel::Full);
+    let parsed = parse_source(src, options, TraceLevel::Full, SpanMode::None);
     let map = LineMap::new(src, &parsed.trace);
-    collect_inlines(src, options, &parsed, &map)
+    let mut out = collect_inlines(src, options, &parsed, &map);
+    out.sort_by_key(|node| (node.range.start, Reverse(node.range.end)));
+    out
 }
 
 /// Every block and inline source construct from one parser trace, parents first. `src` must use `\n` line ends. Whole-line block ranges include the last newline.
 pub fn source_nodes(src: &str, options: &Options) -> Vec<SourceNode> {
-    let parsed = parse_source(src, options, TraceLevel::Full);
+    let parsed = parse_source(src, options, TraceLevel::Full, SpanMode::All);
     let map = LineMap::new(src, &parsed.trace);
     let inlines = collect_inlines(src, options, &parsed, &map);
     let mut nodes = Vec::new();
@@ -116,27 +147,16 @@ fn collect_inlines(src: &str, options: &Options, parsed: &Parsed, map: &LineMap<
     let ctx = InlineContext::new(options, &parsed.link_defs, &parsed.footnote_defs);
     let mut out = Vec::new();
     for unit in map.units(&parsed.trace) {
-        let text = unit.iter().map(|&(s, e)| &src[s..e]).collect::<Vec<_>>().join("\n");
-        let to_src = |u: usize| {
-            let mut cursor = 0;
-            for &(s, e) in &unit {
-                if u <= cursor + e - s { return s + u - cursor; }
-                cursor += e - s + 1;
-            }
-            unit[unit.len() - 1].1
-        };
+        let (text, umap) = UnitMap::new(src, &unit);
         for mut node in inline_nodes(&text, &ctx) {
             if node.kind == "text" {
-                let mut cursor = 0;
-                for &(s, e) in &unit {
-                    let (a, b) = (node.range.start.max(cursor), node.range.end.min(cursor + e - s));
-                    if a < b { out.push(InlineNode { range: s + a - cursor..s + b - cursor, ..node.clone() }); }
-                    cursor += e - s + 1;
+                for range in umap.split_range(node.range.start, node.range.end) {
+                    out.push(InlineNode { kind: "text", range, depth: node.depth, data: InlineData::None });
                 }
                 continue;
             }
-            if let InlineData::Link { url_range: Some(r), .. } = &mut node.data { *r = to_src(r.start)..to_src(r.end); }
-            node.range = to_src(node.range.start)..to_src(node.range.end);
+            if let InlineData::Link { url_range: Some(r), .. } = &mut node.data { *r = umap.to_src(r.start)..umap.to_src(r.end); }
+            node.range = umap.to_src(node.range.start)..umap.to_src(node.range.end);
             out.push(node);
         }
     }
@@ -147,6 +167,5 @@ fn collect_inlines(src: &str, options: &Options, parsed: &Parsed, map: &LineMap<
             out.push(InlineNode { kind: "template_token", range: s + t.start..s + t.end, depth: 0, data });
         }
     }
-    out.sort_by_key(|node| (node.range.start, Reverse(node.range.end)));
     out
 }

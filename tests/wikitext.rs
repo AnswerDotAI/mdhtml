@@ -73,6 +73,7 @@ fn simple_tables_lower_and_structural_expansion_falls_back() {
 
     let raw = wiki2mdhtml("{|\n! a {{!}} b\n|}");
     assert!(raw.contains("data-format=\"wikitext\""), "{raw}");
+    assert!(wiki2mdhtml("{|\n! a {{PIPE}} b\n|}").contains("data-format=\"wikitext\""));
 
     let fallback = wiki2mdhtml("{| style=float:right\n! {{abbr|NASA|National Aeronautics and Space Administration}}\n| {{no}}\n|}");
     assert!(fallback.starts_with("<p>{| style=float:right"), "{fallback}");
@@ -99,6 +100,7 @@ fn math_uses_bracket_delimiters() {
     let multiline = wiki2mdhtml(":<math>\\rho = \\begin{cases}\n  1 & x \\le 0 \\\\\n+  2 & x > 0\n\\end{cases}</math>.");
     assert!(multiline.contains("<div class=\"math display\">\\rho = \\begin{cases}\n  1 &amp; x \\le 0"), "{multiline}");
     assert!(!multiline.contains("<pre>"), "{multiline}");
+    assert!(!wiki2mdhtml("See <mathx>x</math> and :<mathx>y</math>").contains("class=\"math"));
 }
 
 #[test]

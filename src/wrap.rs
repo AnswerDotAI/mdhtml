@@ -1,5 +1,5 @@
 use crate::Options;
-use crate::block::{Event, RegionKind, TraceLevel, parse_source};
+use crate::block::{Region, RegionKind, SpanMode, TraceLevel, parse_source};
 use crate::inline::{InlineContext, InlineEventKind, inline_events};
 use std::mem;
 use std::ops::Range;
@@ -10,12 +10,12 @@ pub fn wrap_md(src: &str, width: Option<usize>) -> String {
     let crlf = src.contains("\r\n");
     let source = src.replace("\r\n", "\n").replace('\r', "\n");
     let options = Options::default();
-    let parsed = parse_source(&source, &options, TraceLevel::Full);
+    let parsed = parse_source(&source, &options, TraceLevel::Full, SpanMode::None);
     let ctx = InlineContext::new(&options, &parsed.link_defs, &parsed.footnote_defs);
     let trailing_newline = source.ends_with('\n');
     let mut lines: Vec<String> = source.split_terminator('\n').map(str::to_string).collect();
-    for event in parsed.trace.events.into_iter().rev() {
-        let Event::Region { kind: RegionKind::Prose, start, end, prefix } = event else { continue };
+    for Region { kind, start, end, prefix } in parsed.trace.regions.into_iter().rev() {
+        if kind != RegionKind::Prose { continue; }
         if start >= end || end > lines.len() { continue; }
         let contents: Vec<&str> = (start..end).map(|line| {
             let offset = parsed.trace.content_starts.get(line).copied().unwrap_or(0).min(lines[line].len());

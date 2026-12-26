@@ -103,24 +103,22 @@ def _tokens(norm, tmpls, *, group_all=False):
 def _pair(toks, ctx):
     "Pair markers by name (innermost-first); orphans and tree-crossing pairs become inert, with a note each."
     stack, pairs = [], {}
+    def unclosed(indices):
+        for k in indices: ctx.note(f"unclosed section {toks[k]['name']!r} at line {toks[k]['line']}")
     for i, t in enumerate(toks):
-        if t["kind"] == "open":
-            stack.append(i)
-            continue
+        if t["kind"] == "open": stack.append(i)
         if t["kind"] != "close": continue
         j = next((k for k in range(len(stack) - 1, -1, -1) if toks[stack[k]]["name"] == t["name"]), None)
         if j is None:
             ctx.note(f"unpaired close marker {t['source'].strip()!r} at line {t['line']}")
             continue
-        for k in stack[j + 1:]:
-            ctx.note(f"unclosed section {toks[k]['name']!r} at line {toks[k]['line']}")
+        unclosed(stack[j + 1:])
         oi = stack[j]
         del stack[j:]
-        if toks[oi]["group"] != t["group"]:
-            ctx.note(f"tree-crossing range {toks[oi]['name']!r} at line {toks[oi]['line']}: markers are not siblings")
+        if t["group"] is None: ctx.note(f"cannot locate section {t['name']!r} at line {toks[oi]['line']} in the rendered tree")
+        elif toks[oi]["group"] != t["group"]: ctx.note(f"tree-crossing range {t['name']!r} at line {toks[oi]['line']}: markers are not siblings")
         else: pairs[oi] = i
-    for k in stack:
-        ctx.note(f"unclosed section {toks[k]['name']!r} at line {toks[k]['line']}")
+    unclosed(stack)
     return pairs
 
 
