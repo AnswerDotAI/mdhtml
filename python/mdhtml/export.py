@@ -123,9 +123,9 @@ def bake_mdhtml(
     cite_style: Literal["author-year", "numeric"] | None = None, # Citation style (`None` inherits metadata)
 ):
     "Resolve cross-references, numbering, and citations once into a baked `Mdhtml` fragment; built-in exporters bake automatically."
-    from .parse import Mdhtml
+    from .parse import _to_mdhtml
     document = import_mdhtml(src).bake(reftypes=reftypes, number_headings=number_headings, refs=refs, links=links, cite_style=cite_style)
-    return Mdhtml(document.mdhtml(), document.warnings, document.frontmatter)
+    return _to_mdhtml(document)
 
 
 def import_mdhtml(src: str | Document) -> Document:

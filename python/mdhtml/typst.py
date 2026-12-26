@@ -44,6 +44,10 @@ def _str(s): return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 def _fence(text, minimum): return '`' * max(minimum, 1 + max(map(len, re.findall(r'`+', text)), default=0))
 
+def _span(attrs, key):
+    try: return int(attrs.get(key, '1'))
+    except ValueError: return 1
+
 def _rawarg(s):
     "A backtick raw-block argument holding `s` verbatim (fence longer than any internal run)."
     s = s.strip()
@@ -155,7 +159,7 @@ class _TypstExporter(BlockRenderer):
         return self._figure(node, body)
 
     def _cell(self, cell, default_align):
-        args = [f"{key}: {cell['attrs'][key]}" for key in ('colspan', 'rowspan') if int(cell['attrs'].get(key, '1')) > 1]
+        args = [f"{key}: {n}" for key in ('colspan', 'rowspan') if (n := _span(cell['attrs'], key)) > 1]
         if cell['align'] and cell['align'] != default_align: args.append(f"align: {cell['align']}")
         body = self._blocks(cell['content'])
         return f"table.cell({', '.join(args)})[{body}]" if args else f'[{body}]'

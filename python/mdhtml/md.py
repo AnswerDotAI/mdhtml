@@ -26,24 +26,6 @@ from .export import _Export, import_mdhtml
 __all__ = ["md2gfm", "mdhtml2gfm", "Md"]
 
 
-def _normalize_offsets(src: str) -> tuple[str, list[int]]:
-    out, offsets = [], [0]
-    i = 0
-    while i < len(src):
-        start = i
-        if src[i] == "\r":
-            n = 2 if i + 1 < len(src) and src[i + 1] == "\n" else 1
-            ch = "\n"
-            i += n
-        else:
-            ch = src[i]
-            i += 1
-        out.append(ch)
-        offsets.extend([start] * (len(ch.encode()) - 1))
-        offsets.append(i)
-    return "".join(out), offsets
-
-
 class _GfmFiles:
     def __init__(self, imgdir, imgbase, link): self.imgdir, self.imgbase, self.link = imgdir, imgbase, link
 

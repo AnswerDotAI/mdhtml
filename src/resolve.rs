@@ -2,7 +2,7 @@
 
 #[cfg(feature = "dom")] use crate::import;
 #[cfg(feature = "dom")] use fast5ever::{Dom, NodeId};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::mem;
 
 use base64::Engine;
@@ -40,10 +40,10 @@ impl Default for BakeOptions {
     fn default() -> Self { Self { reftypes: None, number_headings: None, refs: RefsMode::Resolve, links: true, cite_style: None } }
 }
 
-fn meta_value(document: &Document, key: &str) -> Option<String> { document.meta().into_iter().rev().find(|(k, _)| k == key).map(|(_, value)| value) }
+fn meta_value<'a>(meta: &'a [(String, String)], key: &str) -> Option<&'a str> { meta.iter().rev().find(|(k, _)| k == key).map(|(_, value)| value.as_str()) }
 
-fn requested_number_headings(document: &Document, explicit: Option<NumberHeadings>) -> Option<NumberHeadings> {
-    explicit.or_else(|| meta_value(document, "number_headings").map(NumberHeadings::Name)).map(|option| match option {
+fn requested_number_headings(meta: &[(String, String)], explicit: Option<NumberHeadings>) -> Option<NumberHeadings> {
+    explicit.or_else(|| meta_value(meta, "number_headings").map(|v| NumberHeadings::Name(v.to_string()))).map(|option| match option {
         NumberHeadings::Name(name) if name == "false" => NumberHeadings::Off, option => option
     })
 }
@@ -76,23 +76,31 @@ pub fn reftypes() -> Vec<(&'static str, (&'static str, &'static str))> {
 pub(crate) const VARIANTS: [&str; 4] = ["page", "text", "leaf", "rel"];
 #[cfg(feature = "dom")] pub(crate) const HEADS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
 
-fn quoted_list(mut items: Vec<&String>) -> String {
+fn quoted_list<'a>(items: impl Iterator<Item = &'a str>) -> String {
+    let mut items: Vec<_> = items.collect();
     items.sort();
-    let body = items.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(", ");
-    format!("[{body}]")
+    items.dedup();
+    format!("[{}]", items.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(", "))
 }
 
-fn validate_tokens(tokens: HashSet<String>) -> Result<HashSet<String>, String> {
-    let unknown: Vec<&String> = tokens.iter().filter(|t| !VARIANTS.contains(&t.as_str()) && *t != "bare").collect();
-    if !unknown.is_empty() { return Err(format!("unknown data-ref tokens: {}", quoted_list(unknown))); }
-    let variants: Vec<&String> = tokens.iter().filter(|t| VARIANTS.contains(&t.as_str())).collect();
-    if variants.len() > 1 { return Err(format!("conflicting data-ref tokens: {}", quoted_list(variants))); }
-    Ok(tokens)
-}
-
-/// The rendering variant in a validated token set.
-fn ref_variant(tokens: &HashSet<String>) -> String {
-    VARIANTS.iter().find(|v| tokens.contains(**v)).map(|v| v.to_string()).unwrap_or_else(|| "full".to_string())
+/// Validate `data-ref` tokens without allocating on the valid path, returning `(variant, bare)`.
+fn validate_tokens(tokens: &[String]) -> Result<(&'static str, bool), String> {
+    let (mut variant, mut bare, mut conflict) = (None, false, false);
+    for token in tokens {
+        if token == "bare" { bare = true; }
+        else if let Some(&v) = VARIANTS.iter().find(|&&v| v == token) {
+            conflict |= variant.is_some_and(|prev| prev != v);
+            variant = Some(v);
+        } else {
+            return Err(format!(
+                "unknown data-ref tokens: {}", quoted_list(tokens.iter().map(String::as_str).filter(|t| *t != "bare" && !VARIANTS.contains(t)))
+            ));
+        }
+    }
+    if conflict {
+        return Err(format!("conflicting data-ref tokens: {}", quoted_list(tokens.iter().map(String::as_str).filter(|t| VARIANTS.contains(t)))));
+    }
+    Ok((variant.unwrap_or("full"), bare))
 }
 
 /// Decoded payload of an MDHTML raw-data script as `(payload, warning)`, one side `None`.
@@ -230,20 +238,20 @@ impl ReferenceIndex {
         Self { reftypes, targets: HashMap::new(), number_headings, cite_style: CiteStyle::default() }
     }
 
-    fn checked(&self, reference: &Reference) -> Result<(&Target, HashSet<String>), String> {
-        let tokens = validate_tokens(reference.tokens.iter().cloned().collect())?;
+    fn checked(&self, reference: &Reference) -> Result<(&Target, &'static str, bool), String> {
+        let (variant, bare) = validate_tokens(&reference.tokens)?;
         let target = self.targets.get(&reference.target).ok_or_else(|| format!("cross-reference target #{} not found", reference.target))?;
-        let variant = ref_variant(&tokens);
-        if target.kind == TargetKind::Paragraph && !matches!(variant.as_str(), "text" | "page") {
+        if target.kind == TargetKind::Paragraph && !matches!(variant, "text" | "page") {
             return Err(format!("cross-reference #{} targets a paragraph; use {{ref=text}} or {{ref=page}}", reference.target));
         }
-        if target.kind == TargetKind::Heading && matches!(self.number_headings, Some(NumberHeadings::Off))
-            && matches!(variant.as_str(), "full" | "leaf" | "rel") { return Err(number_error(&reference.target)); }
-        if target.kind == TargetKind::Text && !matches!(variant.as_str(), "full" | "text" | "page") { return Err(number_error(&reference.target)); }
-        if target.kind == TargetKind::Citation && !matches!(variant.as_str(), "full" | "text") {
+        if target.kind == TargetKind::Heading && matches!(self.number_headings, Some(NumberHeadings::Off)) && matches!(variant, "full" | "leaf" | "rel") {
+            return Err(number_error(&reference.target));
+        }
+        if target.kind == TargetKind::Text && !matches!(variant, "full" | "text" | "page") { return Err(number_error(&reference.target)); }
+        if target.kind == TargetKind::Citation && !matches!(variant, "full" | "text") {
             return Err(format!("citation #{} cannot use {{ref={variant}}}", reference.target));
         }
-        Ok((target, tokens))
+        Ok((target, variant, bare))
     }
 
     /// Check target existence, reference tokens, and target-kind compatibility.
@@ -254,12 +262,10 @@ impl ReferenceIndex {
         self.targets.get(&reference.target).and_then(|target| target.kind.sequence()).unwrap_or_else(|| reference.target.split('-').next().unwrap_or(""))
     }
 
-    fn prefix_text(&self, reference: &Reference, target: &Target, tokens: &HashSet<String>, plural: bool) -> Result<String, String> {
+    fn prefix_text(&self, reference: &Reference, target: &Target, variant: &str, bare: bool, plural: bool) -> Result<String, String> {
         let prefix = own_prefix(reference);
         if !prefix.is_empty() { return Ok(prefix); }
-        if tokens.contains("bare") || ref_variant(tokens) == "text" || matches!(target.kind, TargetKind::Text | TargetKind::Paragraph | TargetKind::Citation) {
-            return Ok(String::new());
-        }
+        if bare || variant == "text" || matches!(target.kind, TargetKind::Text | TargetKind::Paragraph | TargetKind::Citation) { return Ok(String::new()); }
         let kind = self.reftype(reference);
         let words = self.reftypes.get(kind).ok_or_else(|| format!("unknown reference type '{kind}'; pass reftypes= to define its prefix"))?;
         Ok(format!("{} ", if plural { &words.1 } else { &words.0 }))
@@ -279,7 +285,7 @@ impl ReferenceIndex {
         }
         let separator = if citation && !(numeric && references.iter().all(|r| r.suffix.is_empty())) { "; " } else { ", " };
         // References of one type share a single prefix, plural for a group.
-        let shared = references.iter().all(|r| r.prefix.is_empty() && self.reftype(r) == self.reftype(&references[0]));
+        let shared = mode != RefsMode::Ids && references.iter().all(|r| r.prefix.is_empty() && self.reftype(r) == self.reftype(&references[0]));
         let mut out = Vec::new();
         let mut warnings = Vec::new();
         let content = |out: &mut Vec<ReferencePart<'a>>, text: &str| {
@@ -291,19 +297,24 @@ impl ReferenceIndex {
         for (i, reference) in references.iter().enumerate() {
             if i > 0 { content(&mut out, if !citation && i == references.len() - 1 { " and " } else { separator }); }
             let own = if citation && numeric && i == 0 { String::new() } else { own_prefix(reference) };
-            let part = self.checked(reference).and_then(|(target, tokens)| {
+            if mode == RefsMode::Ids {
+                out.push(ReferencePart::Content(reference_link(reference, format!("{own}{}{}", reference.target, reference.suffix), true)));
+                continue;
+            }
+            let part = self.checked(reference).and_then(|(target, variant, bare)| {
                 Ok(if citation {
                     ReferencePart::Content(reference_link(reference, format!("{own}{}", citation_text(target, reference, self.cite_style, narrative)), false))
                 } else {
-                    let prefix = if !shared || i == 0 { self.prefix_text(reference, target, &tokens, shared && references.len() > 1)? } else { String::new() };
-                    ReferencePart::Field { reference, target, prefix, variant: ref_variant(&tokens), bare: tokens.contains("bare") }
+                    let prefix =
+                        if !shared || i == 0 { self.prefix_text(reference, target, variant, bare, shared && references.len() > 1)? } else { String::new() };
+                    ReferencePart::Field { reference, target, prefix, variant: variant.into(), bare }
                 })
             });
             match part {
-                Ok(part) if mode != RefsMode::Ids => { out.push(part); if !citation { content(&mut out, &reference.suffix); } }
+                Ok(part) => { out.push(part); if !citation { content(&mut out, &reference.suffix); } }
                 Err(error) if mode == RefsMode::Resolve => return Err(error),
-                part => {
-                    if mode == RefsMode::Lenient { warnings.extend(part.err()); }
+                Err(error) => {
+                    warnings.push(error);
                     out.push(ReferencePart::Content(reference_link(reference, format!("{own}{}{}", reference.target, reference.suffix), true)));
                 }
             }
@@ -381,26 +392,31 @@ impl<'a> Scan<'a> {
     fn new(
         document: &'a Document, reftypes: Option<HashMap<String, (String, String)>>, explicit: Option<NumberHeadings>, auto: bool, cite_style: Option<CiteStyle>
     ) -> Result<Self, String> {
+        let meta = if cite_style.is_none() || explicit.is_none() { document.meta() } else { Vec::new() };
         let cite_style = match cite_style {
-            Some(style) => style, None => meta_value(document, "cite_style").map(|value| CiteStyle::parse(&value)).transpose()?.unwrap_or_default()
+            Some(style) => style, None => meta_value(&meta, "cite_style").map(CiteStyle::parse).transpose()?.unwrap_or_default()
         };
-        let mut scan = Self { index: ReferenceIndex::empty(reftypes, requested_number_headings(document, explicit)), references: Vec::new(), entries: 0,
-            errors: Vec::new() };
+        let mut scan =
+            Self { index: ReferenceIndex::empty(reftypes, requested_number_headings(&meta, explicit)), references: Vec::new(), entries: 0, errors: Vec::new() };
         scan.index.cite_style = cite_style;
         scan.blocks(&document.blocks, false);
         for note in &document.footnotes { scan.blocks(&note.blocks, false); }
         if !scan.errors.is_empty() { return Err(scan.errors.join("; ")); }
         if auto && scan.index.number_headings.is_none() && scan.references.iter().any(|reference| {
-            matches!(scan.index.checked(reference), Ok((target, tokens)) if target.kind == TargetKind::Heading
-        && matches!(ref_variant(&tokens).as_str(), "full" | "leaf" | "rel"))
+            matches!(scan.index.checked(reference), Ok((target, variant, _)) if target.kind == TargetKind::Heading
+        && matches!(variant, "full" | "leaf" | "rel"))
         }) { scan.index.number_headings = Some(NumberHeadings::Name("decimal".into())); }
         Ok(scan)
     }
 
-    fn target(&mut self, attrs: &Attr, kind: TargetKind, text: &[Inline], number: Option<&AssignedNumber>) {
+    fn insert_target(&mut self, attrs: &Attr, kind: TargetKind, text: &str, number: Option<&AssignedNumber>, year: Option<String>) {
         let Some(id) = &attrs.id else { return };
-        let target = Target { kind, text: normalized(&crate::plain(text)), number: number.cloned(), year: None };
+        let target = Target { kind, text: normalized(text), number: number.cloned(), year };
         if self.index.targets.insert(id.clone(), target).is_some() { self.errors.push(format!("duplicate reference target #{id}")); }
+    }
+
+    fn target(&mut self, attrs: &Attr, kind: TargetKind, text: &[Inline], number: Option<&AssignedNumber>) {
+        if attrs.id.is_some() { self.insert_target(attrs, kind, &crate::plain(text), number, None); }
     }
 
     fn blocks(&mut self, blocks: &'a [Block], unnumbered: bool) {
@@ -414,7 +430,7 @@ impl<'a> Scan<'a> {
                 }
                 Block::Figure { attrs, caption, number, .. } => self.target(attrs, TargetKind::Figure, caption, number.as_ref()),
                 Block::Table { attrs, caption, number, .. } => self.target(attrs, TargetKind::Table, caption, number.as_ref()),
-                Block::Math { attrs, tex, number } => self.target(attrs, TargetKind::Equation, &[Inline::Text(tex.clone())], number.as_ref()),
+                Block::Math { attrs, tex, number } => self.insert_target(attrs, TargetKind::Equation, tex, number.as_ref(), None),
                 Block::Panel(Panel { title: Some(title), .. }) => self.target(&title.attrs, TargetKind::Text, &title.children, None),
                 Block::DefinitionList { items, .. } => {
                     for term in items.iter().flat_map(|item| &item.terms) { self.target(&term.attrs, TargetKind::Text, &term.inlines, None); }
@@ -439,11 +455,11 @@ impl<'a> Scan<'a> {
         let number =
             (self.index.cite_style == CiteStyle::Numeric).then(|| AssignedNumber { display: format!("[{value}]"), reference: value.clone(), leaf: value });
         if entry.attrs.id.as_ref().is_none_or(|id| id.is_empty()) { self.errors.push("a bibliography entry requires an id".into()); }
-        if crate::plain(&entry.author).trim().is_empty() || entry.year.as_ref().is_some_and(|year| year.trim().is_empty()) {
+        let author = crate::plain(&entry.author);
+        if author.trim().is_empty() || entry.year.as_ref().is_some_and(|year| year.trim().is_empty()) {
             self.errors.push("a bibliography entry requires author text and a nonempty year when supplied".into());
         }
-        self.target(&entry.attrs, TargetKind::Citation, &entry.author, number.as_ref());
-        if let Some(target) = entry.attrs.id.as_ref().and_then(|id| self.index.targets.get_mut(id)) { target.year = entry.year.clone(); }
+        self.insert_target(&entry.attrs, TargetKind::Citation, &author, number.as_ref(), entry.year.clone());
     }
 
     fn inlines(&mut self, inlines: &'a [Inline]) {
@@ -456,13 +472,18 @@ impl<'a> Scan<'a> {
 }
 
 /// Assign numbers, lower bibliography layout and resolve citations, retaining other references for native fields. Lenient-mode warnings go to `document.diagnostics`.
-pub fn prepare_document(document: &mut Document, opts: &BakeOptions) -> Result<ReferenceIndex, String> {
+pub fn prepare_document(document: &mut Document, opts: &BakeOptions) -> Result<ReferenceIndex, String> { prepare_with(document, opts, true) }
+
+/// Prepare target numbers and bibliography layout, then resolve references to ordinary content. Lenient-mode warnings go to `document.diagnostics`.
+pub fn bake_document(document: &mut Document, opts: &BakeOptions) -> Result<(), String> { prepare_with(document, opts, false).map(|_| ()) }
+
+fn prepare_with(document: &mut Document, opts: &BakeOptions, citations_only: bool) -> Result<ReferenceIndex, String> {
     let scan = Scan::new(document, opts.reftypes.clone(), opts.number_headings.clone(), opts.refs != RefsMode::Ids, opts.cite_style)?;
     let mut page_fallback = false;
     for reference in scan.references {
         match scan.index.checked(reference) {
-            Ok((target, tokens)) => page_fallback |= target.kind == TargetKind::Heading && ref_variant(&tokens) == "page",
-            Err(_) if opts.refs != RefsMode::Resolve => {} Err(error) => return Err(error)
+            Ok((target, variant, _)) => page_fallback |= target.kind == TargetKind::Heading && variant == "page", Err(_) if opts.refs != RefsMode::Resolve => {}
+            Err(error) => return Err(error)
         }
     }
     let headings = match scan.index.number_headings.clone() {
@@ -472,14 +493,8 @@ pub fn prepare_document(document: &mut Document, opts: &BakeOptions) -> Result<R
     let mut baker = Baker { index: scan.index, opts, headings, counts: HashMap::new() };
     baker.number_blocks(&mut document.blocks, false);
     for note in &mut document.footnotes { baker.number_blocks(&mut note.blocks, false); }
-    resolve_references(document, &baker.index, opts, true)?;
+    resolve_references(document, &baker.index, opts, citations_only)?;
     Ok(baker.index)
-}
-
-/// Prepare target numbers and bibliography layout, then resolve references to ordinary content. Lenient-mode warnings go to `document.diagnostics`.
-pub fn bake_document(document: &mut Document, opts: &BakeOptions) -> Result<(), String> {
-    let index = prepare_document(document, opts)?;
-    resolve_references(document, &index, opts, false)
 }
 
 fn resolve_references(document: &mut Document, index: &ReferenceIndex, opts: &BakeOptions, citations_only: bool) -> Result<(), String> {

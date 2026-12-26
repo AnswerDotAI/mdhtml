@@ -57,9 +57,12 @@ impl PyDocument {
     /// Raw leading YAML frontmatter string, or `''` when absent.
     #[getter]
     fn frontmatter(&self) -> &str { &self.doc.frontmatter }
-    /// Leading frontmatter key/value metadata dict.
+    /// Read-only leading frontmatter key/value metadata mapping in source order.
     #[getter]
-    fn meta(&self) -> HashMap<String, String> { self.doc.meta().into_iter().collect() }
+    fn meta<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let d = self.doc.meta().into_py_dict(py)?;
+        py.import(pyo3::intern!(py, "types"))?.getattr(pyo3::intern!(py, "MappingProxyType"))?.call1((d,))
+    }
     /// Parse and resolution warning messages collected for this document.
     #[getter]
     fn warnings(&self) -> Vec<String> { self.doc.diagnostics.iter().map(ToString::to_string).collect() }
@@ -123,7 +126,7 @@ impl PyDocument {
     fn markdown(&self, py: Python<'_>, gfm: bool, raw: Option<Vec<String>>, tmpl: Option<Bound<'_, PyAny>>) -> PyResult<String> {
         let error = RefCell::new(None);
         let render = |operation: &Operation, form: &str| -> Result<String, String> {
-            let result = operation_node(py, operation, form).and_then(|node| tmpl.as_ref().unwrap().call1((node,))?.extract::<Option<String>>());
+            let result = operation_node(py, operation, form, None).and_then(|node| tmpl.as_ref().unwrap().call1((node,))?.extract::<Option<String>>());
             result.map(Option::unwrap_or_default).map_err(|e| {
                 *error.borrow_mut() = Some(e);
                 "Python template renderer raised".into()
@@ -189,13 +192,6 @@ impl PyReferenceIndex {
     /// Resolved citation style (`'author-year'` or `'numeric'`).
     #[getter]
     fn cite_style(&self) -> &'static str { match self.inner.cite_style { CiteStyle::AuthorYear => "author-year", CiteStyle::Numeric => "numeric" } }
-    /// A reference group resolved to inline nodes in `resolve` mode: plain text, or links with `links=True`.
-    #[pyo3(signature = (items, links=false))]
-    fn resolve<'py>(&self, py: Python<'py>, items: Vec<Bound<'py, PyDict>>, links: bool) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        let items = items.iter().map(reference_from_py).collect::<PyResult<Vec<_>>>()?;
-        let (inlines, _) = self.inner.resolve(&items, RefsMode::Resolve, links).map_err(vr)?;
-        inline_nodes(py, &inlines)
-    }
 }
 
 fn reference_from_py(node: &Bound<'_, PyDict>) -> PyResult<Reference> {
@@ -207,14 +203,14 @@ fn canonical_mdhtml(html: &str) -> String { mdhtml::fast5ever::parse_fragment(ht
 
 /// The flat `meta` pairs of a leading frontmatter block, by the dialect's rule, without parsing the document: `[]` when it opens with none.
 #[pyfunction]
-fn frontmatter_meta(src: &str) -> Meta { frontmatter::extract(&src.replace("\r\n", "\n").replace('\r', "\n")).map(|(m, _)| m).unwrap_or_default() }
+fn frontmatter_meta(src: &str) -> Meta { frontmatter::meta(src) }
 
 /// Split leading YAML frontmatter from `src`, returning `(payload, body)` with normalized `\n` line endings.
 #[pyfunction]
 fn split_frontmatter(src: &str) -> (String, String) {
-    let source = src.replace("\r\n", "\n").replace('\r', "\n");
-    let (payload, body) = frontmatter::split(&source);
-    (payload.to_string(), body.to_string())
+    let (payload, body) = frontmatter::split(src);
+    let norm = |s: &str| if s.contains('\r') { s.replace("\r\n", "\n").replace('\r', "\n") } else { s.to_string() };
+    (norm(payload), norm(body))
 }
 
 #[pyfunction]
@@ -526,7 +522,7 @@ fn inline_kind(item: &Inline) -> &'static str {
 }
 
 fn block_node<'py>(py: Python<'py>, block: &Block) -> PyResult<Bound<'py, PyDict>> {
-    if let Block::Operation(operation) = block { return operation_node(py, operation, "block"); }
+    if let Block::Operation(operation) = block { return operation_node(py, operation, "block", None); }
     let attributes = |attrs| semantic_attrs(py, Some(attrs));
     let d = dict!(py, attrs: semantic_attrs(py, block.attrs())?, form: "block");
     match block {
@@ -561,7 +557,7 @@ fn block_node<'py>(py: Python<'py>, block: &Block) -> PyResult<Bound<'py, PyDict
         Block::Table { aligns, head, rows, foot, caption, number, .. } => {
             let columns = mdhtml::ast::table_columns(aligns, head, rows, foot);
             let entries = |entries| table_nodes(py, entries, columns);
-            set!(d, columns: columns, aligns: aligns.iter().map(ToString::to_string).collect::<Vec<_>>(), head: entries(head)?, rows: entries(rows)?,
+            set!(d, columns: columns, aligns: aligns.iter().map(|a| a.as_str()).collect::<Vec<_>>(), head: entries(head)?, rows: entries(rows)?,
                 foot: entries(foot)?, caption: inline_nodes(py, caption)?, caption_text: plain(caption), number: number_node(py, number)?);
         }
         Block::Figure { body, caption, number, .. } => {
@@ -572,7 +568,8 @@ fn block_node<'py>(py: Python<'py>, block: &Block) -> PyResult<Bound<'py, PyDict
         Block::Math { tex, number, .. } => { set!(d, tex: tex, number: number_node(py, number)?); }
         Block::Raw { format, text } => { set!(d, format: format, text: text); }
         Block::Html { raw } => { set!(d, raw: raw); }
-        Block::ThematicBreak { .. } | Block::Operation(_) => {}
+        Block::ThematicBreak { .. } => {}
+        Block::Operation(_) => unreachable!(),
     }
     set!(d, type: block_kind(block));
     Ok(d)
@@ -580,11 +577,11 @@ fn block_node<'py>(py: Python<'py>, block: &Block) -> PyResult<Bound<'py, PyDict
 
 fn table_nodes<'py>(py: Python<'py>, entries: &[TableEntry], columns: usize) -> PyResult<Vec<Bound<'py, PyDict>>> {
     nodes(entries, |entry| match entry {
-        TableEntry::Operation(op) => callback_node(py, EncodeNode::Operation(op, "row", Some(columns))),
+        TableEntry::Operation(op) => operation_node(py, op, "row", Some(columns)),
         TableEntry::Row(row) => {
             let cells = nodes(&row.cells, |cell| {
                 Ok(dict!(
-                py, attrs: semantic_attrs(py, Some(&cell.attrs))?, align: cell.align.to_string(), content: block_nodes(py, &cell.content)?))
+                py, attrs: semantic_attrs(py, Some(&cell.attrs))?, align: cell.align.as_str(), content: block_nodes(py, &cell.content)?))
             })?;
             Ok(dict!(py, type: "row", attrs: semantic_attrs(py, Some(&row.attrs))?, cells: cells))
         }
@@ -592,7 +589,7 @@ fn table_nodes<'py>(py: Python<'py>, entries: &[TableEntry], columns: usize) -> 
 }
 
 fn inline_node<'py>(py: Python<'py>, item: &Inline) -> PyResult<Bound<'py, PyDict>> {
-    if let Inline::Operation(operation) = item { return operation_node(py, operation, "inline"); }
+    if let Inline::Operation(operation) = item { return operation_node(py, operation, "inline", None); }
     let d = dict!(py, attrs: semantic_attrs(py, item.attrs())?, form: "inline");
     if let Some(children) = item.children() { set!(d, children: inline_nodes(py, children)?); }
     match item {
@@ -612,22 +609,17 @@ fn reference_node<'py>(py: Python<'py>, item: &Reference) -> PyResult<Bound<'py,
     Ok(dict!(py, target: &item.target, tokens: &item.tokens, prefix: &item.prefix, suffix: &item.suffix))
 }
 
-fn operation_node<'py>(py: Python<'py>, op: &Operation, form: &str) -> PyResult<Bound<'py, PyDict>> {
+fn operation_node<'py>(py: Python<'py>, op: &Operation, form: &str, columns: Option<usize>) -> PyResult<Bound<'py, PyDict>> {
     let args = nodes(&op.args, |arg| Ok(dict!(py, name: &arg.name, content: block_nodes(py, &arg.content)?)))?;
-    Ok(
-        dict!(py, type: "operation", form: form, attrs: PyDict::new(py), syntax: &op.syntax, action: &op.action, name: &op.name, content: op.content, args: args),
-    )
+    let d = dict!(py, type: "operation", form: form, attrs: PyDict::new(py), syntax: &op.syntax, action: &op.action, name: &op.name, content: op.content, args: args);
+    if let Some(columns) = columns { set!(d, columns: columns); }
+    Ok(d)
 }
 
 fn callback_node<'py>(py: Python<'py>, node: EncodeNode<'_>) -> PyResult<Bound<'py, PyDict>> {
     match node {
-        EncodeNode::Block(block) => block_node(py, block),
-        EncodeNode::Inline(inline) => inline_node(py, inline),
-        EncodeNode::Operation(op, form, columns) => {
-            let value = operation_node(py, op, form)?;
-            if let Some(columns) = columns { set!(value, columns: columns); }
-            Ok(value)
-        }
+        EncodeNode::Block(block) => block_node(py, block), EncodeNode::Inline(inline) => inline_node(py, inline),
+        EncodeNode::Operation(op, form, columns) => operation_node(py, op, form, columns)
     }
 }
 

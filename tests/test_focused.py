@@ -1,7 +1,9 @@
 "Focused dialect/math/raw-HTML behavior (ported from tests/focused.rs)."
 from pathlib import Path
+from types import MappingProxyType
+import pytest
 
-from mdhtml import blocks, inlines, md2mdhtml, parse_md
+from mdhtml import Document, blocks, inlines, md2mdhtml, mdhtml2typst, parse_md
 from helpers import assert_html
 
 FIX = Path(__file__).parent / "fixtures"
@@ -238,3 +240,21 @@ def test_empty_inlines_and_escaped_subscript():
     assert doc.blocks[0]['children'] == []
     assert doc.blocks[1]['rows'][0]['cells'][1]['content'][0]['children'] == []
     assert_html(md2mdhtml(r'~a\~~ ~\~~ ~a~~b~'), '<p><sub>a~</sub> <sub>~</sub> <sub>a~~b</sub></p>')
+
+def test_inlines_metadata_matches_scanner():
+    url_nodes = [n for n in inlines('See https://example.com>foo') if n['type'] == 'autolink']
+    assert len(url_nodes) == 1 and url_nodes[0]['url'] == 'https://example.com>foo'
+    mail_nodes = [n for n in inlines('Email ab@c.com>foo') if n['type'] == 'autolink']
+    assert len(mail_nodes) == 1 and mail_nodes[0]['url'] == 'mailto:ab@c.com'
+    xrefs = [n for n in inlines('[@sec-a]{.cls}{ref=page}') if n['type'] == 'xref']
+    assert len(xrefs) == 1 and xrefs[0]['tokens'] == 'page'
+
+
+def test_document_meta_and_table_spans():
+    doc = parse_md('---\nz: 1\na: 2\nm: 3\n---\n\nhi\n')
+    assert list(doc.meta) == ['z', 'a', 'm'] and isinstance(doc.meta, MappingProxyType)
+    with pytest.raises(TypeError): doc.meta['x'] = '1'
+    assert Document.from_mdhtml('<p>x</p>', frontmatter='---\rtitle: CR\r---\r').meta == {'title': 'CR'}
+    tbl = parse_md('<table><tr><td colspan="1000000000">x</td><td colspan="abc">y</td></tr></table>')
+    assert tbl.blocks[0]['columns'] == 1_000_000_001
+    assert 'columns: 1000000001' in mdhtml2typst(tbl)

@@ -44,11 +44,11 @@ impl Attr {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Align { #[default] None, Left, Center, Right }
 
-impl fmt::Display for Align {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self { Align::None => "", Align::Left => "left", Align::Center => "center", Align::Right => "right" })
-    }
+impl Align {
+    pub fn as_str(self) -> &'static str { match self { Align::None => "", Align::Left => "left", Align::Center => "center", Align::Right => "right" } }
 }
+
+impl fmt::Display for Align { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.as_str()) } }
 
 /// Template token classification. Unknown syntax remains explicit so policy stays in the consuming renderer rather than the parser or shared IR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +70,7 @@ pub struct Document {
 }
 
 impl Document {
-    pub fn meta(&self) -> Vec<(String, String)> { crate::frontmatter::extract(&self.frontmatter).map(|(meta, _)| meta).unwrap_or_default() }
+    pub fn meta(&self) -> Vec<(String, String)> { crate::frontmatter::meta(&self.frontmatter) }
 
     /// Rewrite nonempty link and image URLs in actual document content, not instruction operands.
     pub fn map_urls<E>(&mut self, rewrite: &mut impl FnMut(&str, bool) -> Result<Option<String>, E>) -> Result<(), E> {
@@ -220,21 +220,24 @@ pub struct TableCellData<C> { pub attrs: Attr, pub align: Align, pub content: C 
 pub enum TableEntry { Row(TableRow), Operation(Operation) }
 
 pub fn table_columns(aligns: &[Align], head: &[TableEntry], rows: &[TableEntry], foot: &[TableEntry]) -> usize {
-    let mut occupied: Vec<usize> = Vec::new();
+    let mut max_cols = aligns.len().max(1);
+    let mut active: Vec<(usize, usize, usize)> = Vec::new();
     for entry in head.iter().chain(rows).chain(foot) {
         let TableEntry::Row(row) = entry else { continue; };
-        let mut column = 0;
+        let mut column = 0usize;
         for cell in &row.cells {
             let span = |key| cell.attrs.pair(key).and_then(|value| value.parse::<usize>().ok()).unwrap_or(1).max(1);
             let width = span("colspan");
-            while (column..column + width).any(|i| occupied.get(i).is_some_and(|&n| n > 0)) { column += 1; }
-            occupied.resize(occupied.len().max(column + width), 0);
-            occupied[column..column + width].fill(span("rowspan"));
-            column += width;
+            while let Some(&(_, end, _)) = active.iter().find(|&&(s, e, _)| s < column.saturating_add(width) && column < e) { column = end; }
+            let end = column.saturating_add(width);
+            max_cols = max_cols.max(end);
+            let height = span("rowspan");
+            if height > 1 { active.push((column, end, height)); }
+            column = end;
         }
-        for count in &mut occupied { *count = count.saturating_sub(1); }
+        active.retain_mut(|(_, _, rem)| { *rem -= 1; *rem > 0 });
     }
-    occupied.len().max(aligns.len()).max(1)
+    max_cols
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -25,23 +25,23 @@ pub fn strip_trailing_attr(src: &str) -> (String, Attr) {
     (trimmed[..open].trim_end().to_string(), parse_attrs_body(body))
 }
 
-pub fn parse_braced_attr(src: &str) -> Option<(Attr, usize)> {
-    if !src.starts_with('{') { return None; }
-    let mut esc = false;
-    let mut quote = None;
-    for (i, ch) in src.char_indices().skip(1) {
+/// Offset of the first unescaped, unquoted `}` in `s`, or `Some(s.len())` if none (when `s` ends cleanly outside quotes/escapes).
+fn scan_attr_end(s: &str) -> Option<usize> {
+    let (mut esc, mut quote) = (false, None);
+    for (i, ch) in s.char_indices() {
         if esc { esc = false; continue; }
         if ch == '\\' { esc = true; continue; }
         if let Some(q) = quote { if ch == q { quote = None; } continue; }
-        if ch == '\'' || ch == '"' { quote = Some(ch); continue; }
-        if ch == '}' {
-            let body = &src[1..i];
-            let (body, had_colon) = match body.strip_prefix(':') { Some(rest) => (rest.trim(), true), None => (body.trim(), false) };
-            if looks_like_attrs(body, had_colon) { return Some((parse_attrs_body(body), i + 1)); }
-            return None;
-        }
+        if ch == '\'' || ch == '"' { quote = Some(ch); } else if ch == '}' { return Some(i); }
     }
-    None
+    (!esc && quote.is_none()).then_some(s.len())
+}
+
+pub fn parse_braced_attr(src: &str) -> Option<(Attr, usize)> {
+    let rest = src.strip_prefix('{')?;
+    let end = scan_attr_end(rest).filter(|&end| end < rest.len())?;
+    let (body, had_colon) = match rest[..end].strip_prefix(':') { Some(r) => (r.trim(), true), None => (rest[..end].trim(), false) };
+    looks_like_attrs(body, had_colon).then(|| (parse_attrs_body(body), end + 2))
 }
 
 /// A leading Pandoc-style raw attribute `{=format}`: the name is one or more ASCII alphanumerics, `-`, or `_`. Returns the name and bytes consumed.
@@ -61,18 +61,9 @@ pub fn script_fence_lang(info: &str) -> Option<&str> {
 }
 
 pub fn parse_span_ial(src: &str) -> Option<(Attr, usize)> {
-    if !src.starts_with("{:") { return None; }
-    let rest = &src[2..];
-    let mut esc = false;
-    let mut quote = None;
-    for (off, ch) in rest.char_indices() {
-        if esc { esc = false; continue; }
-        if ch == '\\' { esc = true; continue; }
-        if let Some(q) = quote { if ch == q { quote = None; } continue; }
-        if ch == '\'' || ch == '"' { quote = Some(ch); continue; }
-        if ch == '}' { let body = &rest[..off]; return Some((parse_attrs_body(body), off + 3)); }
-    }
-    None
+    let rest = src.strip_prefix("{:")?;
+    let end = scan_attr_end(rest).filter(|&end| end < rest.len())?;
+    Some((parse_attrs_body(&rest[..end]), end + 3))
 }
 
 pub fn parse_attrs_body(body: &str) -> Attr {
@@ -111,50 +102,43 @@ fn push_compact_attr(marker: char, raw: &str, out: &mut Attr) {
     if marker == '#' { out.id = Some(value); } else { out.push_class(value); }
 }
 
-/// Semantic info, language, attributes, and whether attribute syntax was recognized.
-pub fn parse_fence_info(info: &str) -> (String, Option<String>, Attr, bool) {
-    let mut attr = Attr::default();
+/// Language, attributes, and whether attribute syntax was recognized.
+pub fn parse_fence_info(info: &str) -> (Option<String>, Attr, bool) {
     let info = info.trim();
-    if info.is_empty() { return (String::new(), None, attr, false); }
-    if let Some((a, n)) = parse_braced_attr(info) {
-        attr.merge(&a);
-        let lang = attr.classes.first().cloned();
-        return (info[..n].trim().to_string(), lang, attr, true);
-    }
+    if info.is_empty() { return (None, Attr::default(), false); }
+    if let Some((attr, _)) = parse_braced_attr(info) { let lang = attr.classes.first().cloned(); return (lang, attr, true); }
     let mut parts = info.splitn(2, char::is_whitespace);
     let token = parts.next().unwrap_or_default().trim().trim_matches('`');
     let rest = parts.next().unwrap_or_default().trim();
-    if token.starts_with('.') || token.starts_with('#') {
-        let mut dot_attr = Attr::default();
-        let mut dot_rest = rest;
-        if let Some(brace) = token.find('{') {
-            let first = &token[..brace];
-            if !first.is_empty() && let Some(a) = parse_synthetic_attrs(first) { dot_attr.merge(&a); }
-            if let Some((a, n)) = parse_braced_attr(&token[brace..]) {
-                dot_attr.merge(&a);
-                if !token[brace + n..].trim().is_empty() { dot_rest = "invalid"; }
-            } else { dot_rest = "invalid"; }
-        } else if let Some(a) = parse_synthetic_attrs(token) { dot_attr.merge(&a); }
-        else { dot_rest = "invalid"; }
-        if let Some((a, n)) = parse_braced_attr(dot_rest) {
-            dot_attr.merge(&a);
-            dot_rest = dot_rest[n..].trim();
-        }
-        if dot_rest.is_empty() { let lang = dot_attr.classes.first().cloned(); return (info.to_string(), lang, dot_attr, true); }
+    if token.starts_with(['.', '#']) && let Some(dot_attr) = parse_dot_fence(token, rest) {
+        let lang = dot_attr.classes.first().cloned();
+        return (lang, dot_attr, true);
     }
     let lang = decode_escaped(token);
+    let mut attr = Attr::default();
     let mut has_attrs = false;
     if let Some((a, _)) = parse_braced_attr(rest) {
         if !lang.is_empty() { attr.push_class(lang.clone()); }
         attr.merge(&a);
         has_attrs = true;
     }
-    let first = if lang.is_empty() { None } else { Some(lang) };
-    (info.to_string(), first, attr, has_attrs)
+    ((!lang.is_empty()).then_some(lang), attr, has_attrs)
 }
 
-fn parse_synthetic_attrs(token: &str) -> Option<Attr> {
-    parse_braced_attr(&format!("{{{token}}}")).and_then(|(attr, used)| (used == token.len() + 2).then_some(attr))
+fn parse_dot_fence(token: &str, rest: &str) -> Option<Attr> {
+    let mut attr = Attr::default();
+    if let Some(brace) = token.find('{') {
+        if brace > 0 { attr.merge(&parse_dot_token(&token[..brace])?); }
+        let (a, n) = parse_braced_attr(&token[brace..])?;
+        if !token[brace + n..].trim().is_empty() { return None; }
+        attr.merge(&a);
+    } else { attr = parse_dot_token(token)?; }
+    let rest = if let Some((a, n)) = parse_braced_attr(rest) { attr.merge(&a); rest[n..].trim() } else { rest };
+    rest.is_empty().then_some(attr)
+}
+
+fn parse_dot_token(token: &str) -> Option<Attr> {
+    (scan_attr_end(token) == Some(token.len()) && looks_like_attrs(token, false)).then(|| parse_attrs_body(token))
 }
 
 pub fn normalize_label(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ").chars().flat_map(char::to_lowercase).collect() }

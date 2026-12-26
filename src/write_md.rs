@@ -126,9 +126,10 @@ impl Renderer<'_> {
             Block::Table { attrs, aligns, head, rows, foot, caption, number } => {
                 let Some((header, aligns)) = pipe_table(head, rows, foot, aligns, gfm) else { return self.html_block(block) };
                 self.table(header, rows, &aligns)?;
-                if gfm { self.caption(caption, number)?; }
-                else if !caption.is_empty() { self.colon_line(caption)?; }
-                self.end_block(attrs);
+                if gfm { if !caption.is_empty() || number.is_some() { self.caption(caption, number)?; } else { self.out.push('\n'); } } else {
+                    if !caption.is_empty() { self.colon_line(caption)?; }
+                    self.end_block(attrs);
+                }
             }
             Block::Figure { caption, body, number, .. } if gfm => {
                 self.blocks(body)?;
@@ -228,18 +229,22 @@ impl Renderer<'_> {
             let mut body = self.capture_blocks(&item.blocks, true)?;
             if self.options.gfm && let Some(anchor) = anchor_text(&item.attrs) { body = format!("{anchor}\n\n{body}"); }
             if let Some(checked) = item.checked { body = format!("[{}] {body}", if checked { 'x' } else { ' ' }); }
+            if !self.options.gfm {
+                let ial = attrs_body(&item.attrs);
+                if !ial.is_empty() { body = if body.trim_end().is_empty() { format!("{{: {ial}}}") } else { format!("{{: {ial}}} {body}") }; }
+            }
             if body.trim_end().is_empty() {
                 self.out.push_str(marker.trim_end());
                 self.out.push('\n');
             } else {
+                let indent = " ".repeat(marker.len());
                 for (line, text) in body.trim_end().lines().enumerate() {
                     if line == 0 { self.out.push_str(&marker); }
-                    else { self.out.push_str(&" ".repeat(marker.len())); }
+                    else if !text.is_empty() { self.out.push_str(&indent); }
                     self.out.push_str(text);
                     self.out.push('\n');
                 }
             }
-            self.ial(&item.attrs, &" ".repeat(marker.len()));
         }
         self.end_block(attrs);
         Ok(())

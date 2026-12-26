@@ -28,11 +28,6 @@ CACHE = Path.home() / ".cache" / "md2html"
 
 PAGE_CSS = (Path(__file__).parent/"page.css").read_text(encoding="utf-8")
 
-def _with_meta(file, meta, html):
-    title = meta.get("title") or (Path(file).stem if file else "mdhtml")
-    return title, meta_table(meta) + html if meta else html
-
-
 def _browse(title, html):
     CACHE.mkdir(parents=True, exist_ok=True)
     dest = CACHE / Path(f"{title}.html").name
@@ -46,15 +41,23 @@ def _imgs(el):
         yield from _imgs(c)
 
 
-def _inline_imgs(html, base):
-    "Inline each local image as a `data:` URI, so the page renders from anywhere"
+@delegates(mdhtml2html)
+def _render(file, src, hl, *, inline, stream=None, warnings=(), **kwargs):
+    "Render the body with metadata. Embed local images when the page will open from the cache."
+    html = mdhtml2html(src, hl=None if hl == HlMode.off else hl, **kwargs)
+    for w in (*warnings, *html.warnings): print(w, file=stream)
+    meta = src.meta
+    title = meta.get("title") or (Path(file).stem if file else "mdhtml")
+    if meta: html = meta_table(meta) + html
+    if not inline: return title,html
+    base = Path(file).resolve().parent if file else Path.cwd()
     frag = mdhtml2dom(html)
     for img in _imgs(frag):
         path,_ = image_source(img.attrs.get("src", ""))
         if not path or not (p := base/path).is_file(): continue
         try: img.attrs["src"] = to_data_url(p)
         except ValueError: img.attrs["src"] = to_data_url(p, "application/octet-stream")
-    return frag.to_html()
+    return title,frag.to_html()
 
 
 
@@ -122,12 +125,9 @@ def main(
     "Read Markdown and write a finished HTML page"
     tmpl = dict(templates=MUSTACHE, callbacks={'operation': mustache_pill}) if templates else {}
     src = md2mdhtml(read_src(file), implicit_figures=implicit_figures, frontmatter=frontmatter, **tmpl, **kwargs)
-    html = mdhtml2html(src, auto_ids=auto_ids, gh_ids=gh_ids, refs=refs, number_headings=number_headings, toc=toc, cite_style=cite_style,
-        hl=None if hl == HlMode.off else hl, code_wrap=_code_wrap)
-    for w in html.warnings: print(w, file=sys.stderr)
-    title,html = _with_meta(file, src.meta, html)
     browse = out is None and sys.stdout.isatty()
-    if browse and not fragment: html = _inline_imgs(html, Path(file).resolve().parent if file else Path.cwd())
+    title,html = _render(file, src, hl, inline=browse and not fragment, stream=sys.stderr, code_wrap=_code_wrap,
+        auto_ids=auto_ids, gh_ids=gh_ids, refs=refs, number_headings=number_headings, toc=toc, cite_style=cite_style)
     res = html if fragment else page(html, title=title, theme=theme, dark_theme=dark_theme, preview=refs != RefsMode.resolve,
         head=(f"<style>{PAGE_CSS}</style>",))
     if not browse:

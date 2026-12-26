@@ -28,8 +28,7 @@ from fastcore.meta import delegates
 from fastcore.tools import replace_spans
 from ._native import (blocks as _blocks, frontmatter_meta as _frontmatter_meta, inlines as _inlines,
     parse_md as _parse_md, source_nodes as _source_nodes)
-from .export import _Export
-from .md import _normalize_offsets
+from .export import _Export, import_mdhtml
 
 __all__ = [
     "parse_md", "parse_wiki", "Document",
@@ -48,9 +47,17 @@ def _template_args(templates):
     if templates is None: return None
     templates = list(templates)
     if any(not isinstance(x, TemplateDelimiter) for x in templates): raise TypeError("templates must contain TemplateDelimiter objects")
-    opens = [x.open for x in templates]
-    if len(opens) != len(set(opens)): raise ValueError("each template opening delimiter must be unique")
     return [(x.syntax, x.open, x.close, x.balance, x.form, x.sigils) for x in templates]
+
+
+def _normalize_offsets(src: str) -> tuple[str, list[int]]:
+    out, offsets = [], [0]
+    for i,ch in enumerate(src):
+        if ch == "\r" and src.startswith("\n", i+1): continue
+        out.append("\n" if ch == "\r" else ch)
+        offsets.extend([i] * (len(ch.encode()) - 1))
+        offsets.append(i+1)
+    return "".join(out), offsets
 
 
 def _source_offsets(markdown, parser, **kwargs):
@@ -102,7 +109,10 @@ def md2mdhtml(
     **kwargs
 ) -> Mdhtml:                                        # Canonical MDHTML fragment carrying `.warnings`, `.frontmatter`, and `.meta`
     "Render `md` source to a canonical `Mdhtml` fragment."
-    document = parse_md(markdown, **kwargs)
+    return _to_mdhtml(parse_md(markdown, **kwargs), callbacks)
+
+
+def _to_mdhtml(document, callbacks=None):
     return Mdhtml(document.mdhtml(callbacks=callbacks), document.warnings, document.frontmatter)
 
 
@@ -124,14 +134,12 @@ class Mdhtml(_Export):
 
 def mdhtml2md(src: str | Document | Node) -> str:
     "Serialize MDHTML or a `Document` to normalized `md` dialect source, retaining attached frontmatter."
-    from .export import import_mdhtml
     return import_mdhtml(src).markdown()
 
 
 def wiki2mdhtml(wikitext: str) -> Mdhtml:
     "Render MediaWiki source to canonical MDHTML, preserving expansion-dependent constructs as semantic instructions or raw wikitext."
-    document = parse_wiki(wikitext)
-    return Mdhtml(document.mdhtml(), document.warnings, document.frontmatter)
+    return _to_mdhtml(parse_wiki(wikitext))
 
 
 @delegates(md2mdhtml, but='return')

@@ -38,7 +38,6 @@ pub use entity::decode_entities;
 pub use highlight::highlight_md;
 pub use inline::{InlineData, InlineNode};
 pub use inline_spans::{SourceNode, source_nodes};
-pub use line::{LineOffset, SourceLocation, SourceSpan};
 #[cfg(feature = "dom")] pub use markdown::{dom2md, mdhtml2md};
 pub use render::{CODE_BLOCK_CLOSE, code_block_open, plain, render_block, render_inlines};
 pub use template::TokenKind;

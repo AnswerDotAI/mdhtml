@@ -52,6 +52,8 @@ def test_list_and_tree_rules():
     with pytest.raises(ValueError, match="tree"): fill_md(cross, dict(a=True))
     li = "- {{#a}}\n- x\n- {{/a}}\n"
     with pytest.raises(ValueError, match="tree"): fill_md(li, dict(a=True))    # marker list items are not siblings
+    mixed = '<template data-op="mustache:value" data-name="x"></template>\n\n' + li
+    assert fill_md(mixed, dict(a=True), strict=False) == mixed
     unknown = fill_md('Bad {{!note}}.', {}, strict=False)
     assert unknown == 'Bad {{!note}}.' and unknown.warnings
     with pytest.raises(ValueError): fill_md('Bad {{!note}}.', {})

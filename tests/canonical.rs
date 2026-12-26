@@ -133,7 +133,7 @@ fn diagnostics_are_structured_in_rust() {
     let document = parse("::: note\nunclosed\n", &Options::default());
     let diagnostic = &document.diagnostics[0];
     assert_eq!(diagnostic.code, "unclosed");
-    assert_eq!(diagnostic.span.unwrap().start_location.unwrap().line, 1);
+    assert_eq!(diagnostic.line, Some(1));
     assert_eq!(diagnostic.to_string(), "line 1: unclosed fenced div (expected ':::')");
 }
 
@@ -374,4 +374,67 @@ fn semantic_template_selected_content_preserves_blocks() {
     assert_eq!(operation.content, Some(1));
     assert_eq!(operation.args.len(), 2);
     assert!(matches!(operation.args[1].content.as_slice(), [mdhtml::Block::Paragraph { .. }, mdhtml::Block::List { .. }]));
+}
+
+#[test]
+fn raw_html_sanitizes_quote_boundary_and_bang_comment_bypasses() {
+    let options = Options::default();
+    for src in [
+        "<div>\n<p \"><script>alert(1)</script><p \">\n</div>\n", "<div>\n<!-- --!><script>alert(1)</script>-->\n</div>\n", "<div><p_bad>x</p_bad></div>\n",
+        "Hi <!-- --!><script>alert(1)</script>-->", "Hi <!--><script>alert(1)</script>-->", "Hi <!---><script>alert(1)</script>-->",
+    ] {
+        let html = mdhtml::md2mdhtml(src, &options);
+        assert!(!html.contains("<script>") && !html.contains("<p_bad>") && !html.contains("</p_bad>"), "{src:?} -> {html}");
+    }
+}
+
+#[test]
+fn inline_and_canonical_edge_cases_preserve_semantics() {
+    let options = Options::default();
+    for (src, title) in [(r#"[x](https://a.com "a)b")"#, "a)b"), (r#"[x](https://a.com "a(b")"#, "a(b"), (r#"[x](https://a.com "a<b")"#, "a&lt;b")] {
+        assert_eq!(mdhtml::md2mdhtml(src, &options), format!("<p><a href=\"https://a.com\" title=\"{title}\">x</a></p>\n"));
+    }
+    assert_eq!(mdhtml::md2mdhtml("foo\\\\\nbar", &options), "<p>foo\\\nbar</p>\n");
+    assert_eq!(mdhtml::md2mdhtml("foo\\\nbar", &options), "<p>foo<br />\nbar</p>\n");
+    assert_eq!(mdhtml::md2mdhtml(".a@b.com", &options), "<p><a href=\"mailto:.a@b.com\">.a@b.com</a></p>\n");
+    assert_eq!(mdhtml::md2mdhtml("mailto:.a@b.com", &options), "<p><a href=\"mailto:.a@b.com\">mailto:.a@b.com</a></p>\n");
+    assert_eq!(mdhtml::md2mdhtml("2. Not a list\n{: .note}\n", &options), "<p class=\"note\">2. Not a list</p>\n");
+
+    let list_doc = parse("- {: #item1 .hi} [x] done\n\n  second para\n", &options);
+    let canonical = render_md(&list_doc);
+    assert!(!canonical.contains("  \n"), "trailing spaces on blank loose-list line:\n{canonical:?}");
+    assert_eq!(render(&parse(&canonical, &options)), render(&list_doc), "{canonical}");
+
+    assert_eq!(mdhtml::md2mdhtml("[x](url ", &options), "<p>[x](url</p>\n");
+    assert_eq!(mdhtml::inlines("[x](url ", &options).len(), 1);
+    let brace_list = parse("- {: .hi} use {braces}\n- {: data-a=\"x}y\"} [y]{.c}\n", &options);
+    assert!(render(&brace_list).contains("<li class=\"hi\">use {braces}</li>"));
+    assert_eq!(render(&parse(&render_md(&brace_list), &options)), render(&brace_list));
+    #[cfg(feature = "dom")]
+    mdhtml_roundtrip(r#"<ul><li class="hi">use {braces}</li></ul>"#);
+
+    let gfm = mdhtml::write_md::export_markdown(
+        &parse("| A |\n|---|\n| 1 |\n: Cap\n\nAfter\n", &options), &mdhtml::write_md::MarkdownOptions { gfm: true, ..Default::default() }).unwrap();
+    assert!(!gfm.contains("\n\n\n"), "{gfm:?}");
+}
+
+#[test]
+fn table_columns_frontmatter_deflist_and_fence_spans() {
+    let options = Options::default();
+    #[cfg(feature = "dom")]
+    {
+        let table = mdhtml::import::from_mdhtml(r#"<table><tr><td colspan="1000000000" rowspan="2">a</td></tr><tr><td>b</td></tr></table>"#);
+        let mdhtml::Block::Table { aligns, head, rows, foot, .. } = &table.blocks[0] else { panic!("expected table") };
+        assert_eq!(mdhtml::ast::table_columns(aligns, head, rows, foot), 1_000_000_001);
+    }
+
+    assert_eq!(mdhtml::frontmatter::split("---\rtitle: CR\r---\rbody"), ("title: CR\r", "body"));
+    assert_eq!(mdhtml::frontmatter::meta("---\rtitle: CR\r---\r"), vec![("title".into(), "CR".into())]);
+
+    assert_eq!(mdhtml::md2mdhtml("T\n: d1\n{: .a}\n", &options), "<dl class=\"a\">\n<dt>T</dt>\n<dd>d1</dd>\n</dl>\n");
+    assert_eq!(mdhtml::md2mdhtml("T\n: d1\n{: .a}\n: d2\n", &options), "<dl class=\"a\">\n<dt>T</dt>\n<dd>d1</dd>\n</dl>\n<p>: d2</p>\n");
+
+    let spans = mdhtml::block_spans("```{=html}\n<p>x</p>\n```\n\n```{python}\nx = 1\n```\n", &options);
+    assert_eq!((spans[0].kind, spans[0].info.as_deref(), spans[0].lang.as_deref()), ("raw_block", Some("{=html}"), None));
+    assert_eq!((spans[1].kind, spans[1].info.as_deref(), spans[1].lang.as_deref()), ("code_block", Some("{python}"), Some("python")));
 }

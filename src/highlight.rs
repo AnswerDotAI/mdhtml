@@ -14,9 +14,9 @@
 //! else renders plain.
 
 use crate::Options;
-use crate::block::{SyntaxScope, TraceLevel, parse_source};
+use crate::block::{SpanMode, SyntaxScope, TraceLevel, comment_end, parse_source};
 use crate::inline::{InlineContext, InlineEventKind, inline_events};
-use crate::inline_spans::LineMap;
+use crate::inline_spans::{LineMap, UnitMap};
 use crate::template::html_tokens;
 
 const HEADING: &str = "markup-heading";
@@ -36,7 +36,7 @@ pub fn highlight_md(src: &str, prefix: &str) -> String {
     let options = Options::default();
     let src = src.replace("\r\n", "\n").replace('\r', "\n");
     let mut spans: Vec<(usize, usize, &'static str)> = Vec::new();
-    let parsed = parse_source(&src, &options, TraceLevel::Full);
+    let parsed = parse_source(&src, &options, TraceLevel::Full, SpanMode::All);
     if parsed.frontmatter_len > 0 { style_frontmatter(&src[..parsed.frontmatter_len], &mut spans); }
     // One owner per byte: container prefixes come from `content_starts`,
     // in-line syntax from `Syntax` events - both recorded by the code that
@@ -55,7 +55,7 @@ pub fn highlight_md(src: &str, prefix: &str) -> String {
         let mut at = 0;
         while let Some(c) = slice[at..].find("<!--") {
             let cs = at + c;
-            let ce = slice[cs..].find("-->").map(|n| cs + n + 3).unwrap_or(slice.len());
+            let ce = comment_end(&slice[cs..]).map_or(slice.len(), |n| cs + n);
             spans.push((s + cs, s + ce, COMMENT));
             at = ce;
         }
@@ -91,11 +91,7 @@ fn punct_runs(prefix: &str) -> Vec<(usize, usize)> {
 /// Scan one inline unit - `segments` joined with `\n`, exactly the text the parser parsed - and map each event back to source coordinates, splitting events that cross a segment boundary so syntax bytes stay outside.
 fn scan_unit(src: &str, segments: &[(usize, usize)], ctx: &InlineContext<'_>, spans: &mut Vec<(usize, usize, &'static str)>) {
     if segments.is_empty() { return; }
-    let mut text = String::new();
-    for (n, &(s, e)) in segments.iter().enumerate() {
-        if n > 0 { text.push('\n'); }
-        text.push_str(&src[s..e]);
-    }
+    let (text, umap) = UnitMap::new(src, segments);
     for ev in inline_events(&text, ctx) {
         let scope = match ev.kind {
             InlineEventKind::Em => EM, InlineEventKind::Strong => BOLD, InlineEventKind::Strike => STRIKE, InlineEventKind::Highlight => HILITE,
@@ -105,13 +101,7 @@ fn scan_unit(src: &str, segments: &[(usize, usize)], ctx: &InlineContext<'_>, sp
             | InlineEventKind::RefLink { .. } | InlineEventKind::Span { .. } | InlineEventKind::Note | InlineEventKind::Superscript | InlineEventKind::Subscript
             | InlineEventKind::Math | InlineEventKind::RawInline | InlineEventKind::Html => continue
         };
-        let mut cursor = 0usize;
-        for &(s, e) in segments {
-            let len = e - s;
-            let (a, b) = (ev.start.max(cursor), ev.end.min(cursor + len));
-            if a < b { spans.push((s + (a - cursor), s + (b - cursor), scope)); }
-            cursor += len + 1;
-        }
+        for range in umap.split_range(ev.start, ev.end) { spans.push((range.start, range.end, scope)); }
     }
 }
 

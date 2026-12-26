@@ -6,10 +6,10 @@ use crate::ast::Operation;
 pub use crate::ast::TokenKind;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct TemplateToken { pub syntax: String, pub source: String, pub body: String, pub kind: TokenKind, pub name: String, pub form: TemplateForm }
+pub(crate) struct TemplateToken { pub syntax: String, pub body: String, pub kind: TokenKind, pub name: String, pub form: TemplateForm }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct HtmlToken { pub start: usize, pub end: usize, pub token: TemplateToken, pub row: bool }
+pub(crate) struct HtmlToken { pub start: usize, pub end: usize, pub token: TemplateToken }
 
 impl From<TemplateToken> for Operation { fn from(t: TemplateToken) -> Self { Operation::token(t.syntax, t.body, t.kind, t.name) } }
 
@@ -34,8 +34,7 @@ fn scan(src: &str, start: usize, delimiter: &TemplateDelimiter) -> Option<(Templ
     let end = body_end + delimiter.close.len();
     let body = &src[body_start..body_end];
     let (kind, name) = classify(body, delimiter.sigils.as_ref());
-    Some((TemplateToken { syntax: delimiter.syntax.clone(), source: src[start..end].to_string(), body: body.to_string(), kind, name, form: delimiter.form }, end
-    ))
+    Some((TemplateToken { syntax: delimiter.syntax.clone(), body: body.to_string(), kind, name, form: delimiter.form }, end))
 }
 
 /// Classify a token body against a delimiter's sigil registration. With no sigils every body is an opaque var. With sigils, the trimmed body is
@@ -58,20 +57,15 @@ fn classify(body: &str, sigils: Option<&(String, String, String)>) -> (TokenKind
 /// Raw-text elements whose content the WHATWG parser never treats as markup; template scanning skips their content along with tag internals and comments.
 const RAW_TEXT_TAGS: [&str; 9] = ["title", "textarea", "style", "xmp", "iframe", "noembed", "noframes", "script", "plaintext"];
 
-/// Template tokens in the text between tags of raw HTML. Tag internals (including attribute values), comments, CDATA sections, declarations, and raw-text element content stay opaque. `row` on each token records whether the last real tag before it was table furniture (an open `table`/`tbody`/`thead`/`tfoot` or a close `tr`/`thead`/`tbody`/`tfoot`), i.e. the token sits between rows; comments and CDATA do not affect it.
+/// Template tokens in the text between tags of raw HTML. Tag internals (including attribute values), comments, CDATA sections, declarations, and raw-text element content stay opaque.
 pub(crate) fn html_tokens(src: &str, delimiters: &[TemplateDelimiter]) -> Vec<HtmlToken> {
     let mut out = Vec::new();
     if delimiters.is_empty() { return out; }
     let mut i = 0;
-    let mut row = false;
     while i < src.len() {
-        if src[i..].starts_with('<') {
-            if let Some(r) = row_state_at(src, i) { row = r; }
-            i = skip_markup(src, i);
-            continue;
-        }
+        if src[i..].starts_with('<') { i = skip_markup(src, i); continue; }
         if let Some((token, end)) = token_at(src, i, delimiters, false) {
-            out.push(HtmlToken { start: i, end, token, row });
+            out.push(HtmlToken { start: i, end, token });
             i = end;
             continue;
         }
@@ -80,20 +74,10 @@ pub(crate) fn html_tokens(src: &str, delimiters: &[TemplateDelimiter]) -> Vec<Ht
     out
 }
 
-/// How the markup construct at `i` affects between-rows state: `None` for comments, CDATA, declarations, and bare `<` (no effect), else `Some(row)` from the tag: an open `table`/`tbody`/`thead`/`tfoot` or a close `tr`/`thead`/`tbody`/`tfoot` puts following text between rows, and any other tag takes it out.
-fn row_state_at(src: &str, i: usize) -> Option<bool> {
-    let rest = &src[i + 1..];
-    if rest.starts_with("!--") || rest.starts_with("![CDATA[") || rest.starts_with(['!', '?']) { return None; }
-    let (rest, closing) = match rest.strip_prefix('/') { Some(r) => (r, true), None => (rest, false) };
-    if !rest.starts_with(|c: char| c.is_ascii_alphabetic()) { return None; }
-    let tracked = if closing { ["tr", "thead", "tbody", "tfoot"] } else { ["table", "tbody", "thead", "tfoot"] };
-    Some(tracked.iter().any(|name| starts_with_tag_name(rest, name)))
-}
-
 /// Advance past the markup construct starting with the `<` at `i`, or past the bare `<` when nothing tag-like follows.
 fn skip_markup(src: &str, i: usize) -> usize {
     let rest = &src[i + 1..];
-    if rest.starts_with("!--") { return find_from(src, i + 4, "-->").map_or(src.len(), |j| j + 3); }
+    if rest.starts_with("!--") { return crate::block::comment_end(&src[i..]).map_or(src.len(), |n| i + n); }
     if rest.starts_with("![CDATA[") { return find_from(src, i + 9, "]]>").map_or(src.len(), |j| j + 3); }
     if !rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) { return i + 1; }
     let tag_end = find_from(src, i + 1, ">").map_or(src.len(), |j| j + 1);
