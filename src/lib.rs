@@ -9,7 +9,6 @@ mod entity;
 #[cfg(feature = "dom")] pub mod export_html;
 pub mod frontmatter;
 mod highlight;
-#[cfg(feature = "dom")] mod html;
 #[cfg(feature = "dom")] pub mod import;
 mod inline;
 mod inline_spans;
@@ -91,5 +90,5 @@ pub fn render(doc: &Document) -> String { render::render_document(doc) }
 /// Parse Markdown and serialize directly to an MDHTML fragment without collecting diagnostics.
 pub fn md2mdhtml(src: &str, options: &Options) -> String { render(&block::parse_document_without_diagnostics(src, options)) }
 
-/// Every inline construct and run of plain text in `src`, in document order, with byte ranges and nesting depth, plus the template tokens in raw HTML blocks. `src` must use `\n` line ends.
+/// Every inline construct and run of plain text in `src`, in document order, with byte ranges and nesting depth, plus the template tokens in raw HTML blocks.
 pub fn inlines(src: &str, options: &Options) -> Vec<InlineNode> { inline_spans::inline_spans(src, options) }

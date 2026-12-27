@@ -10,9 +10,30 @@ use base64::Engine;
 use crate::Diagnostic;
 use crate::ast::{AssignedNumber, Attr, BibliographyEntry, Block, Content, Document, Inline, Panel, Reference};
 
-/// Heading numbering disabled, named, or specified as `(lvlText, numFmt)` pairs.
+/// Heading numbering disabled or specified as validated `(lvlText, numFmt)` pairs.
 #[derive(Clone, Debug)]
-pub enum NumberHeadings { Off, Name(String), Scheme(Vec<(String, String)>) }
+pub enum NumberHeadings { Off, Scheme(Vec<(String, String)>) }
+
+fn validate_scheme(scheme: &[(String, String)]) -> Result<(), String> {
+    let len = scheme.len();
+    for (lvl_text, fmt) in scheme {
+        if !["decimal", "lowerLetter", "upperLetter", "lowerRoman", "upperRoman"].contains(&fmt.as_str()) { return Err(format!("unknown numFmt {fmt:?}")); }
+        for k in lvl_text.split('%').skip(1).filter_map(|rest| rest.chars().next()?.to_digit(10)) {
+            if k as usize > len { return Err(format!("lvlText {lvl_text:?} references level %{k} beyond the scheme")); }
+        }
+    }
+    Ok(())
+}
+
+fn named_scheme(name: &str) -> Result<Vec<(String, String)>, String> {
+    schemes().into_iter().find(|(n, _)| *n == name).map(|(_, s)| s).ok_or_else(|| format!("unknown numbering scheme '{name}'"))
+}
+
+impl NumberHeadings {
+    pub fn parse(name: &str) -> Result<Self, String> { if name == "false" { Ok(Self::Off) } else { named_scheme(name).map(Self::Scheme) } }
+
+    pub fn scheme(scheme: Vec<(String, String)>) -> Result<Self, String> { validate_scheme(&scheme)?; Ok(Self::Scheme(scheme)) }
+}
 
 /// Resolve references strictly, display ids, or fall back to ids with warnings.
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Default)]
@@ -41,17 +62,6 @@ impl Default for BakeOptions {
 }
 
 fn meta_value<'a>(meta: &'a [(String, String)], key: &str) -> Option<&'a str> { meta.iter().rev().find(|(k, _)| k == key).map(|(_, value)| value.as_str()) }
-
-fn requested_number_headings(meta: &[(String, String)], explicit: Option<NumberHeadings>) -> Option<NumberHeadings> {
-    explicit.or_else(|| meta_value(meta, "number_headings").map(|v| NumberHeadings::Name(v.to_string()))).map(|option| match option {
-        NumberHeadings::Name(name) if name == "false" => NumberHeadings::Off, option => option
-    })
-}
-
-/// Resolve explicit, metadata, and automatic heading numbering for a document.
-pub fn number_headings(document: &Document, explicit: Option<NumberHeadings>) -> Result<Option<NumberHeadings>, String> {
-    Ok(ReferenceIndex::new(document, None, explicit, None)?.number_headings)
-}
 
 /// The built-in `{lvlText: numFmt}` heading numbering schemes, in level order. Level 0 is the h1 document title: its empty lvlText shows no number, and bumping it resets every level below (Word's own rule), so `%2` is the h2 counter and a file holding several documents, each opening with an h1, numbers each of them from 1.
 pub fn schemes() -> Vec<(&'static str, Vec<(String, String)>)> {
@@ -146,56 +156,29 @@ fn format_num(fmt: &str, n: u32) -> String {
     }
 }
 
-/// Heading numbering per a `{lvlText: numFmt}` scheme (Word semantics):
-/// `bump` at each heading, then read its display or full-context number.
-#[derive(Debug, Clone)]
-pub struct HeadingNums { pub scheme: Vec<(String, String)>, pub counts: Vec<u32> }
+struct HeadingNums { scheme: Vec<(String, String)>, counts: Vec<u32> }
 
 impl HeadingNums {
-    /// Build from explicit `(lvlText, numFmt)` pairs in level order, validating formats and `%k` references eagerly (the Python original failed lazily at display time).
-    pub fn new(scheme: Vec<(String, String)>) -> Result<HeadingNums, String> {
-        let len = scheme.len();
-        for (lvl_text, fmt) in &scheme {
-            if !["decimal", "lowerLetter", "upperLetter", "lowerRoman", "upperRoman"].contains(&fmt.as_str()) { return Err(format!("unknown numFmt {fmt:?}")); }
-            for k in lvl_text.split('%').skip(1).filter_map(|rest| rest.chars().next()?.to_digit(10)) {
-                if k as usize > len { return Err(format!("lvlText {lvl_text:?} references level %{k} beyond the scheme")); }
-            }
-        }
-        let counts = vec![0; len];
-        Ok(HeadingNums { scheme, counts })
-    }
-
-    /// Build from a scheme name in `schemes()`.
-    pub fn named(name: &str) -> Result<HeadingNums, String> {
-        schemes().into_iter().find(|(n, _)| *n == name).map(|(_, s)| HeadingNums { counts: vec![0; s.len()], scheme: s })
-            .ok_or_else(|| format!("unknown numbering scheme '{name}'"))
-    }
-
-    /// Advance level `lvl` (0-based), resetting deeper levels; returns the display number, or `None` beyond the scheme.
-    pub fn bump(&mut self, lvl: usize) -> Option<String> {
-        if lvl >= self.counts.len() { return None; }
-        self.counts[lvl] += 1;
-        for c in &mut self.counts[lvl + 1..] { *c = 0; }
-        Some(self.display(lvl))
-    }
+    fn new(scheme: Vec<(String, String)>) -> Self { let counts = vec![0; scheme.len()]; Self { scheme, counts } }
 
     /// The number for the next heading at level `lvl`, or `None` when the scheme shows none there.
     fn assign(&mut self, lvl: usize) -> Option<AssignedNumber> {
-        let display = self.bump(lvl).filter(|value| !value.is_empty())?;
+        if lvl >= self.counts.len() { return None; }
+        self.counts[lvl] += 1;
+        for c in &mut self.counts[lvl + 1..] { *c = 0; }
+        let display = self.display(lvl);
+        if display.is_empty() { return None; }
         let undotted = |number: &str| number.strip_suffix('.').unwrap_or(number).to_string();
-        Some(AssignedNumber { reference: undotted(&self.full(lvl)), leaf: undotted(&display), display })
+        let full = if self.scheme[lvl].0.contains("%2") { display.clone() } else { (0..=lvl).map(|i| self.display(i)).collect() };
+        Some(AssignedNumber { reference: undotted(&full), leaf: undotted(&display), display })
     }
 
-    /// The number as shown at a level-`lvl` heading: its lvlText with each `%k` formatted per level k's numFmt.
-    pub fn display(&self, lvl: usize) -> String {
+    fn display(&self, lvl: usize) -> String {
         self.scheme.iter().zip(&self.counts).enumerate().fold(self.scheme[lvl].0.clone(), |text, (k, ((_, fmt), &n))| {
             let placeholder = format!("%{}", k + 1);
             if text.contains(&placeholder) { text.replace(&placeholder, &format_num(fmt, n)) } else { text }
         })
     }
-
-    /// Word-style full context: ancestor displays concatenated, unless `lvl`'s own lvlText already includes them (it carries `%2`, the top visible counter).
-    pub fn full(&self, lvl: usize) -> String { if self.scheme[lvl].0.contains("%2") { return self.display(lvl); } (0..=lvl).map(|i| self.display(i)).collect() }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -396,8 +379,11 @@ impl<'a> Scan<'a> {
         let cite_style = match cite_style {
             Some(style) => style, None => meta_value(&meta, "cite_style").map(CiteStyle::parse).transpose()?.unwrap_or_default()
         };
-        let mut scan =
-            Self { index: ReferenceIndex::empty(reftypes, requested_number_headings(&meta, explicit)), references: Vec::new(), entries: 0, errors: Vec::new() };
+        let requested = match explicit {
+            Some(NumberHeadings::Scheme(scheme)) => Some(NumberHeadings::scheme(scheme)?), Some(option) => Some(option),
+            None => meta_value(&meta, "number_headings").map(NumberHeadings::parse).transpose()?
+        };
+        let mut scan = Self { index: ReferenceIndex::empty(reftypes, requested), references: Vec::new(), entries: 0, errors: Vec::new() };
         scan.index.cite_style = cite_style;
         scan.blocks(&document.blocks, false);
         for note in &document.footnotes { scan.blocks(&note.blocks, false); }
@@ -405,7 +391,7 @@ impl<'a> Scan<'a> {
         if auto && scan.index.number_headings.is_none() && scan.references.iter().any(|reference| {
             matches!(scan.index.checked(reference), Ok((target, variant, _)) if target.kind == TargetKind::Heading
         && matches!(variant, "full" | "leaf" | "rel"))
-        }) { scan.index.number_headings = Some(NumberHeadings::Name("decimal".into())); }
+        }) { scan.index.number_headings = Some(NumberHeadings::Scheme(named_scheme("decimal")?)); }
         Ok(scan)
     }
 
@@ -486,9 +472,9 @@ fn prepare_with(document: &mut Document, opts: &BakeOptions, citations_only: boo
             Err(error) => return Err(error)
         }
     }
-    let headings = match scan.index.number_headings.clone() {
-        Some(NumberHeadings::Off) => None, None if !page_fallback || opts.refs == RefsMode::Ids => None, None => Some(HeadingNums::named("decimal")?),
-        Some(NumberHeadings::Name(name)) => Some(HeadingNums::named(&name)?), Some(NumberHeadings::Scheme(scheme)) => Some(HeadingNums::new(scheme)?)
+    let headings = match &scan.index.number_headings {
+        Some(NumberHeadings::Off) => None, None if !page_fallback || opts.refs == RefsMode::Ids => None,
+        None => Some(HeadingNums::new(named_scheme("decimal")?)), Some(NumberHeadings::Scheme(scheme)) => Some(HeadingNums::new(scheme.clone()))
     };
     let mut baker = Baker { index: scan.index, opts, headings, counts: HashMap::new() };
     baker.number_blocks(&mut document.blocks, false);

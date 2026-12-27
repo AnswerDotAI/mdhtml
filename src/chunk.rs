@@ -54,30 +54,17 @@ fn split_level(chunk: MdChunk, level: usize, target: usize) -> Vec<MdChunk> {
     if matches!(level, 0 | 4) && words(&chunk.md) * 2 < target * 3 { return vec![chunk]; }
     let sections = sections(chunk, level);
     let section_count = sections.len();
-    let mut current = String::new();
-    let mut current_start = None;
-    let mut result = Vec::new();
-    let mut next_breadcrumb = String::new();
-    let mut prefix = String::new();
+    let (mut current, mut current_start, mut result) = (String::new(), None, Vec::new());
+    let flush = |result: &mut Vec<MdChunk>, current: &mut String, start: &mut Option<ChunkStart>| {
+        let md = if result.is_empty() { mem::take(current) } else { breadcrumb(result, level) + &mem::take(current) };
+        result.push(MdChunk { md, start: start.take().unwrap_or(ChunkStart::Body) });
+    };
     for (i, section) in sections.into_iter().enumerate() {
         let total = words(&current);
-        let next = words(&section.md);
-        if next > target / 2 && total > target / 2 {
-            prefix = breadcrumb(&result, level);
-            next_breadcrumb.clone_from(&prefix);
-            let text = if result.is_empty() { mem::take(&mut current) } else { prefix.clone() + &mem::take(&mut current) };
-            result.push(MdChunk { md: text, start: current_start.take().unwrap_or(ChunkStart::Body) });
-        }
+        if words(&section.md) > target / 2 && total > target / 2 { flush(&mut result, &mut current, &mut current_start); }
         if current.is_empty() { current_start = Some(section.start); }
         current.push_str(&section.md);
-        if total > target || i + 1 == section_count {
-            if next_breadcrumb.is_empty() {
-                prefix = breadcrumb(&result, level);
-                next_breadcrumb.clone_from(&prefix);
-            }
-            let text = if result.is_empty() { mem::take(&mut current) } else { prefix.clone() + &mem::take(&mut current) };
-            result.push(MdChunk { md: text, start: current_start.take().unwrap_or(ChunkStart::Body) });
-        }
+        if total > target || i + 1 == section_count { flush(&mut result, &mut current, &mut current_start); }
     }
     result
 }
@@ -101,8 +88,7 @@ fn start_penalty(start: ChunkStart) -> usize {
     match start { ChunkStart::Heading(1 | 2) => 0, ChunkStart::Heading(3) => 1, ChunkStart::Heading(4) => 2, ChunkStart::Heading(_) | ChunkStart::Body => 4 }
 }
 
-#[derive(Debug)]
-struct Boundary { offset: usize, start: ChunkStart, breadcrumb: String }
+struct BlockBoundary { range: Range<usize>, start: ChunkStart }
 
 fn line_offsets(source: &str) -> Vec<usize> {
     let mut result = vec![0];
@@ -110,26 +96,48 @@ fn line_offsets(source: &str) -> Vec<usize> {
     result
 }
 
-fn boundaries(source: &str) -> Vec<Boundary> {
+fn block_boundaries(source: &str) -> Vec<BlockBoundary> {
     let spans = parse_block_boundaries(source, &Options::default());
-    if spans.is_empty() { return vec![Boundary { offset: 0, start: initial_start(source), breadcrumb: String::new() }]; }
+    if spans.is_empty() { return vec![BlockBoundary { range: 0..source.len(), start: initial_start(source) }]; }
     let offsets = line_offsets(source);
-    let mut headings: Vec<Option<String>> = vec![None; 6];
-    let mut result = Vec::with_capacity(spans.len());
-    for (i, span) in spans.iter().enumerate() {
+    let mut result: Vec<BlockBoundary> = Vec::with_capacity(spans.len());
+    for span in &spans {
         let start = span.level.map_or(ChunkStart::Body, ChunkStart::Heading);
-        let depth = match start { ChunkStart::Heading(level) => level.saturating_sub(1) as usize, ChunkStart::Body => headings.len() };
-        let breadcrumb = headings[..depth].iter().flatten().cloned().collect::<Vec<_>>().join("\n");
         let offset = offsets.get(span.start).copied().unwrap_or(source.len());
-        if i == 0 || result.last().is_none_or(|boundary: &Boundary| boundary.offset != offset) { result.push(Boundary { offset, start, breadcrumb }); }
+        let end = offsets.get(span.end).copied().unwrap_or(source.len());
+        if result.last().is_none_or(|b| b.range.start != offset) { result.push(BlockBoundary { range: offset..end, start }); }
+    }
+    if result[0].range.start != 0 { result.insert(0, BlockBoundary { range: 0..result[0].range.start, start: initial_start(source) }); }
+    result
+}
+
+fn heading_breadcrumbs(starts: &[ChunkStart]) -> Vec<Vec<usize>> {
+    let mut headings: [Option<usize>; 6] = [None; 6];
+    starts.iter().enumerate().map(|(i, &start)| {
+        let depth = match start { ChunkStart::Heading(level) => level.saturating_sub(1) as usize, ChunkStart::Body => headings.len() };
+        let crumb = headings[..depth].iter().flatten().copied().collect();
         if let ChunkStart::Heading(level) = start {
             let level = level as usize;
-            headings[level - 1] = Some(source[offset..offsets.get(span.end).copied().unwrap_or(source.len())].trim_end().to_string());
+            headings[level - 1] = Some(i);
             headings[level..].fill(None);
         }
-    }
-    if result[0].offset != 0 { result.insert(0, Boundary { offset: 0, start: initial_start(source), breadcrumb: String::new() }); }
-    result
+        crumb
+    }).collect()
+}
+
+fn format_breadcrumb(source: &str, boundaries: &[BlockBoundary], crumb: &[usize]) -> String {
+    if crumb.is_empty() { return String::new(); }
+    crumb.iter().map(|&i| source[boundaries[i].range.clone()].trim_end()).collect::<Vec<_>>().join("\n") + "\n\n"
+}
+
+fn prefix_word_totals(source: &str, ranges: impl Iterator<Item = Range<usize>>) -> Vec<usize> {
+    let mut totals = vec![0];
+    for r in ranges { totals.push(totals.last().unwrap() + words(&source[r])); }
+    totals
+}
+
+fn boundary_word_totals(source: &str, boundaries: &[BlockBoundary]) -> Vec<usize> {
+    prefix_word_totals(source, (0..boundaries.len()).map(|i| boundaries[i].range.start..boundaries.get(i + 1).map_or(source.len(), |b| b.range.start)))
 }
 
 /// Greedily choose parsed top-level block boundaries using length error plus the penalty of the next chunk's starting boundary.
@@ -137,31 +145,28 @@ pub fn md_chunks_greedy(markdown: &str, target_words: usize, length_scale: usize
     assert!(target_words > 0, "target_words must be positive");
     assert!(length_scale > 0, "length_scale must be positive");
     if markdown.is_empty() { return Vec::new(); }
-    let boundaries = boundaries(markdown);
+    let boundaries = block_boundaries(markdown);
+    let starts: Vec<_> = boundaries.iter().map(|b| b.start).collect();
+    let breadcrumbs = heading_breadcrumbs(&starts);
+    let word_totals = boundary_word_totals(markdown, &boundaries);
     let mut result = Vec::new();
     let mut current = 0;
     while current < boundaries.len() {
         let mut best = boundaries.len();
         let mut best_cost = f64::INFINITY;
         for next in current + 1..=boundaries.len() {
-            let end = boundaries.get(next).map_or(markdown.len(), |boundary| boundary.offset);
-            let length_error = words(&markdown[boundaries[current].offset..end]).abs_diff(target_words) as f64 / length_scale as f64;
-            let boundary_cost = boundaries.get(next).map_or(0, |boundary| start_penalty(boundary.start));
+            let length_error = (word_totals[next] - word_totals[current]).abs_diff(target_words) as f64 / length_scale as f64;
+            let boundary_cost = boundaries.get(next).map_or(0, |b| start_penalty(b.start));
             let cost = length_error + boundary_cost as f64;
             if cost < best_cost {
                 best = next;
                 best_cost = cost;
             }
         }
-        let boundary = &boundaries[current];
-        let end = boundaries.get(best).map_or(markdown.len(), |next| next.offset);
-        let mut md = String::new();
-        if !result.is_empty() && !boundary.breadcrumb.is_empty() {
-            md.push_str(&boundary.breadcrumb);
-            md.push_str("\n\n");
-        }
-        md.push_str(&markdown[boundary.offset..end]);
-        result.push(MdChunk { md, start: boundary.start });
+        let end = boundaries.get(best).map_or(markdown.len(), |b| b.range.start);
+        let mut md = if result.is_empty() { String::new() } else { format_breadcrumb(markdown, &boundaries, &breadcrumbs[current]) };
+        md.push_str(&markdown[boundaries[current].range.start..end]);
+        result.push(MdChunk { md, start: boundaries[current].start });
         current = best;
     }
     result
@@ -196,33 +201,30 @@ fn split_structural(range: StructuralRange, level: Option<u8>, target: usize, st
     result
 }
 
+fn structural_ranges(starts: &[ChunkStart], word_totals: &[usize], breadcrumbs: &[Vec<usize>], target_words: usize) -> Vec<StructuralRange> {
+    let mut ranges = vec![StructuralRange { blocks: 0..starts.len(), prefix_words: 0 }];
+    for (level, target) in [(Some(2), target_words * 3 / 4), (Some(3), target_words), (Some(4), target_words * 5 / 4), (None, target_words * 3 / 2)] {
+        ranges = ranges.into_iter().flat_map(|range| split_structural(range, level, target, starts, word_totals)).collect();
+        for (i, range) in ranges.iter_mut().enumerate() {
+            range.prefix_words = if i == 0 { 0 } else { breadcrumbs[range.blocks.start].iter().map(|&idx| word_totals[idx + 1] - word_totals[idx]).sum() };
+        }
+    }
+    ranges
+}
+
 /// Apply the established H2, H3, H4, then fallback packing passes using only parsed top-level block boundaries.
 pub fn md_chunks_structural(markdown: &str, target_words: usize) -> Vec<MdChunk> {
     assert!(target_words > 0, "target_words must be positive");
     if markdown.is_empty() { return Vec::new(); }
-    let boundaries = boundaries(markdown);
-    let starts: Vec<_> = boundaries.iter().map(|boundary| boundary.start).collect();
-    let mut word_totals = Vec::with_capacity(boundaries.len() + 1);
-    word_totals.push(0);
-    for (i, boundary) in boundaries.iter().enumerate() {
-        let end = boundaries.get(i + 1).map_or(markdown.len(), |next| next.offset);
-        word_totals.push(word_totals.last().unwrap() + words(&markdown[boundary.offset..end]));
-    }
-    let mut ranges = vec![StructuralRange { blocks: 0..boundaries.len(), prefix_words: 0 }];
-    for (level, target) in [(Some(2), target_words * 3 / 4), (Some(3), target_words), (Some(4), target_words * 5 / 4), (None, target_words * 3 / 2)] {
-        ranges = ranges.into_iter().flat_map(|range| split_structural(range, level, target, &starts, &word_totals)).collect();
-        for (i, range) in ranges.iter_mut().enumerate() { range.prefix_words = if i == 0 { 0 } else { words(&boundaries[range.blocks.start].breadcrumb) }; }
-    }
-    ranges.into_iter().enumerate().map(|(i, range)| {
-        let boundary = &boundaries[range.blocks.start];
-        let end = boundaries.get(range.blocks.end).map_or(markdown.len(), |next| next.offset);
-        let mut md = String::new();
-        if i > 0 && !boundary.breadcrumb.is_empty() {
-            md.push_str(&boundary.breadcrumb);
-            md.push_str("\n\n");
-        }
-        md.push_str(&markdown[boundary.offset..end]);
-        MdChunk { md, start: boundary.start }
+    let boundaries = block_boundaries(markdown);
+    let starts: Vec<_> = boundaries.iter().map(|b| b.start).collect();
+    let breadcrumbs = heading_breadcrumbs(&starts);
+    let word_totals = boundary_word_totals(markdown, &boundaries);
+    structural_ranges(&starts, &word_totals, &breadcrumbs, target_words).into_iter().enumerate().map(|(i, range)| {
+        let end = boundaries.get(range.blocks.end).map_or(markdown.len(), |b| b.range.start);
+        let mut md = if i == 0 { String::new() } else { format_breadcrumb(markdown, &boundaries, &breadcrumbs[range.blocks.start]) };
+        md.push_str(&markdown[boundaries[range.blocks.start].range.start..end]);
+        MdChunk { md, start: starts[range.blocks.start] }
     }).collect()
 }
 
@@ -231,33 +233,14 @@ pub fn document_chunk_ranges_structural(document: &Document, target_words: usize
     assert!(target_words > 0, "target_words must be positive");
     let (source, block_ranges) = crate::write_md::render_md_with_blocks(document);
     if document.blocks.is_empty() { return (source, Vec::new()); }
-    let mut headings: Vec<Option<usize>> = vec![None; 6];
-    let mut starts = Vec::with_capacity(document.blocks.len());
-    let mut breadcrumbs = Vec::with_capacity(document.blocks.len());
-    let mut word_totals = vec![0];
-    for (index, block) in document.blocks.iter().enumerate() {
-        let start = match block { Block::Heading { level, .. } => ChunkStart::Heading(*level), _ => ChunkStart::Body };
-        let depth = match start { ChunkStart::Heading(level) => level.saturating_sub(1) as usize, ChunkStart::Body => headings.len() };
-        breadcrumbs.push(headings[..depth].iter().flatten().copied().collect::<Vec<_>>());
-        starts.push(start);
-        word_totals.push(word_totals.last().unwrap() + words(&source[block_ranges[index].clone()]));
-        if let Block::Heading { level, .. } = block {
-            let level = *level as usize;
-            headings[level - 1] = Some(index);
-            headings[level..].fill(None);
-        }
-    }
-    let mut ranges = vec![StructuralRange { blocks: 0..document.blocks.len(), prefix_words: 0 }];
-    for (level, target) in [(Some(2), target_words * 3 / 4), (Some(3), target_words), (Some(4), target_words * 5 / 4), (None, target_words * 3 / 2)] {
-        ranges = ranges.into_iter().flat_map(|range| split_structural(range, level, target, &starts, &word_totals)).collect();
-        for (i, range) in ranges.iter_mut().enumerate() {
-            range.prefix_words =
-                if i == 0 { 0 } else { breadcrumbs[range.blocks.start].iter().map(|&index| word_totals[index + 1] - word_totals[index]).sum() };
-        }
-    }
-    let chunks = ranges.into_iter().enumerate().map(|(i, range)| {
+    let starts: Vec<_> = document.blocks.iter().map(|b| match b {
+        Block::Heading { level, .. } => ChunkStart::Heading(*level), _ => ChunkStart::Body
+    }).collect();
+    let breadcrumbs = heading_breadcrumbs(&starts);
+    let word_totals = prefix_word_totals(&source, block_ranges.iter().cloned());
+    let chunks = structural_ranges(&starts, &word_totals, &breadcrumbs, target_words).into_iter().enumerate().map(|(i, range)| {
         let mut prefix = String::new();
-        if i > 0 { for &index in &breadcrumbs[range.blocks.start] { prefix.push_str(&source[block_ranges[index].clone()]) } }
+        if i > 0 { for &idx in &breadcrumbs[range.blocks.start] { prefix.push_str(&source[block_ranges[idx].clone()]); } }
         let start = if i == 0 { 0 } else { block_ranges[range.blocks.start].start };
         MdChunkRange { range: start..block_ranges[range.blocks.end - 1].end, prefix, start: starts[range.blocks.start] }
     }).collect();

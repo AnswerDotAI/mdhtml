@@ -102,27 +102,22 @@ fn push_compact_attr(marker: char, raw: &str, out: &mut Attr) {
     if marker == '#' { out.id = Some(value); } else { out.push_class(value); }
 }
 
-/// Language, attributes, and whether attribute syntax was recognized.
-pub fn parse_fence_info(info: &str) -> (Option<String>, Attr, bool) {
+/// Language and parsed attributes from a fenced code block info string.
+pub fn parse_fence_info(info: &str) -> (Option<String>, Attr) {
     let info = info.trim();
-    if info.is_empty() { return (None, Attr::default(), false); }
-    if let Some((attr, _)) = parse_braced_attr(info) { let lang = attr.classes.first().cloned(); return (lang, attr, true); }
+    if info.is_empty() { return (None, Attr::default()); }
+    if let Some((attr, _)) = parse_braced_attr(info) { return (attr.classes.first().cloned(), attr); }
     let mut parts = info.splitn(2, char::is_whitespace);
     let token = parts.next().unwrap_or_default().trim().trim_matches('`');
     let rest = parts.next().unwrap_or_default().trim();
-    if token.starts_with(['.', '#']) && let Some(dot_attr) = parse_dot_fence(token, rest) {
-        let lang = dot_attr.classes.first().cloned();
-        return (lang, dot_attr, true);
-    }
+    if token.starts_with(['.', '#']) && let Some(dot_attr) = parse_dot_fence(token, rest) { return (dot_attr.classes.first().cloned(), dot_attr); }
     let lang = decode_escaped(token);
     let mut attr = Attr::default();
-    let mut has_attrs = false;
     if let Some((a, _)) = parse_braced_attr(rest) {
         if !lang.is_empty() { attr.push_class(lang.clone()); }
         attr.merge(&a);
-        has_attrs = true;
     }
-    ((!lang.is_empty()).then_some(lang), attr, has_attrs)
+    ((!lang.is_empty()).then_some(lang), attr)
 }
 
 fn parse_dot_fence(token: &str, rest: &str) -> Option<Attr> {
@@ -143,63 +138,32 @@ fn parse_dot_token(token: &str) -> Option<Attr> {
 
 pub fn normalize_label(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ").chars().flat_map(char::to_lowercase).collect() }
 
-pub fn scan_link_label(src: &str) -> Option<(String, usize)> {
+pub fn scan_link_label(src: &str) -> Option<(&str, usize)> {
     let rest = src.strip_prefix('[')?;
-    let mut label = String::new();
-    let mut escaped = false;
-    let mut len = 0usize;
+    let (mut escaped, mut len, mut has_nonspace) = (false, 0usize, false);
     for (off, ch) in rest.char_indices() {
-        if escaped {
-            label.push(ch);
-            escaped = false;
-            len += 1;
-            if len > 999 { return None; }
-            continue;
-        }
-        match ch {
-            '\\' => {
-                label.push(ch);
-                escaped = true;
-                len += 1;
-            }
-            '[' => return None,
-            ']' => return Some((label, off + 2)),
-            _ => {
-                label.push(ch);
-                len += 1;
-            }
-        }
+        if escaped { escaped = false; }
+        else if ch == '\\' { escaped = true; }
+        else if ch == '[' { return None; }
+        else if ch == ']' { return (off == 0 || has_nonspace).then_some((&rest[..off], off + 2)); }
+        has_nonspace |= !ch.is_whitespace();
+        len += 1;
         if len > 999 { return None; }
     }
     None
 }
 
-pub fn valid_link_label(label: &str, allow_empty: bool) -> bool {
-    let mut escaped = false;
-    let mut len = 0usize;
-    let mut has_nonspace = false;
+pub fn valid_link_label(label: &str) -> bool {
+    let (mut escaped, mut len, mut has_nonspace) = (false, 0usize, false);
     for ch in label.chars() {
-        if escaped {
-            escaped = false;
-            has_nonspace |= !ch.is_whitespace();
-            len += 1;
-            continue;
-        }
-        match ch {
-            '\\' => {
-                escaped = true;
-                has_nonspace = true;
-                len += 1;
-            }
-            '[' | ']' => return false,
-            _ => {
-                has_nonspace |= !ch.is_whitespace();
-                len += 1;
-            }
-        }
+        if escaped { escaped = false; }
+        else if ch == '\\' { escaped = true; }
+        else if matches!(ch, '[' | ']') { return false; }
+        has_nonspace |= !ch.is_whitespace();
+        len += 1;
         if len > 999 { return false; }
     }
-    allow_empty || has_nonspace
+    has_nonspace
 }
 
 /// Byte offset of the `{` opening the trailing attr block: the rightmost `{` whose quote-aware scan closes exactly at the final `}`. Each `{` starts a candidate parse in its own quote state, so a stray quote in prose cannot hide the opener (#23), while a quoted `{`/`}` inside an attr value still cannot end the block. One pass simulates every candidate: candidates in the same quote state at the same position share a future, so three slots (rightmost per state) are enough, and a quote char swaps the plain slot with that quote's slot.

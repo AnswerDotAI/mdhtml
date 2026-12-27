@@ -2,8 +2,7 @@ use crate::ast::{
     Align, Attr, Block, DefinitionItem, DefinitionTerm, Document, Footnote, Inline, ListItem, Panel, TableCellData, TableEntry, TableRow, TableRowData,
 };
 use crate::attrs::{
-    normalize_label, parse_attr_line, parse_braced_attr, parse_fence_info, parse_span_ial, raw_attr, script_fence_lang, strip_trailing_attr,
-    trailing_attr_span, valid_link_label,
+    normalize_label, parse_attr_line, parse_braced_attr, parse_fence_info, parse_span_ial, raw_attr, script_fence_lang, strip_trailing_attr, trailing_attr_span,
 };
 use crate::entity::{decode_entities, unescape_backslash_punctuation};
 use crate::inline::{InlineContext, LinkRef, parse_inlines, parse_link_destination};
@@ -42,8 +41,7 @@ pub(crate) fn parse_source(src: &str, options: &Options, level: TraceLevel, span
     let mut parser = Parser::new(src, options, level, spans);
     let blocks = parser.parse_blocks();
     if spans != SpanMode::None {
-        let ctx = InlineContext::new(options, &parser.link_defs, &parser.footnote_defs);
-        draft_spans(blocks, 0, &mut parser.trace.spans, &ctx, level, spans == SpanMode::All);
+        draft_spans(blocks, 0, &mut parser.trace.spans, level, spans == SpanMode::All);
         // Link reference spans interleave with the drafts' spans; a
         // stable sort keeps each parent ahead of a child on its start line.
         parser.trace.spans.sort_by_key(|span| span.start);
@@ -179,7 +177,7 @@ fn draft_inline_table_row(cells: Vec<String>, aligns: &[Align]) -> DraftTableRow
 struct Draft { start: usize, end: usize, fence: Option<DraftFence>, block: DraftBlock }
 
 #[derive(Clone)]
-struct DraftFence { start: usize, end: Option<usize>, info: Option<String>, info_has_attrs: bool }
+struct DraftFence { start: usize, end: Option<usize>, info: Option<String> }
 
 impl Draft {
     fn paragraph(text: String, start: usize, end: usize) -> Self {
@@ -386,7 +384,7 @@ impl<'a> Parser<'a> {
 }
 
 /// Append the spans of `blocks` and everything nested in them to `out`, parents before children: each draft's span with its depth and the kind its final block reports. A heading that opens a panel is its title.
-fn draft_spans(blocks: Vec<Draft>, depth: usize, out: &mut Vec<BlockSpan>, ctx: &InlineContext<'_>, level: TraceLevel, recurse: bool) {
+fn draft_spans(blocks: Vec<Draft>, depth: usize, out: &mut Vec<BlockSpan>, level: TraceLevel, recurse: bool) {
     let details = level >= TraceLevel::Blocks;
     for draft in blocks {
         let kind = match &draft.block {
@@ -402,18 +400,18 @@ fn draft_spans(blocks: Vec<Draft>, depth: usize, out: &mut Vec<BlockSpan>, ctx: 
         if let DraftBlock::Heading { level, .. } = draft.block { span.level = Some(level); }
         if !details {
             out.push(span);
-            if recurse { for children in draft.block.into_children() { draft_spans(children, depth + 1, out, ctx, level, recurse); } }
+            if recurse { for children in draft.block.into_children() { draft_spans(children, depth + 1, out, level, recurse); } }
             continue;
         }
         if let Some(fence) = draft.fence {
             span.fence_start = Some(fence.start);
             span.fence_end = fence.end;
             span.info = fence.info;
-            span.info_has_attrs = fence.info_has_attrs;
         }
         let mut block = draft.block;
         span.attrs = block.attrs_mut().map(mem::take);
         span.id = span.attrs.as_ref().and_then(|attrs| attrs.id.clone());
+        let mut titled = false;
         match &mut block {
             DraftBlock::Heading { text, .. } | DraftBlock::Raw { text, .. } => span.text = Some(mem::take(text)),
             DraftBlock::Math { tex, .. } => span.text = Some(mem::take(tex)),
@@ -426,24 +424,6 @@ fn draft_spans(blocks: Vec<Draft>, depth: usize, out: &mut Vec<BlockSpan>, ctx: 
                 span.text = Some(mem::take(text));
             }
             DraftBlock::Table { caption, .. } => span.caption = caption.take(),
-            DraftBlock::Paragraph { text, .. } if ctx.options.implicit_figures && text.starts_with("![") => {
-                // Trace-only probing owns its notes; document finalization parses independently.
-                let attrs = span.attrs.take().unwrap_or_default();
-                match finalize_paragraph(attrs, text, &ctx.scratch()) {
-                    Block::Figure { attrs, caption, body, .. } => {
-                        span.kind = "figure";
-                        span.text = Some(crate::plain(&caption));
-                        span.id = attrs.id.clone();
-                        span.attrs = Some(attrs);
-                        if let [Block::Paragraph { children, .. }] = body.as_slice() && let [Inline::Image { url, title, .. }] = children.as_slice() {
-                            span.url = Some(url.clone());
-                            span.title = title.clone();
-                        }
-                    }
-                    Block::Paragraph { attrs, .. } => span.attrs = Some(attrs),
-                    _ => unreachable!(),
-                }
-            }
             DraftBlock::TemplateToken(t) => {
                 span.syntax = Some(mem::take(&mut t.syntax));
                 span.body = Some(mem::take(&mut t.body));
@@ -451,20 +431,16 @@ fn draft_spans(blocks: Vec<Draft>, depth: usize, out: &mut Vec<BlockSpan>, ctx: 
                 span.token_name = Some(mem::take(&mut t.name));
                 span.token_form = Some(t.form);
             }
-            DraftBlock::Div { children, .. } => {
-                if let Some(attrs) = &span.attrs && let Some(panel) = Panel::from_attrs(attrs).map(|p| crate::render::panel_attrs(&p)) {
-                    span.kind = "panel";
-                    span.panel = Some(panel);
-                    span.panel_title = children.first().filter(|c| matches!(c.block, DraftBlock::Heading { .. })).map(|c| c.start);
-                }
+            DraftBlock::Div { children, .. } if span.attrs.as_ref().is_some_and(|attrs| Panel::from_attrs(attrs).is_some()) => {
+                span.kind = "panel";
+                titled = children.first().is_some_and(|c| matches!(c.block, DraftBlock::Heading { .. }));
             }
             _ => {}
         }
-        let titled = span.panel_title.is_some();
         out.push(span);
         if recurse {
             let first = out.len();
-            for children in block.into_children() { draft_spans(children, depth + 1, out, ctx, level, recurse); }
+            for children in block.into_children() { draft_spans(children, depth + 1, out, level, recurse); }
             if titled && first < out.len() { out[first].kind = "panel_title"; }
         }
     }
@@ -478,23 +454,17 @@ fn take_footnotes(blocks: &mut Vec<Draft>, out: &mut Vec<DraftFootnote>) {
     }
 }
 
-/// A block's source location: `kind` names the block type and `start`/`end` are half-open 0-based line indices into the source. Code and math blocks also carry their inner `text` (and `info`/`lang` for fences); headings carry `level`, `id`, and attr-stripped `text`, tables `id` and `caption`, implicit figures `id`, `text` (the alt), `url`, and `title`, and template tokens `syntax` and `body`.
+/// A block's source location: `kind` names the block type and `start`/`end` are half-open 0-based line indices into the source. Code and math blocks also carry their inner `text` (and `info`/`lang` for fences); headings carry `level`, `id`, and attr-stripped `text`, tables `id` and `caption`, and template tokens `syntax` and `body`.
 #[derive(Clone, Debug)]
 pub struct BlockSpan {
     /// Parsed attributes for blocks that carry them.
     pub attrs: Option<Attr>,
-    /// Canonical panel attributes, independent of the authoring aliases used.
-    pub panel: Option<Attr>,
-    /// Source line of the first-child heading used as the panel title.
-    pub panel_title: Option<usize>,
     /// Opening fence line for divs and code, excluding any attached attribute lists.
     pub fence_start: Option<usize>,
-    /// Closing div fence line; an unclosed div has none.
-    pub fence_end: Option<usize>, pub kind: &'static str, pub start: usize, pub end: usize, pub info: Option<String>,
-    /// Whether the authored fence info uses the parser's attribute syntax.
-    pub info_has_attrs: bool, pub lang: Option<String>, pub text: Option<String>, pub level: Option<u8>, pub id: Option<String>, pub caption: Option<String>,
-    pub url: Option<String>, pub title: Option<String>, pub syntax: Option<String>, pub body: Option<String>, pub token_kind: Option<TokenKind>,
-    pub token_name: Option<String>,
+    /// Closing fence line for divs and code; an unclosed fence has none.
+    pub fence_end: Option<usize>, pub kind: &'static str, pub start: usize, pub end: usize, pub info: Option<String>, pub lang: Option<String>,
+    pub text: Option<String>, pub level: Option<u8>, pub id: Option<String>, pub caption: Option<String>, pub syntax: Option<String>, pub body: Option<String>,
+    pub token_kind: Option<TokenKind>, pub token_name: Option<String>,
     /// The grammar's owner: auto tokens have inline source spans; block-only tokens do not.
     pub(crate) token_form: Option<TemplateForm>,
     /// Containers around the block: 0 at top level, plus one for each enclosing block quote, list, div, footnote, or markdown container.
@@ -503,9 +473,8 @@ pub struct BlockSpan {
 
 impl BlockSpan {
     fn plain(kind: &'static str, start: usize, end: usize) -> Self {
-        Self { attrs: None, panel: None, panel_title: None, fence_start: None, fence_end: None, kind, start, end, info: None, info_has_attrs: false, lang: None,
-            text: None, level: None, id: None, caption: None, url: None, title: None, syntax: None, body: None, token_kind: None, token_name: None,
-            token_form: None, depth: 0 }
+        Self { attrs: None, fence_start: None, fence_end: None, kind, start, end, info: None, lang: None, text: None, level: None, id: None, caption: None,
+            syntax: None, body: None, token_kind: None, token_name: None, token_form: None, depth: 0 }
     }
 }
 
@@ -695,7 +664,7 @@ enum BuildKind {
     Footnote { label: String },
     DefinitionList { item: DraftDefinitionItem },
     Div { attrs: Attr, fence_len: usize, close_line: Option<usize> },
-    FencedCode { ch: char, len: usize, fence_indent: usize, info: String, text: String, closed: bool },
+    FencedCode { ch: char, len: usize, fence_indent: usize, info: String, text: String, close_line: Option<usize> },
     Math { close: &'static str, attrs: Attr, tex: String, closed: bool },
     Paragraph { lines: Vec<String> },
     Heading { level: u8, attrs: Attr, text: String },
@@ -1037,7 +1006,7 @@ impl<'a> ContainerBuilder<'a> {
         if let Some(idx) = self.last_child() {
             let line = self.nodes[idx].start_line;
             match &self.nodes[idx].kind {
-                BuildKind::FencedCode { ch, len, closed: false, .. } => { trace.unclosed(line, "fenced code block", &ch.to_string().repeat(*len)); }
+                BuildKind::FencedCode { ch, len, close_line: None, .. } => { trace.unclosed(line, "fenced code block", &ch.to_string().repeat(*len)); }
                 BuildKind::Math { close, closed: false, .. } => { trace.unclosed(line, "math block", close); }
                 BuildKind::HtmlBlock { end: HtmlBlockEnd::Comment, closed: false, .. } => { trace.unclosed(line, "raw HTML block", "-->"); }
                 BuildKind::HtmlBlock { end: HtmlBlockEnd::BalancedTag { tag, .. }, closed: false, .. } => {
@@ -1129,7 +1098,7 @@ impl<'a> ContainerBuilder<'a> {
         self.leaf_open = self.leaf_open && self.last_child().is_some_and(|idx| {
             matches!(
                 self.nodes[idx].kind, BuildKind::Paragraph { .. } | BuildKind::Table { .. } | BuildKind::DefinitionList { .. } | BuildKind::IndentedCode { .. }
-                    | BuildKind::HtmlBlock { closed: false, .. } | BuildKind::FencedCode { closed: false, .. } | BuildKind::Math { closed: false, .. }
+                    | BuildKind::HtmlBlock { closed: false, .. } | BuildKind::FencedCode { close_line: None, .. } | BuildKind::Math { closed: false, .. }
             )
         });
     }
@@ -1144,15 +1113,15 @@ impl<'a> ContainerBuilder<'a> {
         if let Some(brace) = word.find('{') && let Some((_, n)) = parse_braced_attr(&word[brace..]) {
             self.note_syntax(word_start + brace, word_start + brace + n, SyntaxScope::Attr);
         }
-        self.open_node(BuildKind::FencedCode { ch, len, fence_indent, info: info.to_string(), text: String::new(), closed: false });
+        self.open_node(BuildKind::FencedCode { ch, len, fence_indent, info: info.to_string(), text: String::new(), close_line: None });
         true
     }
 
     fn feed_open_fenced_code(&mut self, line: &str) -> bool {
-        let Some(BuildKind::FencedCode { ch, len, fence_indent, text, closed: closed @ false, .. }) = self.last_leaf() else { return false };
+        let cur_line = self.cur_line;
+        let Some(BuildKind::FencedCode { ch, len, fence_indent, text, close_line: close_line @ None, .. }) = self.last_leaf() else { return false };
         let closes = fence_close(line, *ch, *len);
-        *closed = closes;
-        if !closes {
+        if closes { *close_line = Some(cur_line); } else {
             text.push_str(&strip_indent(line, *fence_indent));
             text.push('\n');
         }
@@ -1282,16 +1251,16 @@ impl<'a> ContainerBuilder<'a> {
             }
             BuildKind::HtmlContainer { .. } => DraftBlock::HtmlContainer { children: self.finish_children(idx, None, end, strips, parser) },
             BuildKind::Div { attrs, close_line, .. } => {
-                if details { fence = Some(DraftFence { start, end: close_line, info: None, info_has_attrs: false }); }
+                if details { fence = Some(DraftFence { start, end: close_line, info: None }); }
                 DraftBlock::Div { attrs, children: self.finish_children(idx, None, close_line.unwrap_or(end), strips, parser) }
             }
-            BuildKind::FencedCode { info, text, .. } => {
+            BuildKind::FencedCode { info, text, close_line, .. } => {
                 let trimmed = info.trim();
-                let (block, info_has_attrs) = if let Some((name, n)) = raw_attr(trimmed) && n == trimmed.len() {
-                    (DraftBlock::Raw { format: name.to_string(), text }, false)
-                } else if let Some(lang) = script_fence_lang(trimmed) { (DraftBlock::Script { lang: lang.to_string(), text }, false) }
-                else { let (lang, attrs, has_attrs) = parse_fence_info(&info); (DraftBlock::CodeBlock { attrs, lang, text }, has_attrs) };
-                if details { fence = Some(DraftFence { start, end: None, info: Some(trimmed.to_string()), info_has_attrs }); }
+                let block = if let Some((name, n)) = raw_attr(trimmed) && n == trimmed.len() {
+                    DraftBlock::Raw { format: name.to_string(), text }
+                } else if let Some(lang) = script_fence_lang(trimmed) { DraftBlock::Script { lang: lang.to_string(), text } }
+                else { let (lang, attrs) = parse_fence_info(&info); DraftBlock::CodeBlock { attrs, lang, text } };
+                if details { fence = Some(DraftFence { start, end: close_line, info: Some(trimmed.to_string()) }); }
                 block
             }
             BuildKind::Math { tex, attrs, .. } => DraftBlock::Math { attrs, tex: tex.trim_end().to_string() },
@@ -1344,7 +1313,6 @@ fn parse_link_ref_at<S: AsRef<str>>(lines: &[S], i: usize, max_parens: usize) ->
     let t = line.trim_start();
     if !t.starts_with('[') || t.starts_with("[^") { return None; }
     let (label, mut rest, mut next) = scan_link_ref_label(lines, i)?;
-    if label.trim().is_empty() { return None; }
     if rest.is_empty() {
         rest = line_at(lines, next)?.trim_start().to_string();
         next += 1;
@@ -1374,37 +1342,28 @@ fn parse_link_ref_attrs(tail: &str) -> Option<Attr> {
 }
 
 fn scan_link_ref_label<S: AsRef<str>>(lines: &[S], i: usize) -> Option<(String, String, usize)> {
-    let mut line = line_at(lines, i)?.trim_start();
-    let mut label = String::new();
-    line = line.strip_prefix('[')?;
-    let mut next = i + 1;
+    let mut line = line_at(lines, i)?.trim_start().strip_prefix('[')?;
+    let (mut label, mut next, mut len, mut has_nonspace) = (String::new(), i + 1, 0usize, false);
     loop {
         let mut escaped = false;
         for (off, ch) in line.char_indices() {
-            if escaped {
-                label.push(ch);
-                escaped = false;
-                if !valid_link_label(&label, true) { return None; }
-                continue;
+            if escaped { escaped = false; }
+            else if ch == '\\' { escaped = true; }
+            else if ch == '[' { return None; }
+            else if ch == ']' {
+                let rest = line[off + 1..].strip_prefix(':')?;
+                return has_nonspace.then(|| (label, rest.trim_start().to_string(), next));
             }
-            match ch {
-                '\\' => {
-                    label.push(ch);
-                    escaped = true;
-                }
-                '[' => return None,
-                ']' => {
-                    let rest = line[off + 1..].strip_prefix(':')?;
-                    if !valid_link_label(&label, false) { return None; }
-                    return Some((label, rest.trim_start().to_string(), next));
-                }
-                _ => label.push(ch),
-            }
-            if !valid_link_label(&label, true) { return None; }
+            label.push(ch);
+            has_nonspace |= !ch.is_whitespace();
+            len += 1;
+            if len > 999 { return None; }
         }
         line = line_at(lines, next)?.trim_start();
         if line.is_empty() { return None; }
         label.push('\n');
+        len += 1;
+        if len > 999 { return None; }
         next += 1;
     }
 }
@@ -1496,13 +1455,13 @@ enum HtmlBlockEnd { BlankLine, Comment, BalancedTag { tag: String, depth: usize 
 
 fn html_block_end(line: &str) -> Option<HtmlBlockEnd> {
     if !line.starts_with('<') { return None; }
-    if line.to_ascii_lowercase().starts_with("<!--") { return Some(HtmlBlockEnd::Comment); }
+    if line.starts_with("<!--") { return Some(HtmlBlockEnd::Comment); }
     is_md_block_html_tag(&html_tag_name(line)?).then_some(HtmlBlockEnd::BlankLine)
 }
 
 fn html_block_interrupts_paragraph(line: &str) -> bool {
     if !line.starts_with('<') { return false; }
-    if line.to_ascii_lowercase().starts_with("<!--") { return true; }
+    if line.starts_with("<!--") { return true; }
     html_tag_name(line).is_some_and(|tag| is_md_block_html_tag(&tag))
 }
 
@@ -1510,7 +1469,7 @@ fn html_tag_name(line: &str) -> Option<String> {
     let rest = line.strip_prefix("</").or_else(|| line.strip_prefix('<'))?;
     let end = tag_name_end(rest)?;
     let next = rest[end..].chars().next().unwrap_or('>');
-    if next.is_whitespace() || next == '>' || next == '/' { Some(rest[..end].to_ascii_lowercase()) } else { None }
+    if next.is_ascii_whitespace() || next == '>' || next == '/' { Some(rest[..end].to_ascii_lowercase()) } else { None }
 }
 
 /// Subset tags that render as blocks. These open HTML blocks eagerly (with trailing content on the line) and interrupt paragraphs, like CommonMark's type-6 condition; other subset tags need a complete tag line.
@@ -1528,7 +1487,7 @@ pub(crate) fn is_md_phrasing_html_tag(tag: &str) -> bool {
 }
 
 /// The `md` raw-HTML subset: the vocabulary pure `md` can emit (minus the internal `script` carrier), the conventional phrasing tags (`u`, `kbd`, `b`, `i`, `ins`, `s`), and custom elements (any name containing `-`). Author-written tags outside this set are literal text.
-pub(crate) fn is_md_html_tag(tag: &str) -> bool { tag.contains('-') || is_md_block_html_tag(tag) || is_md_phrasing_html_tag(tag) }
+fn is_md_html_tag(tag: &str) -> bool { tag.contains('-') || is_md_block_html_tag(tag) || is_md_phrasing_html_tag(tag) }
 
 fn container_tag(line: &str) -> Option<OpenTag> {
     let open = parse_open_tag(line)?;
@@ -1588,7 +1547,7 @@ pub(crate) fn parse_close_tag(s: &str) -> Option<(String, usize)> {
     let tag = rest[..name_end].to_ascii_lowercase();
     if !is_md_html_tag(&tag) { return None; }
     let after = &rest[name_end..];
-    let ws = after.len() - after.trim_start().len();
+    let ws = after.len() - trim_html_ws(after).len();
     after[ws..].starts_with('>').then(|| (tag, 2 + name_end + ws + 1))
 }
 
@@ -1612,7 +1571,7 @@ fn update_html_tag_depth(line: &str, tag: &str, depth: &mut usize) {
 
 /// One pass over a finished raw HTML block, applying the dialect's raw-region rules before template tokens are scanned (so token offsets index the final text):
 ///
-/// - Tags outside the `md` subset (`is_md_html_tag`) become literal text: the `<` is escaped to `&lt;`, leaving the tag visible. This is what keeps raw-text elements (`<style>`, `<script>`, ...), and every other rejected element, inert even inside an accepted balanced block.
+/// - Tags outside the `md` subset (`is_md_html_tag`) and malformed open tags become literal text: the `<` is escaped to `&lt;`, leaving the tag visible. This is what keeps raw-text elements (`<style>`, `<script>`, ...), malformed open tags, and every other rejected element inert even inside an accepted balanced block.
 /// - Bogus-comment openers become literal text too: `</` and `<!` not opening a real closing tag or comment, and any `<?`, are escaped to `&lt;`. An HTML parser would turn each into a comment that silently swallows text through the next `>`.
 /// - An unclosed `<!--` gets `-->` appended at block end plus a warning, since an HTML parser would otherwise read everything after it - to the end of the document - as comment text.
 ///
@@ -1641,7 +1600,7 @@ fn sanitize_raw_html(raw: &str, start_line: usize) -> (String, Vec<usize>) {
             match comment_end(cur) {
                 Some(len) => Some(len),
                 None => {
-                    if i > 0 { warnings.push(line); }
+                    if !raw[..i].trim().is_empty() { warnings.push(line); }
                     unterminated_comment = true;
                     Some(cur.len())
                 }
@@ -1650,10 +1609,8 @@ fn sanitize_raw_html(raw: &str, start_line: usize) -> (String, Vec<usize>) {
             None // bogus comment opener: escape
         } else if rest.starts_with('/') { parse_close_tag(cur).map(|(_, len)| len) }
         else if let Some(open) = parse_open_tag(cur) { Some(open.end) }
-        else if html_tag_name(cur).is_some_and(|tag| is_md_html_tag(&tag)) {
-            Some(1) // malformed/unclosed subset open tag: pass `<` through, still scan the rest
-        } else if rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
-            None // rejected element or invalid tag-name boundary: escape
+        else if rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            None // rejected element or malformed open tag: escape
         } else {
             Some(1) // `<` before a non-tag: already literal text to a parser
         };
@@ -1672,6 +1629,8 @@ fn sanitize_raw_html(raw: &str, start_line: usize) -> (String, Vec<usize>) {
     (out, warnings)
 }
 
+fn trim_html_ws(s: &str) -> &str { s.trim_start_matches(|c: char| c.is_ascii_whitespace()) }
+
 pub(crate) fn parse_open_tag(line: &str) -> Option<OpenTag> {
     let rest = line.strip_prefix('<')?;
     let name_end = tag_name_end(rest)?;
@@ -1681,18 +1640,18 @@ pub(crate) fn parse_open_tag(line: &str) -> Option<OpenTag> {
     let mut i = 1 + name_end;
     loop {
         let start = i;
-        let attr = line[i..].trim_start();
+        let attr = trim_html_ws(&line[i..]);
         i = line.len() - attr.len();
         if attr.starts_with("/>") || attr.starts_with('>') {
-            let end = i + if attr.starts_with('/') { 2 } else { 1 };
-            let self_closing = line[..end - 1].trim_end().ends_with('/');
+            let self_closing = attr.starts_with('/');
+            let end = i + if self_closing { 2 } else { 1 };
             return Some(OpenTag { tag, end, self_closing, markdown });
         }
         if start == i || !attr.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | ':')) { return None; }
         let len = attr.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-')))?;
         i += len;
-        if let Some(rest) = attr[len..].trim_start().strip_prefix('=') {
-            let value = line.len() - rest.trim_start().len();
+        if let Some(rest) = trim_html_ws(&attr[len..]).strip_prefix('=') {
+            let value = line.len() - trim_html_ws(rest).len();
             i = parse_html_attr_value(line, value)?;
             if attr[..len].eq_ignore_ascii_case("markdown") && matches!(&line[value..i], "1" | "'1'" | "\"1\"") { markdown = Some(start..i); }
         }
@@ -1720,7 +1679,7 @@ fn parse_html_attr_value(raw: &str, i: usize) -> Option<usize> {
     let mut end = i;
     while end < raw.len() {
         let ch = raw[end..].chars().next()?;
-        if ch.is_whitespace() || matches!(ch, '"' | '\'' | '=' | '<' | '>' | '`') { break; }
+        if ch.is_ascii_whitespace() || matches!(ch, '"' | '\'' | '=' | '<' | '>' | '`') { break; }
         end += ch.len_utf8();
     }
     (end > i).then_some(end)

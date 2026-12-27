@@ -1,7 +1,7 @@
 //! Lower symbolic MDHTML to finished HTML using fast5ever's DOM.
 
 use crate::render::EncodeNode;
-use crate::{Block, import};
+use crate::{Block, Panel, import};
 use std::collections::{HashMap, HashSet};
 
 use fast5ever::{DOCUMENT, Dom, NodeId, parse_fragment};
@@ -122,12 +122,11 @@ impl Exporter {
     fn lower_panels(&mut self) {
         let els = elements(&self.dom);
         for &e in &els {
-            let node = crate::html::Node::new(&self.dom, e);
-            if node.kind() != "panel" { continue; }
-            let title = node.title();
-            let label = node.label();
+            if self.dom.tag(e) != Some("div") || self.dom.attr(e, "data-panel").is_none() { continue; }
+            let title = self.dom.element_children(e).first().copied().filter(|&id| self.dom.tag(id) == Some("header"));
             let disclosure = self.dom.attr(e, "data-disclosure").unwrap_or("fixed").to_string();
             let folds = matches!(disclosure.as_str(), "open" | "closed");
+            let label = Panel::default_label(self.dom.attr(e, "data-callout").unwrap_or(""), folds);
             if folds {
                 self.dom.rename(e, "details").unwrap();
                 if disclosure == "open" { self.dom.set_attr(e, "open", "").unwrap(); } else { self.dom.remove_attr(e, "open").unwrap(); }
@@ -220,7 +219,7 @@ impl Exporter {
     fn hl(&mut self, pre: NodeId, opts: &HtmlExportOptions) -> Result<(), String> {
         if opts.hl_lang.is_none() && opts.hl.is_none() && opts.code_wrap.is_none() { return Ok(()); }
         let Some(code) = code_child(&self.dom, pre) else { return Ok(()) };
-        let mut lang = crate::html::code_language(&self.dom, code).map(str::to_string);
+        let mut lang = import::code_language(&self.dom, code).map(str::to_string);
         let text = self.dom.to_text(code);
         if let Some(hook) = opts.hl_lang {
             let new = hook(&text, lang.as_deref())?;

@@ -153,11 +153,11 @@ impl Panel {
         Some(Self { attrs, kind, disclosure, title: None, body: Vec::new() })
     }
 
-    pub fn label(&self) -> String {
-        let mut chars = self.kind.chars();
-        match chars.next() {
-            Some(first) => first.to_uppercase().chain(chars).collect(), None if self.disclosure != Disclosure::Fixed => "Details".into(), None => String::new()
-        }
+    pub fn label(&self) -> String { Self::default_label(&self.kind, self.disclosure != Disclosure::Fixed) }
+
+    pub(crate) fn default_label(kind: &str, folds: bool) -> String {
+        let mut chars = kind.chars();
+        match chars.next() { Some(first) => first.to_uppercase().chain(chars).collect(), None if folds => "Details".into(), None => String::new() }
     }
 }
 

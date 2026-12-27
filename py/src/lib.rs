@@ -147,18 +147,12 @@ struct PyReferenceIndex { inner: ReferenceIndex }
 
 #[pymethods]
 impl PyReferenceIndex {
-    /// Active heading numbering scheme (`None`, `False`, scheme name, or `{lvlText: numFmt}` dict).
+    /// Resolved heading numbering: `None` if unset, `False` if disabled, or `(lvlText, numFmt)` pairs in level order.
     #[getter]
     fn number_headings(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(match &self.inner.number_headings {
-            None => py.None(),
-            Some(NumberHeadings::Off) => false.into_pyobject(py)?.to_owned().into_any().unbind(),
-            Some(NumberHeadings::Name(name)) => name.into_pyobject(py)?.into_any().unbind(),
-            Some(NumberHeadings::Scheme(scheme)) => {
-                let d = PyDict::new(py);
-                for (text, format) in scheme { d.set_item(text, format)?; }
-                d.into_any().unbind()
-            }
+            None => py.None(), Some(NumberHeadings::Off) => false.into_pyobject(py)?.to_owned().into_any().unbind(),
+            Some(NumberHeadings::Scheme(scheme)) => scheme.into_pyobject(py)?.into_any().unbind()
         })
     }
     /// Mapping of reference type prefixes (such as `'sec'`, `'fig'`, `'tbl'`) to `(singular, plural)` labels.
@@ -285,12 +279,9 @@ fn guard<T>(what: &str, f: impl FnOnce() -> T) -> PyResult<T> {
 }
 
 #[pyfunction]
-#[pyo3(signature = (markdown, *, math = "brackets", implicit_figures = false, templates = None, nested = false))]
-fn blocks<'py>(
-    py: Python<'py>, markdown: &str, math: &str, implicit_figures: bool, templates: Option<Vec<TemplateArg>>, nested: bool
-) -> PyResult<Vec<Bound<'py, PyDict>>> {
-    let options =
-        Options { math: parse_math_mode(math)?, implicit_figures, nested_spans: nested, templates: parse_templates(templates)?, ..Options::default() };
+#[pyo3(signature = (markdown, *, math = "brackets", templates = None, nested = false))]
+fn blocks<'py>(py: Python<'py>, markdown: &str, math: &str, templates: Option<Vec<TemplateArg>>, nested: bool) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    let options = Options { math: parse_math_mode(math)?, nested_spans: nested, templates: parse_templates(templates)?, ..Options::default() };
     let spans = guard("parsing markdown", || py.detach(|| mdhtml::block_spans(markdown, &options)))?;
     nodes(spans, |span| { let (start, end) = (span.start, span.end); block_span_node(py, span, start, end) })
 }
@@ -298,15 +289,13 @@ fn blocks<'py>(
 fn block_span_node<'py>(py: Python<'py>, span: BlockSpan, start: usize, end: usize) -> PyResult<Bound<'py, PyDict>> {
     let d = dict!(py, type: span.kind, start: start, end: end, depth: span.depth);
     if let Some(attrs) = span.attrs { set!(d, attrs: attr_node(py, &attrs)?); }
-    if let Some(info) = span.info { set!(d, info: info, info_has_attrs: span.info_has_attrs); }
-    for (key, number) in [("fence_start", span.fence_start), ("title_line", span.panel_title), ("level", span.level.map(usize::from))] {
+    if let Some(info) = span.info { set!(d, info: info); }
+    for (key, number) in [("fence_start", span.fence_start), ("fence_end", span.fence_end), ("level", span.level.map(usize::from))] {
         if let Some(number) = number { d.set_item(key, number)?; }
     }
-    for (key, text) in [
-        ("lang", span.lang), ("text", span.text), ("id", span.id), ("caption", span.caption), ("url", span.url), ("title", span.title), ("body", span.body),
-        ("name", span.token_name),
-    ] { if let Some(text) = text { d.set_item(key, text)?; } }
-    if let Some(panel) = span.panel { set!(d, panel: panel.pairs.into_py_dict(py)?, fence_end: span.fence_end); }
+    for (key, text) in [("lang", span.lang), ("text", span.text), ("id", span.id), ("caption", span.caption), ("body", span.body), ("name", span.token_name)] {
+        if let Some(text) = text { d.set_item(key, text)?; }
+    }
     if let Some(syntax) = span.syntax { set!(d, syntax: syntax, form: "block"); }
     if let Some(kind) = span.token_kind { set!(d, kind: kind.as_str(), inverted: kind.inverted()); }
     Ok(d)
@@ -324,10 +313,9 @@ fn inlines<'py>(py: Python<'py>, markdown: &str, math: &str, bare_autolinks: boo
 }
 
 #[pyfunction]
-#[pyo3(signature = (markdown, *, math = "brackets", implicit_figures = false, templates = None))]
-fn source_nodes<'py>(
-    py: Python<'py>, markdown: &str, math: &str, implicit_figures: bool, templates: Option<Vec<TemplateArg>>) -> PyResult<Vec<Bound<'py, PyDict>>> {
-    let options = Options { math: parse_math_mode(math)?, implicit_figures, templates: parse_templates(templates)?, ..Options::default() };
+#[pyo3(signature = (markdown, *, math = "brackets", templates = None))]
+fn source_nodes<'py>(py: Python<'py>, markdown: &str, math: &str, templates: Option<Vec<TemplateArg>>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    let options = Options { math: parse_math_mode(math)?, templates: parse_templates(templates)?, ..Options::default() };
     nodes(guard("parsing markdown source nodes", || py.detach(|| mdhtml::source_nodes(markdown, &options)))?, |node| match node {
         SourceNode::Block { span, range } => block_span_node(py, span, range.start, range.end), SourceNode::Inline(node) => inline_span_node(py, node, markdown)
     })
@@ -337,7 +325,7 @@ fn inline_span_node<'py>(py: Python<'py>, node: InlineNode, markdown: &str) -> P
     let d = dict!(py, type: node.kind, start: node.range.start, end: node.range.end, depth: node.depth);
     match node.data {
         InlineData::None => {}
-        InlineData::Link { reference, url, title, url_range, alt } => {
+        InlineData::Link { reference, url, title, url_range, alt, .. } => {
             let (url_start, url_end) = url_range.map(|r| (r.start, r.end)).unzip();
             set!(d, form: if reference { "reference" } else { "inline" }, url: url, title: title, url_start: url_start, url_end: url_end);
             if let Some(alt) = alt { set!(d, alt: alt); }
@@ -392,46 +380,12 @@ fn dialect_css(preview: bool) -> String { resolve::dialect_css(preview) }
 #[pyo3(signature = (src, class_prefix="hl-"))]
 fn highlight_md(src: &str, class_prefix: &str) -> String { mdhtml::highlight_md(src, class_prefix) }
 
-/// Heading numbering per a `{lvlText: numFmt}` scheme (Word semantics): `bump` at each heading, then read its display or full-context number.
-#[pyclass(subclass, module = "mdhtml._native")]
-struct HeadingNums { inner: resolve::HeadingNums }
-
-#[pymethods]
-impl HeadingNums {
-    #[new]
-    fn new(scheme: &Bound<'_, PyAny>) -> PyResult<HeadingNums> {
-        let inner = if let Ok(name) = scheme.extract::<&str>() { resolve::HeadingNums::named(name).map_err(vr)? } else {
-            let items: Vec<(String, String)> =
-                scheme.cast::<PyDict>()?.iter().map(|(k, v)| Ok((k.extract::<String>()?, v.extract::<String>()?))).collect::<PyResult<_>>()?;
-            resolve::HeadingNums::new(items).map_err(vr)?
-        };
-        Ok(HeadingNums { inner })
-    }
-
-    /// The scheme as `(lvlText, numFmt)` pairs in level order.
-    #[getter]
-    fn scheme(&self) -> Vec<(String, String)> { self.inner.scheme.clone() }
-
-    /// Current heading counter per level.
-    #[getter]
-    fn counts(&self) -> Vec<u32> { self.inner.counts.clone() }
-
-    /// Advance level `lvl` (0-based), resetting deeper levels; returns the display number, or None beyond the scheme.
-    fn bump(&mut self, lvl: usize) -> Option<String> { self.inner.bump(lvl) }
-
-    /// The number as shown at a level-`lvl` heading.
-    fn display(&self, lvl: usize) -> String { self.inner.display(lvl) }
-
-    /// Word-style full context: ancestor displays concatenated, unless `lvl`'s own lvlText already includes them.
-    fn full(&self, lvl: usize) -> String { self.inner.full(lvl) }
-}
-
 #[pymodule]
 mod _native {
     use super::*;
     #[pymodule_export]
     use super::{
-        HeadingNums, PyDocument, PyReferenceIndex, blocks, code_span, dialect_css, export_html, frontmatter_meta, highlight_md, inlines, math_js, md_chunks,
+        PyDocument, PyReferenceIndex, blocks, code_span, dialect_css, export_html, frontmatter_meta, highlight_md, inlines, math_js, md_chunks,
         md_chunks_greedy, md_chunks_structural, md_chunks_structural_batch, mdhtml2md, parse_md, parse_wiki, source_nodes, split_frontmatter,
         trailing_attr_span, wrap_md,
     };
@@ -630,15 +584,15 @@ fn callback_node<'py>(py: Python<'py>, node: EncodeNode<'_>) -> PyResult<Bound<'
 fn parse_cite_style(value: Option<&str>) -> PyResult<Option<CiteStyle>> { value.map(|name| CiteStyle::parse(name).map_err(vr)).transpose() }
 
 fn parse_number_headings(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<NumberHeadings>> {
-    use resolve::NumberHeadings;
     Ok(match value {
         None => None,
         Some(o) if o.is_none() => None,
         Some(o) if o.extract::<bool>().is_ok_and(|b| !b) => Some(NumberHeadings::Off),
-        Some(o) => Some(match o.extract::<String>() {
-            Ok(name) => NumberHeadings::Name(name),
-            Err(_) => NumberHeadings::Scheme(o.cast::<PyDict>()?.iter().map(|(k, v)| Ok((k.extract()?, v.extract()?))).collect::<PyResult<_>>()?),
-        }),
+        Some(o) => Some(if let Ok(name) = o.extract::<&str>() { NumberHeadings::parse(name).map_err(vr)? }
+        else if let Ok(dict) = o.cast::<PyDict>() {
+            let pairs = dict.iter().map(|(k, v)| Ok((k.extract()?, v.extract()?))).collect::<PyResult<_>>()?;
+            NumberHeadings::scheme(pairs).map_err(vr)?
+        } else { NumberHeadings::scheme(o.extract::<Vec<(String, String)>>()?).map_err(vr)? }),
     })
 }
 

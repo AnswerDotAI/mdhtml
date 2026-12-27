@@ -125,11 +125,13 @@ fn starts_tag(src: &str, name: &str) -> bool { src.strip_prefix('<').is_some_and
 
 fn tag_boundary(src: &str, at: usize) -> bool { src.as_bytes().get(at).is_some_and(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')) }
 
-fn tagged_len(src: &str, tag: &str) -> Option<usize> {
+fn tagged_span<'a>(src: &'a str, tag: &str) -> Option<(&'a str, Option<&'a str>, usize)> {
+    if !starts_tag(src, tag) { return None; }
     let open = src.find('>')?;
-    if src[..=open].trim_end().ends_with("/>") { return Some(open + 1); }
+    if src[..=open].trim_end().ends_with("/>") { return Some((&src[..open], None, open + 1)); }
     let close = format!("</{tag}>");
-    find_ascii_case(&src[open + 1..], &close).map(|end| open + 1 + end + close.len())
+    let end = find_ascii_case(&src[open + 1..], &close)? + open + 1;
+    Some((&src[..open], Some(&src[open + 1..end]), end + close.len()))
 }
 
 fn find_ascii_case(src: &str, needle: &str) -> Option<usize> {
@@ -220,9 +222,9 @@ mod document {
         while at < src.len() {
             let rest = &src[at..];
             let protected = if rest.starts_with("<!--") { rest.find("-->").map(|end| end + 3) }
-            else if starts_tag(rest, "ref") { Some(tagged_len(rest, "ref").unwrap_or(rest.len())) }
-            else if starts_tag(rest, "math") { tagged_len(rest, "math") }
-            else if starts_tag(rest, "nowiki") { tagged_len(rest, "nowiki") }
+            else if starts_tag(rest, "ref") {
+                Some(tagged_span(rest, "ref").map_or(rest.len(), |(_, _, end)| end))
+            } else if let Some((_, _, end)) = tagged_span(rest, "math").or_else(|| tagged_span(rest, "nowiki")) { Some(end) }
             else if rest.starts_with("{{{") { balanced(rest, 3, "}}}").map(|end| end + 3) }
             else if rest.starts_with("{{") { balanced(rest, 2, "}}").map(|end| end + 2) }
             else if rest.starts_with("[[") { balanced(rest, 2, "]]").map(|end| end + 2) }
@@ -266,9 +268,9 @@ mod document {
 
     fn flush_para(blocks: &mut Vec<Block>, lines: &mut Vec<&str>, notes: &mut Vec<Footnote>) {
         if !lines.is_empty() {
-            let children = inlines(&lines.join("\n"), notes);
-            if let [Inline::Math { attrs, display: true, tex }] = children.as_slice() {
-                blocks.push(Block::Math { attrs: attrs.clone(), tex: tex.clone(), number: None });
+            let mut children = inlines(&lines.join("\n"), notes);
+            if matches!(children.as_slice(), [Inline::Math { display: true, .. }]) && let Some(Inline::Math { attrs, tex, .. }) = children.pop() {
+                blocks.push(Block::Math { attrs, tex, number: None });
             } else { blocks.push(paragraph(children)); }
             lines.clear();
         }
@@ -325,15 +327,8 @@ mod document {
         blocks
     }
 
-    fn math_tag(src: &str) -> Option<(&str, &str, usize)> {
-        if !starts_tag(src, "math") { return None; }
-        let open = src.find('>')?;
-        let end = find_ascii_case(&src[open + 1..], "</math>")? + open + 1;
-        Some((&src[..open], &src[open + 1..end], end + 7))
-    }
-
     fn display_math_parts(src: &str) -> Option<(&str, &str)> {
-        let (_, tex, end) = math_tag(src)?;
+        let (_, Some(tex), end) = tagged_span(src, "math")? else { return None };
         let suffix = &src[end..];
         suffix.trim().chars().all(|ch| ch.is_ascii_punctuation()).then_some((tex, suffix))
     }
@@ -412,17 +407,16 @@ mod document {
         if src.starts_with("<!--") { return Some(src.find("-->").map_or(src.len(), |end| end + 3)); }
         if starts_tag(src, "ref") {
             if let Some((item, len)) = reference(src, notes) { out.push(item); return Some(len); }
-            return raw(out, "wikitext", tagged_len(src, "ref").unwrap_or(src.len()));
+            return raw(out, "wikitext", tagged_span(src, "ref").map_or(src.len(), |(_, _, end)| end));
         }
         if starts_tag(src, "nowiki") {
-            let Some(open) = src.find('>') else { return raw(out, "wikitext", src.len()) };
-            if src[..=open].trim_end().ends_with("/>") { return Some(open + 1); }
-            let Some(end) = find_ascii_case(&src[open + 1..], "</nowiki>").map(|e| open + 1 + e) else { return raw(out, "wikitext", src.len()) };
-            push_text(out, &src[open + 1..end]);
-            return Some(end + 9);
+            let Some((_, body, end)) = tagged_span(src, "nowiki") else { return raw(out, "wikitext", src.len()) };
+            if let Some(body) = body { push_text(out, body); }
+            return Some(end);
         }
         if starts_tag(src, "math") {
-            let Some((header, tex, end)) = math_tag(src) else { return raw(out, "wikitext", src.len()) };
+            let Some((header, body, end)) = tagged_span(src, "math") else { return raw(out, "wikitext", src.len()) };
+            let Some(tex) = body else { return raw(out, "wikitext", end) };
             let display =
                 header.split_whitespace().any(|part| matches!(part.to_ascii_lowercase().as_str(), "display=block" | "display='block'" | "display=\"block\""));
             out.push(Inline::Math { attrs: Attr::default(), display, tex: tex.to_string() });

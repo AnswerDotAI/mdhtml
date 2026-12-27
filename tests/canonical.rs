@@ -377,14 +377,53 @@ fn semantic_template_selected_content_preserves_blocks() {
 }
 
 #[test]
-fn raw_html_sanitizes_quote_boundary_and_bang_comment_bypasses() {
+fn raw_html_sanitizes_bypasses_and_preserves_trusted_mdhtml() {
     let options = Options::default();
-    for src in [
+    let escaped_cases = [
         "<div>\n<p \"><script>alert(1)</script><p \">\n</div>\n", "<div>\n<!-- --!><script>alert(1)</script>-->\n</div>\n", "<div><p_bad>x</p_bad></div>\n",
         "Hi <!-- --!><script>alert(1)</script>-->", "Hi <!--><script>alert(1)</script>-->", "Hi <!---><script>alert(1)</script>-->",
-    ] {
+        "Hi <p\u{00a0}a=\"><script>alert(1)</script>\"> there", "Hi <p\x0ba=\"><style>body{color:red}</style>\"> there",
+        "Hi <p a=\u{00a0}\"><script>alert(1)</script>\"> there",
+        "<div>\n<script type=\"application/vnd.mdhtml.raw\" data-format=\"html\" data-encoding=\"base64\">PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==</script>\n</div>\n",
+        "<div>\n<script type=\"text/python-block\">print(1)</script>\n</div>\n",
+    ];
+    for src in escaped_cases {
         let html = mdhtml::md2mdhtml(src, &options);
-        assert!(!html.contains("<script>") && !html.contains("<p_bad>") && !html.contains("</p_bad>"), "{src:?} -> {html}");
+        assert!(!html.contains("<script") && !html.contains("<style") && !html.contains("<p_bad>") && !html.contains("</p_bad>"), "{src:?} -> {html}");
+    }
+    let malformed_open_cases = [
+        ("<div>\n<p \"a=\"<!--\">text <script>alert(1)</script> -->\n</div>\n", "&lt;p "),
+        ("<div>\n<div \"x=\"<!--\"><style>body{color:red}</style>\n</div>\n", "&lt;div "),
+    ];
+    for (src, escaped) in malformed_open_cases {
+        let html = mdhtml::md2mdhtml(src, &options);
+        assert!(html.contains(escaped), "{src:?} -> {html}");
+    }
+    #[cfg(feature = "dom")]
+    {
+        let check_dom = |src: &str, html: &str| {
+            let dom = fast5ever::parse_fragment(html, "body");
+            let mut stack = vec![fast5ever::DOCUMENT];
+            while let Some(id) = stack.pop() {
+                assert!(!matches!(dom.tag(id), Some("script" | "style" | "p_bad")), "{src:?} -> live element in {html}");
+                stack.extend_from_slice(dom.children(id));
+            }
+        };
+        for src in escaped_cases.into_iter().chain(malformed_open_cases.into_iter().map(|(s, _)| s)) {
+            check_dom(src, &mdhtml::md2mdhtml(src, &options));
+            let (exported, _) = export_html(&render(&mdhtml::import::parse_md(src, &options)), &HtmlExportOptions::default()).unwrap();
+            check_dom(src, &exported);
+        }
+        let raw_md = "```{=html}\n<video src=\"x.mp4\"></video><iframe src=\"y\"></iframe>\n```\n";
+        let (exported, _) = export_html(&render(&mdhtml::import::parse_md(raw_md, &options)), &HtmlExportOptions::default()).unwrap();
+        assert!(exported.contains("<video src=\"x.mp4\"></video>") && exported.contains("<iframe src=\"y\"></iframe>"), "{exported}");
+        // Trusted callback/DOM MDHTML elements survive import and HTML export intact.
+        let trusted = "<p><iframe src=\"https://y.example\"></iframe></p>\n<details><summary>PDF</summary><embed src=\"a.pdf\"></details>\n<p><math><mi>x</mi></math></p>\n";
+        let (exported, _) = export_html(&render(&mdhtml::import::from_mdhtml(trusted)), &HtmlExportOptions::default()).unwrap();
+        assert!(
+            exported.contains("<iframe src=\"https://y.example\"></iframe>") && exported.contains("<details>")
+                && exported.contains("<summary>PDF</summary><embed src=\"a.pdf\">") && exported.contains("<math><mi>x</mi></math>"), "{exported}"
+        );
     }
 }
 
@@ -434,9 +473,19 @@ fn table_columns_frontmatter_deflist_and_fence_spans() {
     assert_eq!(mdhtml::md2mdhtml("T\n: d1\n{: .a}\n", &options), "<dl class=\"a\">\n<dt>T</dt>\n<dd>d1</dd>\n</dl>\n");
     assert_eq!(mdhtml::md2mdhtml("T\n: d1\n{: .a}\n: d2\n", &options), "<dl class=\"a\">\n<dt>T</dt>\n<dd>d1</dd>\n</dl>\n<p>: d2</p>\n");
 
-    let spans = mdhtml::block_spans("```{=html}\n<p>x</p>\n```\n\n```{python}\nx = 1\n```\n", &options);
-    assert_eq!((spans[0].kind, spans[0].info.as_deref(), spans[0].lang.as_deref()), ("raw_block", Some("{=html}"), None));
-    assert_eq!((spans[1].kind, spans[1].info.as_deref(), spans[1].lang.as_deref()), ("code_block", Some("{python}"), Some("python")));
+    let spans = mdhtml::block_spans("```{=html}\n<p>x</p>\n```\n\n```{python}\nx = 1\n```\n\n```py\nx\n```\n{: #c}\n\n```py\nopen\n", &options);
+    assert_eq!((spans[0].kind, spans[0].info.as_deref(), spans[0].lang.as_deref(), spans[0].fence_end), ("raw_block", Some("{=html}"), None, Some(2)));
+    assert_eq!(
+        (spans[1].kind, spans[1].info.as_deref(), spans[1].lang.as_deref(), spans[1].fence_end), ("code_block", Some("{python}"), Some("python"), Some(6))
+    );
+    assert_eq!((spans[2].fence_start, spans[2].fence_end, spans[2].end), (Some(8), Some(10), 12));
+    assert_eq!((spans[3].fence_start, spans[3].fence_end), (Some(13), None));
+
+    let cr_src = "a\r*b*\r\n# H\r\n";
+    let slices: Vec<_> = mdhtml::source_nodes(cr_src, &options).into_iter().map(|n| match n {
+        mdhtml::SourceNode::Block { span, range } => (span.kind, &cr_src[range]), mdhtml::SourceNode::Inline(i) => (i.kind, &cr_src[i.range])
+    }).collect();
+    assert_eq!(slices, [("paragraph", "a\r*b*\r\n"), ("text", "a"), ("emph", "*b*"), ("text", "b"), ("heading", "# H\r\n"), ("text", " H")]);
 }
 
 #[test]

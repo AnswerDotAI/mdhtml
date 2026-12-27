@@ -411,7 +411,7 @@ Every callback node retains its `blocks` or `inlines` metadata, plus `source`, w
 - `start`, `end`: half-open character offsets into the original Python string.
 - `depth`: the enclosing container count for blocks, or enclosing inline construct count for inlines, as in the inspection APIs.
 
-Block `source` covers complete physical lines, including container prefixes and any terminating newline. Replacements are literal: no prefixes or newlines are restored automatically. Block-specific fields such as `fence_start`, `fence_end`, and `title_line` remain line indices. `implicit_figures=True` enables `figure` callbacks, matching `blocks`. Recognized frontmatter is left untouched.
+Block `source` covers complete physical lines, including container prefixes and any terminating newline. Replacements are literal: no prefixes or newlines are restored automatically. Block-specific fields such as `fence_start` and `fence_end` remain line indices. Recognized frontmatter is left untouched.
 
 Template tokens have one source owner. Auto tokens retain their exact inline source and metadata, even when rendered as standalone blocks. Explicit `form="block"` tokens use block source ranges and are opaque leaves: inline/text callbacks do not run inside them, including when another configured inline opener overlaps their syntax.
 
@@ -484,12 +484,11 @@ Each returned dictionary contains `type` and half-open, zero-based `start`/`end`
 
 - Blocks with parsed attributes include `attrs`, with `id`, `classes`, and a list of `(name, value)` `pairs`, matching render callbacks.
 - Code and math blocks include their inner `text`.
-- Fences include the full authored `info`, parsed `lang`, `info_has_attrs`, and opening `fence_start` line.
+- Fences include the full authored `info`, parsed `lang`, and opening `fence_start` / closing `fence_end` lines.
 - Headings include `level`, `id`, and `text` with attributes removed.
 - Tables include `id` and `caption`.
-- Figures include `id`, `text` containing the alt text, `url`, and `title`.
 
-An image-only paragraph has type `paragraph` by default. With `implicit_figures=True`, its type is `figure`, matching `md2mdhtml`. Pass the same `templates` configuration to identify standalone tokens as `template_token` blocks.
+Pass the same `templates` configuration to identify standalone tokens as `template_token` blocks.
 
 ```python
 from mdhtml import blocks

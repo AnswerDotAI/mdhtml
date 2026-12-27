@@ -26,7 +26,7 @@ from ._native import Document, REFTYPES, SCHEMES, export_html as _export_html, m
 __all__ = [
     "mdhtml2html", "Html", "bake_mdhtml", "import_mdhtml", "image_source",
     "dialect_css", "math_js", "meta_table",
-    "ReferenceIndex", "HeadingNums", "BlockRenderer", "SCHEMES", "REFTYPES",
+    "ReferenceIndex", "BlockRenderer", "SCHEMES", "REFTYPES",
 ]
 
 class BlockRenderer:
@@ -154,8 +154,8 @@ def meta_table(meta: dict[str, str]) -> str:
 
 """## Reference indexing
 
-Low-level Rust index and heading-counter types shared by HTML, GFM, Typst, and DOCX exporters.
+Low-level Rust reference index shared by HTML, GFM, Typst, and DOCX exporters.
 """
 
-from ._native import ReferenceIndex, HeadingNums
+from ._native import ReferenceIndex
 
