@@ -53,18 +53,17 @@ def image_source(src):
     return None if url.scheme else url.path, None
 
 def _fastpylight():
-    "The fastpylight module, imported lazily: highlighting and themes install via `pip install 'mdhtml[hl]'`."
     try: import fastpylight
-    except ImportError as e: raise ImportError("highlighting and themes need fastpylight: pip install 'mdhtml[hl]'") from e
+    except ImportError: return None
     return fastpylight
 
 
-def _hl_fn(hl):
-    "A per-block highlighter callback wrapping fastpylight, or None when it isn't installed (the exporter then warns)."
-    try: fp = _fastpylight()
-    except ImportError: return None
+def _hl_fn(hl, highlight):
+    fp = _fastpylight()
+    if fp is None: return highlight
     f = fp.highlight_spans if hl == "spans" else fp.highlight
     def go(text, lang):
+        if highlight and (inner := highlight(text, lang)) is not None: return inner
         try: return f(text, lang)
         except ValueError: return None  # unknown language: the block stays plain
     return go
@@ -85,13 +84,14 @@ def mdhtml2html(
     code_wrap=None,                                 # Optional `(html, lang, text) -> html | None` callback wrapping highlighted blocks
     gh_ids: bool = False,                           # Derive heading ids using GitHub slugger rules instead of Pandoc rules?
     cite_style: Literal["author-year", "numeric"] | None = None, # Citation style (`None` inherits metadata, defaulting to `'author-year'`)
+    highlight=None,                                 # Optional (text, lang) -> inner HTML for non-Markdown languages; None uses the default
 ) -> Html:                                          # Rendered HTML (`str` subclass) carrying `.warnings`
     """Lower a `Document` or symbolic MDHTML fragment to finished HTML with resolved cross-references, numbering, captions, `{=html}` splicing, and optional code highlighting.
 
-    Open/closed disclosure panels (`div[data-panel]`) lower to `<details>` with their header as `<summary>`. Authored ids also carry `data-id`. Headings with class `unlisted` or inside an `.unlisted` ancestor are omitted from the TOC and automatic ids while keeping any authored id. Pass `auto_ids=False` when combining multiple fragments on one page to avoid derived-id collisions. `refs='ids'` emits target ids as `.xref` links without requiring targets in the fragment; `refs='lenient'` resolves known targets and falls back to `.xref` links with warnings for missing ones. Syntax highlighting uses optional `fastpylight` (`pip install 'mdhtml[hl]'`); when absent, code blocks render plain with a warning.
+    Open/closed disclosure panels (`div[data-panel]`) lower to `<details>` with their header as `<summary>`. Authored ids also carry `data-id`. Headings with class `unlisted` or inside an `.unlisted` ancestor are omitted from the TOC and automatic ids while keeping any authored id. Pass `auto_ids=False` when combining multiple fragments on one page to avoid derived-id collisions. `refs='ids'` emits target ids as `.xref` links without requiring targets in the fragment; `refs='lenient'` resolves known targets and falls back to `.xref` links with warnings for missing ones. Mdhtml highlights Markdown itself. For other labelled blocks, `highlight` takes priority over optional `fastpylight` (`pip install 'mdhtml[hl]'`). Without either, the exporter leaves the code plain and warns.
     """
     document = import_mdhtml(src)
-    hl_fn = None if hl is None else _hl_fn(hl)
+    hl_fn = None if hl is None else _hl_fn(hl, highlight)
     out, warnings = _export_html(document, reftypes, number_headings, hl, toc, refs, id_prefix, fn_salt, hl_lang, code_wrap, hl_fn,
         auto_ids, gh_ids, cite_style)
     return Html(out, warnings)._write(dest)

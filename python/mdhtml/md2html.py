@@ -16,7 +16,7 @@ from .export import _fastpylight, image_source
 from .mustache import MUSTACHE, mustache_pill
 from ._cli import parse_args, read_src
 
-__all__ = ["ANSWERUI_CSS", "page", "main"]
+__all__ = ["ANSWERUI_CSS", "code_wrap", "page", "main"]
 
 RefsMode = str_enum('RefsMode', 'ids', 'lenient', 'resolve')
 HlMode = str_enum('HlMode', 'spans', 'api', 'off')
@@ -60,12 +60,27 @@ def _render(file, src, hl, *, inline, stream=None, warnings=(), **kwargs):
     return title,frag.to_html()
 
 
-
 def _code_wrap(html, lang, text):
     "`code_wrap` hook: emit mermaid fences as the bare carrier mermaid.js renders in place"
-    return f'<pre class="mermaid">{escape(text)}</pre>' if lang == "mermaid" else html
+    if lang == "mermaid": return f'<pre class="mermaid">{escape(text)}</pre>'
 
 
+def code_wrap(
+    html:str,  # Highlighted block
+    lang:str,  # Language, or None for a bare fence
+    text:str,  # Source, unescaped
+):
+    "Wrap a code block with a copy button or render Mermaid in place."
+    if diagram := _code_wrap(html, lang, text): return diagram
+    attr = f' data-lang="{escape(lang)}"' if lang else ""
+    return f'<div class="vm-code"{attr}>{html}<button class="vm-copy" type="button">Copy</button></div>'
+
+
+def _theme_css(theme, hl, scope):
+    if hl in (None, HlMode.off) or not (fp:=_fastpylight()): return ""
+    css = fp.theme_css(theme, 'pre code')
+    if hl == HlMode.api: css += fp.theme_css(theme)
+    return f"{scope} {{\n{css}}}\n"
 
 
 def page(
@@ -76,10 +91,12 @@ def page(
     preview: bool = False,            # Include preview dialect CSS rules?
     math: bool = True,                # Load KaTeX CSS/JS and `math_js()` for math rendering?
     head: tuple[str, ...] = (),       # Extra verbatim `<style>`, `<script>`, or `<link>` strings for `<head>`
+    hl: HlMode = HlMode.spans,        # Same highlighting mode as the body, or off to omit theme assets
 ) -> str:                             # Complete standalone HTML5 document
     "Wrap an exported HTML `body` fragment in a standalone HTML5 page with dialect CSS, syntax theme CSS, and optional KaTeX and Mermaid scripts."
-    hl = "".join(f"@media (prefers-color-scheme: {m}) {{\n{_fastpylight().theme_css(t, 'pre code')}}}\n" for m, t in (("light", theme), ("dark", dark_theme)))
-    css = dialect_css(preview=preview) + hl
+    css = dialect_css(preview=preview) + "".join(_theme_css(t, hl, f"@media (prefers-color-scheme: {m})")
+        for m,t in (("light", theme), ("dark", dark_theme)))
+    component = f'<script type="module">{fp.component_js()}</script>' if hl == HlMode.api and (fp:=_fastpylight()) else ""
     katex = (f'<link rel="stylesheet" href="{KATEX}/katex.min.css">\n'
         f'<script type="module">import katex from "{KATEX}/katex.mjs";\n{math_js()}</script>') if math else ""
     mermaid = (f'<script type="module">import mermaid from "{MERMAID}";\n'
@@ -93,7 +110,7 @@ def page(
 <title>{escape(title)}</title>
 <style>
 {css}</style>
-{katex}{mermaid}{''.join(head)}
+{component}{katex}{mermaid}{''.join(head)}
 </head>
 <body>
 {body}
@@ -128,7 +145,7 @@ def main(
     browse = out is None and sys.stdout.isatty()
     title,html = _render(file, src, hl, inline=browse and not fragment, stream=sys.stderr, code_wrap=_code_wrap,
         auto_ids=auto_ids, gh_ids=gh_ids, refs=refs, number_headings=number_headings, toc=toc, cite_style=cite_style)
-    res = html if fragment else page(html, title=title, theme=theme, dark_theme=dark_theme, preview=refs != RefsMode.resolve,
+    res = html if fragment else page(html, hl=hl, title=title, theme=theme, dark_theme=dark_theme, preview=refs != RefsMode.resolve,
         head=(f"<style>{PAGE_CSS}</style>",))
     if not browse:
         if out in (None, "-"): sys.stdout.write(res)

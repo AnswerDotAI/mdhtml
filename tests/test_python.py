@@ -854,6 +854,7 @@ def test_table_width_lowering():
 
 
 def test_page_cli(tmp_path):
+    from fastpylight import component_js
     source = '---\ntitle: Contract Alpha\n---\n\n# Terms\n\n```python\nx = 1\n```\n\n```mermaid\ngraph TD\n  A-->B\n```\n'
     path, dest = tmp_path/'contract.md', tmp_path/'contract.html'
     path.write_text(source)
@@ -863,10 +864,14 @@ def test_page_cli(tmp_path):
     assert '<h1 id="terms">Terms</h1>' in html and 'x = 1' in mdhtml2dom(html).to_text()
     assert '<pre class="mermaid">graph TD\n  A--&gt;B\n</pre>' in html
     assert run_cli(['md2html', '--frontmatter'], text=source).stdout == html
+    plain = run_cli(['md2html', '--hl=off'], text=source).stdout
+    assert 'pre code .hl-number' not in plain and '<code class="language-python">x = 1' in plain
     path.write_text(source.replace('Contract Alpha', 'Contract/Alpha'))
-    run_cli(['viewmd', path], env=dict(os.environ, HOME=str(tmp_path), BROWSER='/usr/bin/true'))
+    run_cli(['viewmd', path, '--hl=api'], env=dict(os.environ, HOME=str(tmp_path), BROWSER='/usr/bin/true'))
     preview, = (tmp_path/'.cache/md2html').glob('*.html')
-    assert '<title>Contract/Alpha</title>' in preview.read_text()
+    viewed = preview.read_text()
+    assert '<title>Contract/Alpha</title>' in viewed and 'data-lang="python"' in viewed
+    assert '<hl-code toks=' in viewed and '::highlight(' in viewed and component_js() in viewed
 
 
 def test_view_notebook_frontmatter(tmp_path):

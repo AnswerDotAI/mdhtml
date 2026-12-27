@@ -86,7 +86,6 @@ impl Renderer<'_> {
                     }
                     for body in &item.definitions { self.blocks(body)?; }
                 }
-                self.out.push('\n');
             }
             Block::DefinitionList { items, .. } if items.iter().flat_map(|item| &item.definitions).any(|body| inline_body(body).is_none()) => {
                 self.html_block(block)?;
@@ -112,6 +111,7 @@ impl Renderer<'_> {
             Block::CodeBlock { lang, text, .. } if gfm => fenced_block(lang.as_deref().unwrap_or(""), text, &mut self.out),
             Block::CodeBlock { attrs, lang: None, .. } if !attrs.classes.is_empty() => self.html_block(block)?,
             Block::CodeBlock { attrs, lang: None, text } => fenced_block(&braced(attrs), text, &mut self.out),
+            Block::CodeBlock { attrs, lang: Some(lang), text } if attrs.is_empty() && is_bare_fence_lang(lang) => fenced_block(lang, text, &mut self.out),
             Block::CodeBlock { attrs, lang: Some(lang), text } => {
                 let mut attrs = attrs.clone();
                 attrs.classes.retain(|class| class != lang);
@@ -126,7 +126,10 @@ impl Renderer<'_> {
             Block::Table { attrs, aligns, head, rows, foot, caption, number } => {
                 let Some((header, aligns)) = pipe_table(head, rows, foot, aligns, gfm) else { return self.html_block(block) };
                 self.table(header, rows, &aligns)?;
-                if gfm { if !caption.is_empty() || number.is_some() { self.caption(caption, number)?; } else { self.out.push('\n'); } } else {
+                if gfm {
+                    self.out.push('\n');
+                    self.caption(caption, number)?;
+                } else {
                     if !caption.is_empty() { self.colon_line(caption)?; }
                     self.end_block(attrs);
                 }
@@ -153,7 +156,7 @@ impl Renderer<'_> {
                 write!(self.out, "\\[\n{tex}\n\\]\n").unwrap();
                 self.end_block(attrs);
             }
-            Block::Raw { format, text } if gfm => { if self.options.raw.contains(&format.as_str()) { write!(self.out, "{text}\n\n").unwrap(); } }
+            Block::Raw { format, text } if gfm => { if self.options.raw.contains(&format.as_str()) && !text.is_empty() { self.html(text); } }
             Block::Raw { format, text } => fenced_block(&format!("{{={format}}}"), text, &mut self.out),
             Block::Script { .. } if gfm => {}
             Block::Script { lang, text } => fenced_block(&format!("{{{lang}}}"), text, &mut self.out),
@@ -300,7 +303,6 @@ impl Renderer<'_> {
 
     fn caption(&mut self, caption: &[Inline], number: &Option<AssignedNumber>) -> Result<(), String> {
         if caption.is_empty() && number.is_none() { return Ok(()); }
-        self.out.push('\n');
         if let Some(number) = number { self.text(&number.display); if !caption.is_empty() { self.out.push_str(": "); } }
         self.inlines(caption)?;
         self.out.push_str("\n\n");
@@ -578,6 +580,10 @@ fn braced(attrs: &Attr) -> String { if attrs.is_empty() { String::new() } else {
 /// `attrs` as an attribute list, `{:}` when there are none, for syntax that needs one.
 fn braced_or_marker(attrs: &Attr) -> String { if attrs.is_empty() { "{:}".into() } else { braced(attrs) } }
 
+fn is_bare_fence_lang(lang: &str) -> bool {
+    !lang.is_empty() && !lang.starts_with(['.', '#', '{']) && !lang.chars().any(|c| c.is_whitespace() || matches!(c, '`' | '\\' | '&'))
+}
+
 pub(crate) fn longest_run(text: &str, marker: char) -> usize { text.split(|ch| ch != marker).map(str::len).max().unwrap_or(0) }
 
 pub(crate) fn fenced_div(attrs: &Attr, body: &str, out: &mut String) {
@@ -605,7 +611,7 @@ pub(crate) fn fenced_block(info: &str, text: &str, out: &mut String) {
     let fence = marker.to_string().repeat(longest_run(text, marker).max(2) + 1);
     writeln!(out, "{fence}{info}").unwrap();
     out.push_str(text);
-    if !text.ends_with('\n') { out.push('\n'); }
+    if !text.is_empty() && !text.ends_with('\n') { out.push('\n'); }
     writeln!(out, "{fence}\n").unwrap();
 }
 
