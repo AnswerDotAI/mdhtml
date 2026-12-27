@@ -222,14 +222,12 @@ def test_unnumbered_headings():
 
 
 def test_code_hooks():
-    src = md2mdhtml('```\n%%sql\nSELECT 1\n```\n\n```mermaid\ngraph TD\n```\n')
-    def wrap(html, lang, text):
-        if lang == 'mermaid': return f'<pre class="mermaid">{text}</pre>'
-        return f'<div class="copy-wrap">{html}</div>'
-    h = mdhtml2html(src, code_wrap=wrap,
+    from mdhtml.md2html import code_wrap as wrap
+    src = md2mdhtml('```\n%%sql\nSELECT 1\n```\n\n```mermaid\ngraph TD\n```\n\n```demo\nx\n```')
+    h = mdhtml2html(src, code_wrap=wrap, highlight=lambda text,lang: '<em>x</em>' if lang=='demo' else None,
         hl_lang=lambda text, lang: text.split('\n')[0].removeprefix('%%') if text.startswith('%%') else lang)
     assert 'language-sql' in h and '<span class="hl-keyword">SELECT</span>' in h   # remapped, then highlighted
-    assert '<div class="copy-wrap"><pre>' in h
+    assert 'data-lang="demo"' in h and '<code class="language-demo"><em>x</em></code>' in h
     assert '<pre class="mermaid">graph TD\n</pre>' in h and 'language-mermaid' not in h
 
 def test_hl_lang_alias():

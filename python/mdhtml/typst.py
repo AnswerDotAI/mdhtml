@@ -63,7 +63,7 @@ def _numbering_code(scheme):
     for i, (lvl, _) in enumerate(levels):
         full = lvl if "%2" in lvl else "".join(t for t, _ in levels[:i + 1])
         parts = re.split(r"%(\d)", full)
-        expr = " + ".join(f'numbering("{_SYM[levels[int(p) - 1][1]]}", n.at({int(p) - 1}))' if j % 2 else f'"{p}"'
+        expr = " + ".join(f'numbering("{_SYM[levels[int(p) - 1][1]]}", n.at({int(p) - 1}))' if j % 2 else _str(p)
             for j, p in enumerate(parts) if j % 2 or p) or '""'   # the title level shows nothing
         out.append(f"  {'if' if i == 0 else 'else if'} n.len() == {i + 1} {{ {expr} }}")
     return "\n".join(out) + "\n}\n#set heading(numbering: mdhtml-numbering)"

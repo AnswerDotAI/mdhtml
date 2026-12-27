@@ -83,7 +83,8 @@ See [Notes](#sec-notes).
     assert 'caption: [Remote plot]' in out and any('https://example.com/plot.png' in w for w in out.warnings)
     assert 'CDN plot' in out and '//cdn' not in out and 'image("plot.png")' in out
     assert out.count('stroke: none') == out.count('inset: 10pt') == 1
-    plain = mdhtml2typst(doc)
+    plain = mdhtml2typst(doc, number_headings={'':'decimal', r'Section "A"\%2':'decimal'})
+    assert r'"Section \"A\"\\"' in plain
     assert 'amt' not in plain and 'stroke: none' not in plain and 'inset: 10pt' not in plain
 
 

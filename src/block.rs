@@ -174,13 +174,16 @@ fn draft_inline_table_row(cells: Vec<String>, aligns: &[Align]) -> DraftTableRow
             .map(|(i, content)| DraftTableCell { attrs: Attr::default(), align: aligns.get(i).copied().unwrap_or_default(), content }).collect() }
 }
 
-/// A draft block and its source span. Each pass that reshapes drafts keeps `span.start`/`span.end` covering the block's source lines.
+/// A draft block and its source span. Each pass that reshapes drafts keeps `start`/`end` covering the block's source lines.
 #[derive(Clone)]
-struct Draft { span: BlockSpan, block: DraftBlock }
+struct Draft { start: usize, end: usize, fence: Option<DraftFence>, block: DraftBlock }
+
+#[derive(Clone)]
+struct DraftFence { start: usize, end: Option<usize>, info: Option<String>, info_has_attrs: bool }
 
 impl Draft {
     fn paragraph(text: String, start: usize, end: usize) -> Self {
-        Draft { span: BlockSpan::plain("paragraph", start, end), block: DraftBlock::Paragraph { attrs: Attr::default(), text } }
+        Draft { start, end, fence: None, block: DraftBlock::Paragraph { attrs: Attr::default(), text } }
     }
 }
 #[derive(Clone)]
@@ -251,7 +254,7 @@ fn finalize_spanned(blocks: Vec<Draft>, ctx: &InlineContext<'_>, mut ranges: Opt
         match draft.block {
             DraftBlock::HtmlContainer { children } => out.extend(finalize_spanned(children, ctx, ranges.as_deref_mut())),
             block => {
-                if let Some(ranges) = &mut ranges { ranges.push(draft.span.start..draft.span.end); }
+                if let Some(ranges) = &mut ranges { ranges.push(draft.start..draft.end); }
                 out.push(finalize_block(block, ctx));
             }
         }
@@ -386,17 +389,43 @@ impl<'a> Parser<'a> {
 fn draft_spans(blocks: Vec<Draft>, depth: usize, out: &mut Vec<BlockSpan>, ctx: &InlineContext<'_>, level: TraceLevel, recurse: bool) {
     let details = level >= TraceLevel::Blocks;
     for draft in blocks {
-        let mut span = draft.span;
+        let kind = match &draft.block {
+            DraftBlock::Paragraph { .. } => "paragraph", DraftBlock::Heading { .. } => "heading", DraftBlock::BlockQuote { .. } => "block_quote",
+            DraftBlock::List { .. } => "list", DraftBlock::DefinitionList { .. } => "definition_list",
+            DraftBlock::CodeBlock { .. } | DraftBlock::Script { .. } => "code_block", DraftBlock::Html { .. } => "html_block",
+            DraftBlock::ThematicBreak { .. } => "thematic_break", DraftBlock::Table { .. } => "table", DraftBlock::Div { .. } => "div",
+            DraftBlock::Math { .. } => "math_block", DraftBlock::Raw { .. } => "raw_block", DraftBlock::TemplateToken(_) => "template_token",
+            DraftBlock::Footnote { .. } => "footnote_def", DraftBlock::HtmlContainer { .. } => "html_container"
+        };
+        let mut span = BlockSpan::plain(kind, draft.start, draft.end);
         span.depth = depth;
+        if let DraftBlock::Heading { level, .. } = draft.block { span.level = Some(level); }
         if !details {
             out.push(span);
             if recurse { for children in draft.block.into_children() { draft_spans(children, depth + 1, out, ctx, level, recurse); } }
             continue;
         }
+        if let Some(fence) = draft.fence {
+            span.fence_start = Some(fence.start);
+            span.fence_end = fence.end;
+            span.info = fence.info;
+            span.info_has_attrs = fence.info_has_attrs;
+        }
         let mut block = draft.block;
         span.attrs = block.attrs_mut().map(mem::take);
         span.id = span.attrs.as_ref().and_then(|attrs| attrs.id.clone());
         match &mut block {
+            DraftBlock::Heading { text, .. } | DraftBlock::Raw { text, .. } => span.text = Some(mem::take(text)),
+            DraftBlock::Math { tex, .. } => span.text = Some(mem::take(tex)),
+            DraftBlock::CodeBlock { lang, text, .. } => {
+                span.lang = lang.take();
+                span.text = Some(mem::take(text));
+            }
+            DraftBlock::Script { lang, text } => {
+                span.lang = Some(mem::take(lang));
+                span.text = Some(mem::take(text));
+            }
+            DraftBlock::Table { caption, .. } => span.caption = caption.take(),
             DraftBlock::Paragraph { text, .. } if ctx.options.implicit_figures && text.starts_with("![") => {
                 // Trace-only probing owns its notes; document finalization parses independently.
                 let attrs = span.attrs.take().unwrap_or_default();
@@ -416,7 +445,6 @@ fn draft_spans(blocks: Vec<Draft>, depth: usize, out: &mut Vec<BlockSpan>, ctx: 
                 }
             }
             DraftBlock::TemplateToken(t) => {
-                span.kind = "template_token";
                 span.syntax = Some(mem::take(&mut t.syntax));
                 span.body = Some(mem::take(&mut t.body));
                 span.token_kind = Some(t.kind);
@@ -427,7 +455,7 @@ fn draft_spans(blocks: Vec<Draft>, depth: usize, out: &mut Vec<BlockSpan>, ctx: 
                 if let Some(attrs) = &span.attrs && let Some(panel) = Panel::from_attrs(attrs).map(|p| crate::render::panel_attrs(&p)) {
                     span.kind = "panel";
                     span.panel = Some(panel);
-                    span.panel_title = children.first().filter(|c| matches!(c.block, DraftBlock::Heading { .. })).map(|c| c.span.start);
+                    span.panel_title = children.first().filter(|c| matches!(c.block, DraftBlock::Heading { .. })).map(|c| c.start);
                 }
             }
             _ => {}
@@ -446,10 +474,7 @@ fn draft_spans(blocks: Vec<Draft>, depth: usize, out: &mut Vec<BlockSpan>, ctx: 
 fn take_footnotes(blocks: &mut Vec<Draft>, out: &mut Vec<DraftFootnote>) {
     for mut draft in mem::take(blocks) {
         for children in draft.block.children_mut() { take_footnotes(children, out); }
-        match draft.block {
-            DraftBlock::Footnote { label, children } => out.push(DraftFootnote { label, blocks: children }),
-            block => blocks.push(Draft { span: draft.span, block }),
-        }
+        if let DraftBlock::Footnote { label, children } = draft.block { out.push(DraftFootnote { label, blocks: children }); } else { blocks.push(draft); }
     }
 }
 
@@ -485,25 +510,13 @@ impl BlockSpan {
 }
 
 /// A glued `: caption` line for the table it directly follows: one colon (not a fenced-div `:::`), then whitespace, then non-empty caption text.
-fn table_caption_line(line: &str) -> Option<String> {
-    let rest = line.trim_start().strip_prefix(':')?;
-    if rest.starts_with(':') || !rest.starts_with(char::is_whitespace) { return None; }
-    let cap = rest.trim();
-    (!cap.is_empty()).then(|| cap.to_string())
+fn table_caption_line(line: &str) -> Option<&str> {
+    let (byte, _) = def_marker_rest(line)?;
+    let cap = line[byte..].trim();
+    (!cap.is_empty()).then_some(cap)
 }
 
 fn is_sep_line(line: &str) -> bool { let t = line.trim(); t.is_empty() || t == "^" }
-
-fn span_kind(kind: &BuildKind) -> &'static str {
-    match kind {
-        BuildKind::Root | BuildKind::Paragraph { .. } => "paragraph", BuildKind::BlockQuote => "block_quote",
-        BuildKind::List { .. } | BuildKind::ListItem { .. } => "list", BuildKind::Footnote { .. } => "footnote_def",
-        BuildKind::DefinitionList { .. } => "definition_list", BuildKind::Div { .. } => "div", BuildKind::HtmlContainer { .. } => "html_container",
-        BuildKind::FencedCode { .. } | BuildKind::IndentedCode { .. } => "code_block", BuildKind::Math { .. } => "math_block",
-        BuildKind::Heading { .. } => "heading", BuildKind::ThematicBreak => "thematic_break", BuildKind::HtmlBlock { .. } => "html_block",
-        BuildKind::Table { .. } => "table"
-    }
-}
 
 pub fn parse_block_spans(src: &str, options: &Options) -> Vec<BlockSpan> {
     parse_source(src, options, TraceLevel::Blocks, if options.nested_spans { SpanMode::All } else { SpanMode::TopLevel }).trace.spans
@@ -513,37 +526,44 @@ pub(crate) fn parse_block_boundaries(src: &str, options: &Options) -> Vec<BlockS
     parse_source(src, options, TraceLevel::Boundaries, if options.nested_spans { SpanMode::All } else { SpanMode::TopLevel }).trace.spans
 }
 
+fn merge_def_lists(drafts: Vec<Draft>, contiguous: bool) -> Vec<Draft> {
+    let mut out: Vec<Draft> = Vec::with_capacity(drafts.len());
+    for mut draft in drafts {
+        if let DraftBlock::DefinitionList { attrs, items } = &mut draft.block
+            && let Some(Draft { end, block: DraftBlock::DefinitionList { attrs: last_attrs, items: last_items }, .. }) = out.last_mut()
+            && if contiguous { *end == draft.start } else { last_attrs == attrs } {
+                last_items.append(items);
+                *end = draft.end;
+                continue;
+            }
+        out.push(draft);
+    }
+    out
+}
+
 /// Bind each attribute line to the block it touches, above it first and then below, and join neighbouring definition lists. A line that touches neither stays a paragraph.
 fn bind_ials(drafts: Vec<Draft>, trace: &mut Trace) -> Vec<Draft> {
-    let mut blocks: Vec<Draft> = Vec::with_capacity(drafts.len());
-    let mut drafts = drafts.into_iter().peekable();
+    let merged = merge_def_lists(drafts, true);
+    let mut blocks: Vec<Draft> = Vec::with_capacity(merged.len());
+    let mut drafts = merged.into_iter().peekable();
     while let Some(draft) = drafts.next() {
         let DraftBlock::Paragraph { attrs, text } = &draft.block else { blocks.push(draft); continue; };
         let Some(line) = parse_attr_line(text) else { blocks.push(draft); continue; };
         // Any attribute lines above this one have already bound to it.
         let mut attrs = attrs.clone();
         attrs.merge(&line);
-        let target = if let Some(previous) = blocks.last_mut() && previous.span.end == draft.span.start && previous.block.attrs_mut().is_some() {
+        let target = if let Some(previous) = blocks.last_mut() && previous.end == draft.start && previous.block.attrs_mut().is_some() {
             Some(previous)
-        } else if let Some(next) = drafts.peek_mut() && next.span.start == draft.span.end && next.block.attrs_mut().is_some() { Some(next) }
+        } else if let Some(next) = drafts.peek_mut() && next.start == draft.end && next.block.attrs_mut().is_some() { Some(next) }
         else { None };
         if let Some(target) = target {
             target.block.attrs_mut().unwrap().merge(&attrs);
-            target.span.start = target.span.start.min(draft.span.start);
-            target.span.end = target.span.end.max(draft.span.end);
-            for line in draft.span.start..draft.span.end { trace.line_syntax(line, SyntaxScope::Attr); }
+            target.start = target.start.min(draft.start);
+            target.end = target.end.max(draft.end);
+            for line in draft.start..draft.end { trace.line_syntax(line, SyntaxScope::Attr); }
         } else { blocks.push(draft); }
     }
-    for mut draft in mem::take(&mut blocks) {
-        if let DraftBlock::DefinitionList { attrs, items } = &mut draft.block
-            && let Some(Draft { span, block: DraftBlock::DefinitionList { attrs: last_attrs, items: last_items } }) = blocks.last_mut() && last_attrs == attrs {
-                last_items.append(items);
-                span.end = draft.span.end;
-                continue;
-            }
-        blocks.push(draft);
-    }
-    blocks
+    merge_def_lists(blocks, false)
 }
 
 /// A resumable numbered-list chain within one block sequence: the last item number, the latest segment's position, the section level when the chain opened, and whether the chain spans more than one segment.
@@ -589,10 +609,7 @@ fn enforce_ordered_lists(blocks: &mut Vec<Draft>) {
     any_revert |= end_chain(chain.take(), blocks, &mut revert);
     if !any_revert { return; }
     for (i, draft) in mem::take(blocks).into_iter().enumerate() {
-        match draft.block {
-            DraftBlock::List { items, tight, .. } if revert[i] => blocks.extend(revert_list(items, tight)),
-            block => blocks.push(Draft { span: draft.span, block }),
-        }
+        if revert[i] && let DraftBlock::List { items, tight, .. } = draft.block { blocks.extend(revert_list(items, tight)); } else { blocks.push(draft); }
     }
 }
 
@@ -611,11 +628,11 @@ fn revert_list(items: Vec<DraftListItem>, tight: bool) -> Vec<Draft> {
 fn merge_adjacent_paragraphs(blocks: &mut Vec<Draft>) {
     for draft in mem::take(blocks) {
         if let DraftBlock::Paragraph { attrs, text } = &draft.block
-            && let Some(Draft { span, block: DraftBlock::Paragraph { attrs: prev_attrs, text: prev } }) = blocks.last_mut() {
+            && let Some(Draft { end, block: DraftBlock::Paragraph { attrs: prev_attrs, text: prev }, .. }) = blocks.last_mut() {
                 prev.push('\n');
                 prev.push_str(text);
                 prev_attrs.merge(attrs);
-                span.end = draft.span.end;
+                *end = draft.end;
                 continue;
             }
         blocks.push(draft);
@@ -626,10 +643,10 @@ fn merge_adjacent_paragraphs(blocks: &mut Vec<Draft>) {
 fn revert_item(item: DraftListItem) -> Vec<Draft> {
     let mut blocks = item.blocks.into_iter().peekable();
     let mut out = Vec::new();
-    if let Some(Draft { span, block: DraftBlock::Paragraph { attrs, text } }) =
-        blocks.next_if(|d| d.span.start == item.line && matches!(d.block, DraftBlock::Paragraph { .. })) {
+    if let Some(Draft { start, end, fence, block: DraftBlock::Paragraph { attrs, text } }) =
+        blocks.next_if(|d| d.start == item.line && matches!(d.block, DraftBlock::Paragraph { .. })) {
             let text = match text.split_once('\n') { Some((_, rest)) => format!("{}\n{}", item.raw_first, rest), None => item.raw_first };
-            out.push(Draft { span, block: DraftBlock::Paragraph { attrs, text } });
+            out.push(Draft { start, end, fence, block: DraftBlock::Paragraph { attrs, text } });
         } else { out.push(Draft::paragraph(item.raw_first, item.line, item.line + 1)); }
     out.extend(blocks);
     out
@@ -642,6 +659,25 @@ struct ContainerBuilder<'a> {
 }
 
 struct BuildNode { kind: BuildKind, children: Vec<usize>, start_line: usize }
+
+#[derive(Clone, Copy)]
+enum Strip { Quote, Indent(usize) }
+
+impl Strip {
+    fn apply(self, content: &mut String) -> bool {
+        match self {
+            Strip::Quote => quoted(content).map(|inner| *content = inner).is_some(), Strip::Indent(_) if content.trim().is_empty() => { content.clear(); true }
+            Strip::Indent(width) if indent(content) >= width => { *content = strip_indent(content, width); true } Strip::Indent(_) => false
+        }
+    }
+}
+
+fn is_blank_in(strips: &[Strip], line: &str) -> bool {
+    if strips.is_empty() { return line.trim().is_empty(); }
+    let mut content = line.to_string();
+    for &strip in strips { if !strip.apply(&mut content) { break; } }
+    content.trim().is_empty()
+}
 
 enum BuildKind {
     HtmlContainer {
@@ -709,8 +745,8 @@ impl<'a> ContainerBuilder<'a> {
         self.note_content(line, &content);
         if self.feed_open_fenced_code(&content) || self.feed_open_math(&content) || self.feed_closing_div(&content) || self.feed_open_html_block(&content)
             || self.feed_closing_html_container(&content) || self.feed_open_indented_code(&content, next_nonblank) { return true; }
-        if self.close_finished_list(&content, next_nonblank) && self.at_root_after_complete_block() && !self.leaf_open { return false; }
-        if self.at_root_after_complete_block() && !self.leaf_open && !self.can_continue_definition_term(&content) { return false; }
+        self.close_finished_list(&content, next_nonblank);
+        if self.at_root_after_complete_block() && !self.leaf_open { return false; }
         if content.trim().is_empty() {
             if self.stack.len() == 1 { return false; }
             if self.current_is_list() { return true; }
@@ -728,15 +764,11 @@ impl<'a> ContainerBuilder<'a> {
 
     /// Strip the syntax of container `idx` from the front of `content`. False when the line isn't inside that container.
     fn enter(&self, idx: usize, content: &mut String) -> bool {
-        let width = match &self.nodes[idx].kind {
-            BuildKind::BlockQuote => return quoted(content).map(|inner| *content = inner).is_some(),
-            BuildKind::List { .. } | BuildKind::Div { .. } | BuildKind::HtmlContainer { .. } => return true,
-            BuildKind::ListItem { content_indent, .. } => *content_indent, BuildKind::Footnote { .. } => 4, _ => return false
-        };
-        if content.trim().is_empty() { content.clear(); }
-        else if indent(content) >= width { *content = strip_indent(content, width); }
-        else { return false; }
-        true
+        match &self.nodes[idx].kind {
+            BuildKind::BlockQuote => Strip::Quote.apply(content), BuildKind::List { .. } | BuildKind::Div { .. } | BuildKind::HtmlContainer { .. } => true,
+            BuildKind::ListItem { content_indent, .. } => Strip::Indent(*content_indent).apply(content),
+            BuildKind::Footnote { .. } => Strip::Indent(4).apply(content), _ => false
+        }
     }
 
     /// Close the containers that don't hold this line, and strip the syntax of those that do.
@@ -757,18 +789,17 @@ impl<'a> ContainerBuilder<'a> {
         containers.iter().all(|&idx| self.enter(idx, &mut content)).then_some(content)
     }
 
-    fn close_finished_list(&mut self, content: &str, next_nonblank: Option<&str>) -> bool {
-        let Some((&idx, outer)) = self.stack.split_last() else { return false };
-        let BuildKind::List { .. } = self.nodes[idx].kind else { return false };
+    fn close_finished_list(&mut self, content: &str, next_nonblank: Option<&str>) {
+        let Some((&idx, outer)) = self.stack.split_last() else { return };
+        let BuildKind::List { .. } = self.nodes[idx].kind else { return };
         let continues = |line: &str| list_marker(line).is_some_and(|marker| self.list_matches(idx, marker));
         if content.trim().is_empty() && next_nonblank.and_then(|next| self.content_in(&outer[1..], next)).is_some_and(|next| continues(&next)) {
             self.pending_blank_items = self.nodes[idx].children.last().copied().into_iter().collect();
-            return false;
+            return;
         }
-        if !thematic_line(content) && continues(content) { return false; }
+        if !thematic_line(content) && continues(content) { return; }
         self.stack.pop();
         self.refresh_leaf_open();
-        true
     }
 
     fn open_starters(&mut self, content: &mut String) -> bool {
@@ -878,7 +909,7 @@ impl<'a> ContainerBuilder<'a> {
         let templates = &self.options.templates;
         let Some(BuildKind::Table { attrs, aligns, rows, trim_leading_body_pipe, caption, .. }) = self.open_leaf() else { return false };
         if caption.is_none() && let Some(cap) = table_caption_line(line) {
-            let (text, cattrs) = strip_trailing_attr(&cap);
+            let (text, cattrs) = strip_trailing_attr(cap);
             attrs.merge(&cattrs);
             *caption = Some(text);
             self.note_marker(line, 1, SyntaxScope::Punct);
@@ -1161,10 +1192,6 @@ impl<'a> ContainerBuilder<'a> {
 
     fn current_is_list(&self) -> bool { self.stack.last().is_some_and(|&idx| matches!(self.nodes[idx].kind, BuildKind::List { .. })) }
 
-    fn can_continue_definition_term(&self, content: &str) -> bool {
-        def_marker(content).is_some() && self.last_child().is_some_and(|idx| matches!(self.nodes[idx].kind, BuildKind::Paragraph { .. }))
-    }
-
     fn item_has_content(&self, idx: usize) -> bool {
         self.nodes[idx].children.iter().any(|child| match &self.nodes[*child].kind {
             BuildKind::Paragraph { lines, .. } => lines.iter().any(|line| !line.trim().is_empty()), BuildKind::IndentedCode { text } => !text.is_empty(),
@@ -1181,7 +1208,7 @@ impl<'a> ContainerBuilder<'a> {
 
     fn can_nest(&self) -> bool { self.stack.len() <= self.options.max_block_depth }
 
-    fn finish(mut self, parser: &mut Parser<'_>, end: usize) -> Vec<Draft> { self.finish_children(0, "", end, parser) }
+    fn finish(mut self, parser: &mut Parser<'_>, end: usize) -> Vec<Draft> { self.finish_children(0, None, end, &mut Vec::new(), parser) }
 
     /// Sanitize one raw HTML chunk when building a semantic document (`Warnings` level); trace-only parses never consume the sanitized HTML or warnings.
     fn sanitize_raw(raw: String, start_line: usize, parser: &mut Parser<'_>) -> String {
@@ -1198,18 +1225,22 @@ impl<'a> ContainerBuilder<'a> {
         children.into_iter().zip(ends).collect()
     }
 
-    /// Drafts for the children of node `idx`, whose lines start with `prefix` and whose content ends at line `end`. Each span runs from the child's start to the next sibling's (or `end`), cut after a closing fence or `</tag>` line and back over blank lines.
-    fn finish_children(&mut self, idx: usize, prefix: &str, end: usize, parser: &mut Parser<'_>) -> Vec<Draft> {
+    /// Drafts for the children of node `idx`, whose lines strip `strip` and whose content ends at line `end`. Each span runs from the child's start to the next sibling's (or `end`), cut after a closing fence or `</tag>` line and back over blank lines.
+    fn finish_children(&mut self, idx: usize, strip: Option<Strip>, end: usize, strips: &mut Vec<Strip>, parser: &mut Parser<'_>) -> Vec<Draft> {
         let outer = parser.trace.prefix.len();
-        parser.trace.prefix.push_str(prefix);
+        if let Some(strip) = strip {
+            strips.push(strip);
+            match strip { Strip::Quote => parser.trace.prefix.push_str("> "), Strip::Indent(n) => { for _ in 0..n { parser.trace.prefix.push(' '); } } }
+        }
         let mut out = Vec::new();
         for (child, mut end) in self.take_children(idx, end) {
             let node = &self.nodes[child];
             let close = match &node.kind { BuildKind::Div { close_line, .. } | BuildKind::HtmlContainer { close_line, .. } => *close_line, _ => None };
             if let Some(line) = close { end = end.min(line + 1); }
-            let blanks = (node.start_line..end).rev().take_while(|&line| parser.source.line(line).trim().is_empty()).count();
-            if let Some(draft) = self.finish_node(child, end, end - blanks, parser) { out.push(draft); }
+            let blanks = (node.start_line..end).rev().take_while(|&line| is_blank_in(strips, parser.source.line(line))).count();
+            if let Some(draft) = self.finish_node(child, end - blanks, strips, parser) { out.push(draft); }
         }
+        if strip.is_some() { strips.pop(); }
         parser.trace.prefix.truncate(outer);
         // The document's own blocks come from several builders, so `parse_blocks` enforces and binds them together.
         if idx == 0 { out } else { enforce_ordered_lists(&mut out); bind_ials(out, &mut parser.trace) }
@@ -1218,14 +1249,16 @@ impl<'a> ContainerBuilder<'a> {
     fn take_kind(&mut self, idx: usize) -> BuildKind { mem::replace(&mut self.nodes[idx].kind, BuildKind::Root) }
 
     /// The draft for node `idx`, whose content ends at line `end`. A paragraph holding only link reference definitions has none.
-    fn finish_node(&mut self, idx: usize, end: usize, span_end: usize, parser: &mut Parser<'_>) -> Option<Draft> {
+    fn finish_node(&mut self, idx: usize, end: usize, strips: &mut Vec<Strip>, parser: &mut Parser<'_>) -> Option<Draft> {
         let start = self.nodes[idx].start_line;
         let kind = self.take_kind(idx);
         let details = parser.trace.level >= TraceLevel::Blocks && parser.trace.span_mode != SpanMode::None;
-        let mut span = BlockSpan::plain(span_kind(&kind), start, span_end);
+        let mut fence = None;
         let block = match kind {
             BuildKind::Root | BuildKind::ListItem { .. } => unreachable!("`finish` takes the root and the List arm takes its items"),
-            BuildKind::BlockQuote => DraftBlock::BlockQuote { attrs: Attr::default(), children: self.finish_children(idx, "> ", end, parser) },
+            BuildKind::BlockQuote => {
+                DraftBlock::BlockQuote { attrs: Attr::default(), children: self.finish_children(idx, Some(Strip::Quote), end, strips, parser) }
+            }
             BuildKind::List { ordered, start, .. } => {
                 let mut tight = true;
                 let mut items = Vec::new();
@@ -1234,77 +1267,51 @@ impl<'a> ContainerBuilder<'a> {
                     let BuildKind::ListItem { attrs, checked, content_indent, loose, num, raw_first } = self.take_kind(item) else { continue };
                     tight &= !loose;
                     items.push(DraftListItem { attrs, checked, num, raw_first, line,
-                        blocks: self.finish_children(item, &" ".repeat(content_indent), end, parser) });
+                        blocks: self.finish_children(item, Some(Strip::Indent(content_indent)), end, strips, parser) });
                 }
                 if tight { for item in &mut items { merge_adjacent_paragraphs(&mut item.blocks); } }
                 DraftBlock::List { attrs: Attr::default(), ordered, start, tight, items }
             }
             BuildKind::Footnote { label } => {
                 parser.footnote_defs.insert(label.clone());
-                DraftBlock::Footnote { label, children: self.finish_children(idx, "    ", end, parser) }
+                DraftBlock::Footnote { label, children: self.finish_children(idx, Some(Strip::Indent(4)), end, strips, parser) }
             }
             BuildKind::DefinitionList { item } => {
                 parser.trace.region(RegionKind::ProseLines, start, end);
                 DraftBlock::DefinitionList { attrs: Attr::default(), items: vec![item] }
             }
-            BuildKind::HtmlContainer { .. } => DraftBlock::HtmlContainer { children: self.finish_children(idx, "", end, parser) },
+            BuildKind::HtmlContainer { .. } => DraftBlock::HtmlContainer { children: self.finish_children(idx, None, end, strips, parser) },
             BuildKind::Div { attrs, close_line, .. } => {
-                if details {
-                    span.fence_start = Some(start);
-                    span.fence_end = close_line;
-                }
-                DraftBlock::Div { attrs, children: self.finish_children(idx, "", close_line.unwrap_or(end), parser) }
+                if details { fence = Some(DraftFence { start, end: close_line, info: None, info_has_attrs: false }); }
+                DraftBlock::Div { attrs, children: self.finish_children(idx, None, close_line.unwrap_or(end), strips, parser) }
             }
             BuildKind::FencedCode { info, text, .. } => {
                 let trimmed = info.trim();
-                if details {
-                    span.fence_start = Some(start);
-                    span.info = Some(trimmed.to_string());
-                    span.text = Some(text.clone());
-                }
-                if let Some((name, n)) = raw_attr(trimmed) && n == trimmed.len() {
-                    span.kind = "raw_block";
-                    DraftBlock::Raw { format: name.to_string(), text }
-                } else if let Some(lang) = script_fence_lang(trimmed) {
-                    if details { span.lang = Some(lang.to_string()); }
-                    DraftBlock::Script { lang: lang.to_string(), text }
-                } else {
-                    let (lang, attrs, has_attrs) = parse_fence_info(&info);
-                    if details {
-                        span.info_has_attrs = has_attrs;
-                        span.lang = lang.clone();
-                    }
-                    DraftBlock::CodeBlock { attrs, lang, text }
-                }
+                let (block, info_has_attrs) = if let Some((name, n)) = raw_attr(trimmed) && n == trimmed.len() {
+                    (DraftBlock::Raw { format: name.to_string(), text }, false)
+                } else if let Some(lang) = script_fence_lang(trimmed) { (DraftBlock::Script { lang: lang.to_string(), text }, false) }
+                else { let (lang, attrs, has_attrs) = parse_fence_info(&info); (DraftBlock::CodeBlock { attrs, lang, text }, has_attrs) };
+                if details { fence = Some(DraftFence { start, end: None, info: Some(trimmed.to_string()), info_has_attrs }); }
+                block
             }
-            BuildKind::Math { tex, attrs, .. } => {
-                let tex = tex.trim_end().to_string();
-                if details { span.text = Some(tex.clone()); }
-                DraftBlock::Math { attrs, tex }
-            }
+            BuildKind::Math { tex, attrs, .. } => DraftBlock::Math { attrs, tex: tex.trim_end().to_string() },
             BuildKind::Paragraph { lines } => finish_paragraph(&lines, start, parser)?,
             BuildKind::Heading { level, attrs, text } => {
-                span.level = Some(level);
-                if details { span.text = Some(text.clone()); }
                 parser.trace.region(RegionKind::ProseLines, start, start + 1);
                 DraftBlock::Heading { level, attrs, text }
             }
             BuildKind::ThematicBreak => DraftBlock::ThematicBreak { attrs: Attr::default() },
-            BuildKind::IndentedCode { text } => {
-                if details { span.text = Some(text.clone()); }
-                DraftBlock::CodeBlock { attrs: Attr::default(), lang: None, text }
-            }
+            BuildKind::IndentedCode { text } => DraftBlock::CodeBlock { attrs: Attr::default(), lang: None, text },
             BuildKind::HtmlBlock { raw, .. } => {
                 parser.trace.region(RegionKind::Html, start, end);
                 DraftBlock::Html { raw: Self::sanitize_raw(raw, start, parser) }
             }
             BuildKind::Table { attrs, aligns, head, rows, caption, .. } => {
-                if details { span.caption = caption.clone(); }
                 parser.trace.region(RegionKind::ProseCells, start, end);
                 DraftBlock::Table { attrs, aligns, head, rows, caption }
             }
         };
-        Some(Draft { span, block })
+        Some(Draft { start, end, fence, block })
     }
 }
 
@@ -1770,13 +1777,14 @@ fn prepare_list_item(first: &mut String) -> (Attr, Option<bool>) {
     (attrs, checked)
 }
 
-fn def_marker(line: &str) -> Option<String> {
-    if indent(line) > 3 { return None; }
-    let t = line.trim_start();
-    let mut chars = t.chars();
-    let ch = chars.next()?;
-    if ch == ':' && chars.next().map(|c| c.is_whitespace()).unwrap_or(false) { Some(strip_indent(&t[1..], 3)) } else { None }
+fn def_marker_rest(line: &str) -> Option<(usize, usize)> {
+    let first = Line::new(line).first_nonspace();
+    if first.blank || first.column > 3 { return None; }
+    let rest = line[first.byte..].strip_prefix(':')?;
+    matches!(rest.as_bytes().first(), Some(b' ' | b'\t')).then_some((first.byte + 1, first.column + 1))
 }
+
+fn def_marker(line: &str) -> Option<String> { let (byte, col) = def_marker_rest(line)?; Some(Line::new(line).strip_from(byte, col, col + 3)) }
 
 fn split_table_row(line: &str) -> Option<Vec<String>> { if !line.contains('|') { return None; } Some(split_table_cells(line)) }
 
@@ -1827,7 +1835,7 @@ fn parse_table_separator(line: &str) -> Option<(Vec<Align>, Attr)> {
     Some((aligns, attrs))
 }
 
-pub(crate) fn paragraph_interrupts(line: &str) -> bool { starts_block(line) || list_interrupts_paragraph(line) || def_marker(line).is_some() }
+pub(crate) fn paragraph_interrupts(line: &str) -> bool { starts_block(line) || list_interrupts_paragraph(line) || def_marker_rest(line).is_some() }
 
 fn list_interrupts_paragraph(line: &str) -> bool {
     let Some(marker) = list_marker(line) else { return false };

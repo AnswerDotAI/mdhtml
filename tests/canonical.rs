@@ -294,7 +294,7 @@ fn chooses_fence_longer_than_payload() {
         blocks: vec![mdhtml::Block::CodeBlock { attrs: mdhtml::Attr::default(), lang: Some("rs".into()), text: "let x = ```;\n".into() }],
         ..mdhtml::Document::default() };
     let markdown = render_md(&doc);
-    assert!(markdown.starts_with("````{.rs}\n"), "{markdown}");
+    assert!(markdown.starts_with("````rs\n"), "{markdown}");
 }
 
 #[cfg(feature = "dom")]
@@ -437,4 +437,35 @@ fn table_columns_frontmatter_deflist_and_fence_spans() {
     let spans = mdhtml::block_spans("```{=html}\n<p>x</p>\n```\n\n```{python}\nx = 1\n```\n", &options);
     assert_eq!((spans[0].kind, spans[0].info.as_deref(), spans[0].lang.as_deref()), ("raw_block", Some("{=html}"), None));
     assert_eq!((spans[1].kind, spans[1].info.as_deref(), spans[1].lang.as_deref()), ("code_block", Some("{python}"), Some("python")));
+}
+
+#[test]
+fn def_markers_container_blanks_and_canonical_fences() {
+    let options = Options::default();
+    assert_eq!(mdhtml::md2mdhtml("Term\n:\tdef\n", &options), "<dl>\n<dt>Term</dt>\n<dd>def</dd>\n</dl>\n");
+    assert_eq!(mdhtml::md2mdhtml("Term\n:\u{00A0}def\n", &options), "<p>Term\n:\u{00A0}def</p>\n");
+    assert!(!mdhtml::md2mdhtml("| a |\n|---|\n| 1 |\n    : indented\n", &options).contains("<caption>"));
+    assert_eq!(
+        mdhtml::md2mdhtml("T1\n: d1\nT2\n: d2\n{: .foo}\n", &options), "<dl class=\"foo\">\n<dt>T1</dt>\n<dd>d1</dd>\n<dt>T2</dt>\n<dd>d2</dd>\n</dl>\n"
+    );
+    assert_eq!(
+        mdhtml::md2mdhtml("T1\n: d1\n\nT2\n: d2\n{: .a}\n", &options),
+        "<dl>\n<dt>T1</dt>\n<dd>d1</dd>\n</dl>\n<dl class=\"a\">\n<dt>T2</dt>\n<dd>d2</dd>\n</dl>\n",
+    );
+
+    assert_eq!(mdhtml::md2mdhtml("> para\n>\n> {: .cls}\n", &options), "<blockquote>\n<p>para</p>\n<p>{: .cls}</p>\n</blockquote>\n");
+    let nested = Options { nested_spans: true, ..Options::default() };
+    let nested_list = mdhtml::block_spans("- > # H\n  >\n  > body\n", &nested);
+    assert_eq!((nested_list[2].kind, nested_list[2].start, nested_list[2].end), ("heading", 0, 1));
+
+    let gfm_opts = mdhtml::write_md::MarkdownOptions { gfm: true, raw: &["html"], ..Default::default() };
+    for src in ["T1\n: d1\nT2\n: d2\n\nNext\n", "![cap](a.png)\n\nNext\n", "```{=html}\n<div>hi</div>\n```\n\nNext\n", "```{=html}\n```\n\nNext\n"] {
+        let doc = parse(src, &Options { implicit_figures: true, ..Options::default() });
+        let gfm = mdhtml::write_md::export_markdown(&doc, &gfm_opts).unwrap();
+        assert!(!gfm.contains("\n\n\n"), "{src:?} -> {gfm:?}");
+    }
+
+    let empty = parse("```py\n```\n", &options);
+    assert_eq!(render_md(&empty), "```py\n```\n\n");
+    assert_eq!(parse(&render_md(&empty), &options).blocks, empty.blocks);
 }

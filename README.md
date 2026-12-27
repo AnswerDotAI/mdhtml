@@ -575,11 +575,11 @@ The optional [fastpylight](https://github.com/AnswerDotAI/fastpylight) package h
 - `hl='api'` wraps the block in `<hl-code>` for the CSS Custom Highlight API.
 - `hl=None` leaves code untouched.
 
-Without fastpylight, code blocks render as plain text and produce a warning. Fences labelled `md` or `markdown` always use mdhtml's own highlighter without an extra dependency.
+`hl_lang(text, lang)` can correct the language before highlighting, such as `sql` for a block starting with `%%sql`. With highlighting enabled, mdhtml highlights `md` and `markdown` itself. For other labelled blocks, supply `highlight(text, lang)` to return HTML for the contents of `<code>`. Return `None` to use fastpylight instead. Without either highlighter the block stays plain and the exporter issues a warning.
 
 Rust callers can supply `HtmlExportOptions.hl_fn`. This hook takes `(code, lang, mode)` and returns highlighted markup.
 
-Two hooks customize individual blocks. `hl_lang(text, lang)` can return a corrected language before highlighting, such as `sql` for a block starting with `%%sql`. `code_wrap(html, lang, text)` can replace the finished markup, for example with a copy-button wrapper or a Mermaid `pre`.
+`code_wrap(html, lang, text)` can replace the finished block. For example, `mdhtml.md2html.code_wrap` adds a copy button or renders a Mermaid diagram in place.
 
 #### Other export options
 
@@ -592,7 +592,7 @@ Two hooks customize individual blocks. `hl_lang(text, lang)` can return a correc
 
 #### Styles and scripts
 
-`mdhtml2html` emits no styles or scripts. Supply the assets required by the features you use:
+`mdhtml2html` emits no styles or scripts. Pass the same `hl` mode to `mdhtml.md2html.page` for matching assets, or supply your own:
 
 - Spans-mode code colors: `fastpylight.theme_css(theme, "pre code", "hl-")`.
 - Highlight-API code colors: `fastpylight.theme_css(theme)` plus the `<hl-code>` component from `fastpylight.component_js()`.

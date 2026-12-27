@@ -14,11 +14,10 @@ from aidialog.ipynb import read_ipynb
 from fastcore.nbio import nb_frontmatter
 
 from . import DASHES, replacements, md2mdhtml
-from .export import _fastpylight
 from .mustache import MUSTACHE, mustache_pill
 from .fill import instantiate, instantiate_nb
 from ._cli import parse_args, read_src
-from .md2html import ANSWERUI_CSS, _browse, _render, HlMode, NumMode, RefsMode, _code_wrap, page
+from .md2html import ANSWERUI_CSS, _browse, _render, HlMode, NumMode, RefsMode, _theme_css, code_wrap, page
 
 __all__ = ["main"]
 
@@ -30,17 +29,11 @@ VIEW_JS = (_ASSETS/"view.js").read_text()
 CONTROLS = (_ASSETS/"controls.html").read_text()
 
 
-def _copy_wrap(html, lang, text):
-    "`code_wrap` hook: mermaid diagrams render in place; other blocks get a copy button"
-    if lang == "mermaid": return _code_wrap(html, lang, text)
-    return f'<div class="vm-code">{html}<button class="vm-copy" type="button">Copy</button></div>'
-
-
-def _assets():
+def _assets(hl):
     "The viewer's stylesheet, controls, and script, as one blob appended to the page body"
-    hl = "".join(_fastpylight().theme_css(t, f'[data-hl="{t}"] pre code') for _, lt, dk in THEMES for t in (lt, dk))
+    css = "".join(_theme_css(t, hl, f'[data-hl="{t}"]') for _, lt, dk in THEMES for t in (lt, dk))
     opts = "".join(f'<option value="{lbl}">{lbl}</option>' for lbl, _, _ in THEMES)
-    return (f"<style>{VIEW_CSS}{hl}</style>{CONTROLS.replace('__OPTS__', opts)}"
+    return (f"<style>{VIEW_CSS}{css}</style>{CONTROLS.replace('__OPTS__', opts)}"
         f"<script>{VIEW_JS.replace('__THEMES__', json.dumps(THEMES))}</script>")
 
 
@@ -78,8 +71,8 @@ def main(
         if fill: text = instantiate(text, strict=False)
     src = md2mdhtml(text, implicit_figures=implicit_figures, frontmatter=frontmatter,
         templates=MUSTACHE, callbacks={'operation': mustache_pill, 'text': replacements(*DASHES)}, **kwargs)
-    title,html = _render(file, src, hl, inline=True, warnings=getattr(text, 'warnings', ()), code_wrap=_copy_wrap,
+    title,html = _render(file, src, hl, inline=True, warnings=getattr(text, 'warnings', ()), code_wrap=code_wrap,
         auto_ids=auto_ids, refs=refs, number_headings=number_headings, toc=True, cite_style=cite_style)
-    res = page(html + _assets(), title=title, preview=refs != RefsMode.resolve,
+    res = page(html + _assets(hl), hl=hl, title=title, preview=refs != RefsMode.resolve,
         head=[f'<link rel="stylesheet" href="{ANSWERUI_CSS}">', *(_head_section(f) for f in head or ())])
     _browse(title, res)
