@@ -109,7 +109,9 @@ flowchart LR
 fn reference_modes_control_validation_and_automatic_numbering() {
     let source = "## First {#sec-a}\n\n[@sec-a], [Missing @sec-missing].\n{: #p-refs}";
     let document = mdhtml::parse(source, &Default::default());
-    assert!(matches!(ReferenceIndex::new(&document, None, None, None).unwrap().number_headings, Some(NumberHeadings::Name(name)) if name == "decimal"));
+    assert!(
+        matches!(&ReferenceIndex::new(&document, None, None, None).unwrap().number_headings, Some(NumberHeadings::Scheme(s)) if *s == mdhtml::resolve::schemes()[0].1)
+    );
     assert!(bake_document(&mut document.clone(), &BakeOptions::default()).unwrap_err().contains("not found"));
     let mut lenient = document.clone();
     bake_document(&mut lenient, &BakeOptions { refs: RefsMode::Lenient, links: false, ..Default::default() }).unwrap();
@@ -133,11 +135,11 @@ fn reference_modes_control_validation_and_automatic_numbering() {
     let index = ReferenceIndex::new(&off, None, None, None).unwrap();
     assert!(index.validate(&reference("sec-a", &["page"])).is_ok());
     assert!(index.validate(&reference("sec-a", &[])).is_err());
-    assert!(matches!(ReferenceIndex::new(&off, None, Some(NumberHeadings::Name("false".into())), None).unwrap().number_headings, Some(NumberHeadings::Off)));
+    assert!(matches!(ReferenceIndex::new(&off, None, Some(NumberHeadings::parse("false").unwrap()), None).unwrap().number_headings, Some(NumberHeadings::Off)));
     let page = mdhtml::parse("## First {#sec-a}\n\n[-@sec-a]{ref=page}", &Default::default());
     assert!(ReferenceIndex::new(&page, None, None, None).unwrap().number_headings.is_none());
     let mut overridden = off;
-    bake_document(&mut overridden, &BakeOptions { number_headings: Some(NumberHeadings::Name("decimal".into())), ..Default::default() }).unwrap();
+    bake_document(&mut overridden, &BakeOptions { number_headings: Some(NumberHeadings::parse("decimal").unwrap()), ..Default::default() }).unwrap();
     assert!(overridden.diagnostics.is_empty());
 }
 

@@ -101,6 +101,8 @@ fn math_uses_bracket_delimiters() {
     assert!(multiline.contains("<div class=\"math display\">\\rho = \\begin{cases}\n  1 &amp; x \\le 0"), "{multiline}");
     assert!(!multiline.contains("<pre>"), "{multiline}");
     assert!(!wiki2mdhtml("See <mathx>x</math> and :<mathx>y</math>").contains("class=\"math"));
+    let sc = wiki2mdhtml("<math/> foo </math>");
+    assert!(sc.contains("foo") && !sc.contains("class=\"math"), "{sc}");
 }
 
 #[test]

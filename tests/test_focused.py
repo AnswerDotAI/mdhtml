@@ -202,9 +202,6 @@ def test_implicit_figures_are_opt_in():
     assert '<figure id="fig-x" class="wide">' in html and ' alt="A cap">' in html and '<figcaption>A cap</figcaption>' in html
     assert '<p>text <img' in md2mdhtml('text ![A cap](i.png)')   # not alone: no figure
     assert blocks(src)[0]["type"] == "paragraph"
-    assert blocks(src, implicit_figures=True)[0]["type"] == "figure"
-    ref_src = '![A cap][pic]\n\n[pic]: i.png\n'
-    assert [b["type"] for b in blocks(ref_src, implicit_figures=True)] == ["figure", "link_ref"]
 
 
 def test_div_closers_respect_open_leaves_and_close_innermost_first():

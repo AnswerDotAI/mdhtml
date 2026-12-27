@@ -2,7 +2,7 @@ import re
 
 import pytest
 
-from mdhtml import mdhtml2dom, mdhtml2html, mdhtml2md, mdhtml2typst, mdhtml2gfm, md2gfm, md2mdhtml
+from mdhtml import import_mdhtml, mdhtml2dom, mdhtml2html, mdhtml2md, mdhtml2typst, mdhtml2gfm, md2gfm, md2mdhtml
 from mdhtml.mustache import MUSTACHE, mustache_code
 from helpers import PNG_B64, normalize_html
 
@@ -63,6 +63,7 @@ def test_agreement_exports():
     before = dom.to_html()
     html = mdhtml2html(doc, toc=True)
     assert mdhtml2html(dom, number_headings='legal', toc=True) == html
+    assert mdhtml2html(dom, number_headings=import_mdhtml(doc).prepare()[1].number_headings, toc=True) == html
     assert dom.to_html() == before
     assert html.count('<span class="heading-number">1.</span>') == 2
     assert html.count('<span class="heading-number">(a)</span>') == 2
@@ -255,7 +256,6 @@ def test_panels_across_exports(opener, kind, state):
     assert panel.element_children[2].is_tag('h3')
     spans = blocks(source, nested=True)
     assert spans[0]['type'] == 'panel' and spans[1]['type'] == 'panel_title'
-    assert spans[0]['title_line'] == 1
     html = mdhtml2html(mdhtml, toc=True, number_headings='decimal')
     assert 'label' not in html.split('</nav>')[0] and 'Real heading' in html.split('</nav>')[0]
     assert ('<details' in html) == (state != 'fixed')

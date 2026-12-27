@@ -61,7 +61,7 @@ def _normalize_offsets(src: str) -> tuple[str, list[int]]:
 
 
 def _source_offsets(markdown, parser, **kwargs):
-    if markdown.isascii() and "\r" not in markdown: return parser(markdown, **kwargs)
+    if markdown.isascii(): return parser(markdown, **kwargs)
     normalized, offsets = _normalize_offsets(markdown)
     nodes = parser(normalized, **kwargs)
     for node in nodes:
@@ -165,12 +165,11 @@ def blocks(
     markdown: str,                                  # Source text in the `md` dialect
     *,
     math: MathMode = "brackets",                    # Math syntax mode (`'brackets'`, `'dollars'`, or `'off'`)
-    implicit_figures: bool = False,                 # Promote image-only paragraphs to figures?
     templates: Iterable[TemplateDelimiter] | None = None, # Template delimiters to recognize
     nested: bool = False,                           # Include blocks nested inside containers?
 ) -> list[dict]:                                    # Block span dicts with `type`, `start`, `end`, `depth`, and node fields
-    "Report parsed block source spans, using the same figure and template-token promotion as rendering."
-    return _blocks(markdown, math=math, implicit_figures=implicit_figures, templates=_template_args(templates), nested=nested)
+    "Report parsed block source spans, including template-token promotion."
+    return _blocks(markdown, math=math, templates=_template_args(templates), nested=nested)
 
 
 def inlines(
@@ -190,13 +189,12 @@ def rewrite(
     *,
     math: MathMode = "brackets",                    # Math syntax mode (`'brackets'`, `'dollars'`, or `'off'`)
     templates: Iterable[TemplateDelimiter] | None = None, # Template delimiters to recognize
-    implicit_figures: bool = False,                 # Promote image-only paragraphs to figures?
 ) -> str:                                           # Rewritten `md` source with untouched regions byte-identical
     """Rewrite block and inline nodes through callbacks keyed by node type, leaving untouched regions byte-identical.
 
     Each callback receives the parsed node dict plus `node['source']`. Return `None` to keep it unchanged, a replacement string to replace the full span, or a field dict (`{'url': ...}` for inline `link`/`image`, `{'tex': ...}` for `math_inline`) to edit just that subspan.
     """
-    nodes = _source_offsets(markdown, _source_nodes, math=math, templates=_template_args(templates), implicit_figures=implicit_figures)
+    nodes = _source_offsets(markdown, _source_nodes, math=math, templates=_template_args(templates))
     edits, replaced = [], 0
     for node in nodes:
         t, start, end = node["type"], node["start"], node["end"]

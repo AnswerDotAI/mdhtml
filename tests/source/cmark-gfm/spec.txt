@@ -2262,15 +2262,13 @@ An open tag need not be closed:
 
 
 
-A partial tag need not even be completed (garbage
-in, garbage out):
+Dialect deviation: incomplete open tags without a closing `>` render as visible literal text so HTML error recovery cannot swallow subsequent content (see DIALECT.md).
 
 ```````````````````````````````` example
 <div id="foo"
 *hi*
 .
-<div id="foo"
-*hi*
+<p>&lt;div id="foo" *hi*</p>
 ````````````````````````````````
 
 
@@ -2278,20 +2276,17 @@ in, garbage out):
 <div class
 foo
 .
-<div class
-foo
+<p>&lt;div class foo</p>
 ````````````````````````````````
 
 
-The initial tag doesn't even need to be a valid
-tag, as long as it starts like one:
+Dialect deviation: malformed open tags render as visible literal text rather than entering HTML tag error recovery (see DIALECT.md).
 
 ```````````````````````````````` example
 <div *???-&&&-<---
 *foo*
 .
-<div *???-&&&-<---
-*foo*
+<p>&lt;div *???-&amp;&amp;&amp;-&lt;--- *foo*</p>
 ````````````````````````````````
 
 

@@ -83,8 +83,8 @@ pub struct InlineNode { pub kind: &'static str, pub range: Range<usize>, pub dep
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InlineData {
     None,
-    /// A link or image. `url_range` is the destination's source range, for the inline form only; a reference link's URL comes from its definition.
-    Link { reference: bool, url: String, title: Option<String>, url_range: Option<Range<usize>>, alt: Option<String> },
+    /// A link or image. `label_range` is the source range inside `[...]`; `url_range` is the destination's source range, for the inline form only; a reference link's URL comes from its definition.
+    Link { reference: bool, url: String, title: Option<String>, label_range: Range<usize>, url_range: Option<Range<usize>>, alt: Option<String> },
     Code { text: String },
     Math { delimiter: &'static str, tex: String },
     Raw { format: String, text: String },
@@ -178,9 +178,8 @@ fn inline_url(src: &str, after: usize, max_parens: usize) -> Option<(Range<usize
 /// The definition that `label` refers to, through the `[id]` or `[]` at `after` if there is one, and that second pair's length.
 fn link_reference<'a>(src: &str, label: &str, after: usize, ctx: &InlineContext<'a>) -> Option<(&'a LinkRef, usize)> {
     if ctx.link_defs.is_empty() { return None; }
-    let (id, used) = scan_link_label(&src[after..]).filter(|(id, _)| id.is_empty() || valid_link_label(id, false)).unwrap_or_default();
-    let key = if id.is_empty() { label } else { &id };
-    if !valid_link_label(key, false) { return None; }
+    let (id, used) = scan_link_label(&src[after..]).unwrap_or_default();
+    let key = if id.is_empty() { if !valid_link_label(label) { return None; } label } else { id };
     Some((ctx.link_defs.get(&normalize_label(key))?, used))
 }
 
@@ -442,8 +441,8 @@ impl InlineScanner<'_> {
                 let alt = match &self.nodes[opener.node].inline { Inline::Image { alt, .. } => Some(alt), _ => None };
                 let kind = if url_range.is_some() { K::InlineLink { label_end: after, image: alt.is_some() } }
                 else { K::RefLink { label_end: after, image: alt.is_some() } };
-                self.emit_with(start, next, kind, || InlineData::Link { reference: url_range.is_none(), url: url.clone(), title: title.clone(), url_range,
-                    alt: alt.cloned() });
+                self.emit_with(start, next, kind, || InlineData::Link { reference: url_range.is_none(), url: url.clone(), title: title.clone(),
+                    label_range: opener.label_start..close, url_range, alt: alt.cloned() });
             }
             Inline::Reference { .. } => {
                 self.emit_with(start, after, K::Xref, || InlineData::Xref { refs: xref_refs.unwrap_or_default(), tokens: ref_tokens });
@@ -855,49 +854,28 @@ fn preceded_by_angle_opener(src: &str, i: usize) -> bool { src[..i].chars().rev(
 pub(crate) fn parse_link_destination(s: &str, max_parens: usize) -> Option<(&str, usize)> {
     if let Some(rest) = s.strip_prefix('<') {
         let mut esc = false;
-        let mut i = 0;
-        while i < rest.len() {
-            let ch = next_char(rest, i);
-            if esc {
-                esc = false;
-                i += ch.len_utf8();
-                continue;
-            }
-            if ch == '\\' {
-                esc = true;
-                i += 1;
-                continue;
-            }
-            if ch == '\n' || ch == '\r' || ch == '<' { return None; }
-            if ch == '>' { return Some((&rest[..i], i + 2)); }
-            i += ch.len_utf8();
+        for (i, ch) in rest.char_indices() {
+            if esc { esc = false; }
+            else if ch == '\\' { esc = true; }
+            else if matches!(ch, '\n' | '\r' | '<') { return None; }
+            else if ch == '>' { return Some((&rest[..i], i + 2)); }
         }
         return None;
     }
-    let mut i = 0;
-    let mut depth = 0usize;
-    let mut esc = false;
-    while i < s.len() {
-        let ch = next_char(s, i);
-        if esc {
-            esc = false;
-            i += ch.len_utf8();
-            continue;
-        }
-        if ch == '\\' {
-            esc = true;
-            i += 1;
-            continue;
-        }
-        if is_link_space(ch) { break; }
-        if ch == '(' { depth += 1; if depth > max_parens { return None; } }
-        else if ch == ')' {
-            if depth == 0 { break; }
+    let (mut end, mut depth, mut esc) = (s.len(), 0usize, false);
+    for (i, ch) in s.char_indices() {
+        if esc { esc = false; }
+        else if ch == '\\' { esc = true; }
+        else if is_link_space(ch) { end = i; break; }
+        else if ch == '(' {
+            depth += 1;
+            if depth > max_parens { return None; }
+        } else if ch == ')' {
+            if depth == 0 { end = i; break; }
             depth -= 1;
         }
-        i += ch.len_utf8();
     }
-    (i > 0 && depth == 0).then_some((&s[..i], i))
+    (end > 0 && depth == 0).then_some((&s[..end], end))
 }
 
 fn skip_link_space(s: &str) -> usize { s.len() - s.trim_start_matches(is_link_space).len() }
@@ -905,24 +883,11 @@ fn skip_link_space(s: &str) -> usize { s.len() - s.trim_start_matches(is_link_sp
 fn is_link_space(ch: char) -> bool { matches!(ch, ' ' | '\t' | '\n' | '\r') }
 
 fn parse_link_title(s: &str) -> Option<(&str, &str)> {
-    let open = s.chars().next()?;
-    let close = match open { '"' => '"', '\'' => '\'', '(' => ')', _ => return None };
+    let close = match s.as_bytes().first()? { b'"' => '"', b'\'' => '\'', b'(' => ')', _ => return None };
+    let rest = &s[1..];
     let mut esc = false;
-    let mut i = open.len_utf8();
-    while i < s.len() {
-        let ch = next_char(s, i);
-        if esc {
-            esc = false;
-            i += ch.len_utf8();
-            continue;
-        }
-        if ch == '\\' {
-            esc = true;
-            i += 1;
-            continue;
-        }
-        if ch == close { return Some((&s[open.len_utf8()..i], &s[i + close.len_utf8()..])); }
-        i += ch.len_utf8();
+    for (i, ch) in rest.char_indices() {
+        if esc { esc = false; } else if ch == '\\' { esc = true; } else if ch == close { return Some((&rest[..i], &rest[i + 1..])); }
     }
     None
 }

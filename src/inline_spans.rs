@@ -7,7 +7,7 @@ use crate::{Options, TemplateForm};
 use std::cmp::Reverse;
 use std::ops::Range;
 
-/// One source construct, with uniform UTF-8 byte ranges into normalized input. Block metadata retains its line-based fields; inline metadata is unchanged.
+/// One source construct, with uniform UTF-8 byte ranges into the input. Block metadata retains its line-based fields; inline metadata is unchanged.
 pub enum SourceNode { Block { span: BlockSpan, range: Range<usize> }, Inline(InlineNode) }
 
 impl SourceNode {
@@ -23,12 +23,15 @@ pub(crate) struct LineMap<'s> {
 
 impl<'s> LineMap<'s> {
     pub fn new(src: &'s str, trace: &Trace) -> Self {
-        let lines: Vec<&str> = src.lines().collect();
-        let mut starts = Vec::with_capacity(lines.len());
+        let (mut lines, mut starts) = (Vec::new(), Vec::new());
+        let bytes = src.as_bytes();
         let mut off = 0;
-        for line in &lines {
+        while off < bytes.len() {
             starts.push(off);
-            off += line.len() + 1;
+            let mut end = off;
+            while end < bytes.len() && bytes[end] != b'\n' && bytes[end] != b'\r' { end += 1; }
+            lines.push(&src[off..end]);
+            off = if end + 1 < bytes.len() && bytes[end] == b'\r' && bytes[end + 1] == b'\n' { end + 2 } else { (end + 1).min(bytes.len()) };
         }
         let content = lines.iter().enumerate().map(|(i, line)| trace.content_starts.get(i).copied().unwrap_or(0).min(line.len())).collect();
         let mut syn = vec![Vec::new(); lines.len()];
@@ -116,7 +119,7 @@ impl<'a> UnitMap<'a> {
     }
 }
 
-/// Every inline node of `src` in document order, with byte ranges into `src`, which must use `\n` line ends. A construct's range may cross a container prefix; a text run never includes one.
+/// Every inline node of `src` in document order, with byte ranges into `src`. A construct's range may cross a container prefix; a text run never includes one.
 pub fn inline_spans(src: &str, options: &Options) -> Vec<InlineNode> {
     let parsed = parse_source(src, options, TraceLevel::Full, SpanMode::None);
     let map = LineMap::new(src, &parsed.trace);
@@ -125,7 +128,7 @@ pub fn inline_spans(src: &str, options: &Options) -> Vec<InlineNode> {
     out
 }
 
-/// Every block and inline source construct from one parser trace, parents first. `src` must use `\n` line ends. Whole-line block ranges include the last newline.
+/// Every block and inline source construct from one parser trace, parents first. Whole-line block ranges include the trailing line ending.
 pub fn source_nodes(src: &str, options: &Options) -> Vec<SourceNode> {
     let parsed = parse_source(src, options, TraceLevel::Full, SpanMode::All);
     let map = LineMap::new(src, &parsed.trace);
@@ -155,7 +158,10 @@ fn collect_inlines(src: &str, options: &Options, parsed: &Parsed, map: &LineMap<
                 }
                 continue;
             }
-            if let InlineData::Link { url_range: Some(r), .. } = &mut node.data { *r = umap.to_src(r.start)..umap.to_src(r.end); }
+            if let InlineData::Link { label_range, url_range, .. } = &mut node.data {
+                *label_range = umap.to_src(label_range.start)..umap.to_src(label_range.end);
+                if let Some(r) = url_range { *r = umap.to_src(r.start)..umap.to_src(r.end); }
+            }
             node.range = umap.to_src(node.range.start)..umap.to_src(node.range.end);
             out.push(node);
         }

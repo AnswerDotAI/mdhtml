@@ -20,7 +20,7 @@ from pathlib import Path
 
 from fastcore.meta import delegates
 
-from .export import BlockRenderer, _Export, HeadingNums, import_mdhtml, image_source
+from .export import BlockRenderer, _Export, import_mdhtml, image_source
 
 __all__ = ["mdhtml2typst", "mdhtml2pdf", "Typst"]
 
@@ -56,9 +56,8 @@ def _rawarg(s):
     return f"{f}{pad}{s}{pad}{f}"
 
 
-def _numbering_code(scheme):
-    "A Typst numbering function computing Word-style full-context numbers for `scheme`."
-    levels = HeadingNums(scheme).scheme
+def _numbering_code(levels):
+    "A Typst numbering function computing Word-style full-context numbers for resolved `(lvlText, numFmt)` `levels`."
     out = ["#let mdhtml-numbering(..ns) = {", "  let n = ns.pos()"]
     for i, (lvl, _) in enumerate(levels):
         full = lvl if "%2" in lvl else "".join(t for t, _ in levels[:i + 1])

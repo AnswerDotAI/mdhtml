@@ -116,6 +116,8 @@ def test_unclosed_comments_close_at_block_end():
     # when the construct opens the block, the block-level warning already covers it - but the closer still lands
     top = md2mdhtml('<!-- top-level\nnever closed\n\nafter para\n')
     assert top.rstrip().endswith('-->') and top.warnings == ["line 1: unclosed raw HTML block (expected '-->')"]
+    quoted = md2mdhtml('> <!-- note\n\nafter para\n')
+    assert '-->' in quoted and '<p>after para</p>' in quoted
     # closed constructs are untouched
     ok = md2mdhtml('<div>\n<!-- ok -->\nx\n</div>\n\ntail\n')
     assert '<!-- ok -->' in ok and ok.warnings == []
@@ -409,10 +411,10 @@ def test_wiki2mdhtml_python_boundary():
 def test_edit_semantic_operations():
     from fast5ever import Span
     doc = mdhtml2dom(wiki2mdhtml('Use {{lang|fr|{{small|French}}}}.'))
-    assert [node.data_name for node in ops(doc)] == ['lang', 'small']
+    assert [node.attrs['data-name'] for node in ops(doc)] == ['lang', 'small']
     assert ops(doc, syntax='mustache') == []
     inner, outer = ops(doc, syntax='mediawiki', inner_first=True)
-    assert inner.data_name == 'small' and outer.data_name == 'lang'
+    assert inner.attrs['data-name'] == 'small' and outer.attrs['data-name'] == 'lang'
     outer.replace(Span('French', cls='language'))
     assert_html(doc.to_html(), '<p>Use <span class="language">French</span>.</p>')
     literal = mdhtml2dom('<a zoop:33="x"></a><!-- this is a -- comment -->')
@@ -486,7 +488,6 @@ def test_image_and_figure_callbacks_compose():
     assert 'alt="Alt discarded"' in html and 'alt="Not a figure also discarded"' in html
     notes = html.split('<section class="footnotes"', 1)[1]
     assert '<em>note</em>' in notes and 'retained' in notes and 'discarded' not in notes
-    assert [node['type'] for node in blocks(source, implicit_figures=True)] == ['figure', 'paragraph', 'paragraph']
 
 
 def test_math_callbacks_with_math_core():
@@ -503,6 +504,12 @@ def test_math_callbacks_with_math_core():
     assert_html(md2mdhtml("\\[\n\\frac{a}{b}\n\\]\n", callbacks=callbacks), '<math display="block"><mfrac><mi>a</mi><mi>b</mi></mfrac></math>')
     assert_html(md2mdhtml("$x^2$", callbacks=callbacks), "<p>$x^2$</p>")
     assert_html(md2mdhtml("$x^2$", math="dollars", callbacks=callbacks), "<p><math><msup><mi>x</mi><mn>2</mn></msup></math></p>")
+    from mdhtml import mdhtml2html
+    assert '<math><msup><mi>x</mi><mn>2</mn></msup></math>' in mdhtml2html(md2mdhtml(r"Inline \(x^2\).", callbacks=callbacks))
+    embed_cbs = {"image": lambda n, _: '<iframe src="https://y.example"></iframe>' if n["url"] == "vid"
+        else '<details><summary>PDF</summary><embed src="a.pdf" type="application/pdf"></details>'}
+    exported = mdhtml2html(md2mdhtml("![v](vid)\n\n![p](doc.pdf)\n", callbacks=embed_cbs))
+    assert '<iframe src="https://y.example"></iframe>' in exported and '<details>' in exported and '<summary>PDF</summary><embed src="a.pdf"' in exported
 
 
 def test_blocks_top_level_source_spans():
@@ -594,13 +601,6 @@ def test_blocks_markdown_container_prose():
     assert [b["type"] for b in blocks(nested)] == ["html_container"]
     tbl = '<table>\n<tr><td markdown="1">\nplain text\n</td></tr>\n</table>\n'
     assert all(b["type"] in ("html_block", "html_container") for b in blocks(tbl))
-    # A figure inside a container stays nested: the paragraph after the container keeps its own type
-    src = '<div markdown="1">\nin div\n</div>\n\n![cap](img.png)\n'
-    bs = blocks(src, implicit_figures=True)
-    assert [b["type"] for b in bs] == ["html_container", "figure"]
-    assert bs[1]["url"] == "img.png" and bs[1]["text"] == "cap"
-    src = '<div markdown="1">\n![cap](img.png)\n</div>\n\nplain after\n'
-    assert [(b["type"], b["start"], b["end"]) for b in blocks(src, implicit_figures=True)] == [("html_container", 0, 3), ("paragraph", 4, 5)]
     assert [b["type"] for b in blocks('<div markdown="1">\n{{#x}}\n</div>\n', templates=MUSTACHE)] == ["html_container"]
     # A numbered list inside a container ends its chain at `</div>`, so the list after it can't resume
     chain = '<div markdown="1">\n\n1. a\n2. b\n\n</div>\n\n3. c\n4. d\n'
@@ -747,7 +747,6 @@ def test_rewrite_blocks_and_inlines():
     assert [n['type'] for n in blocks(src, nested=True)] == ['heading', 'block_quote', 'code_block', 'paragraph']
     assert rewrite(src, {'block_quote': lambda n: 'Replacement\r\n', 'code_block': lambda n: pytest.fail('replaced parent')}) == (
         '# é *title*\r\n\r\nReplacement\r\n\r\nTail\u2028text\r\n')
-    assert rewrite('![cap](p.png)', {'figure': lambda n: '# ' + n['text']}, implicit_figures=True) == '# cap'
 
 
 def test_rewrite_template_targets_once():

@@ -60,3 +60,11 @@ fn document_chunks_do_not_copy_footnotes() {
     let chunks = document_chunks_structural(&document, 5);
     assert!(chunks.iter().all(|chunk| !chunk.md.contains("Footnote text")));
 }
+
+#[test]
+fn md_chunks_refreshes_breadcrumbs_across_flushes() {
+    let text = "# T\n\none two three four\n\n## A\n\nfive six seven eight\n\n## B\n\nnine ten eleven twelve\n\nthirteen fourteen fifteen sixteen.";
+    let chunks = md_chunks(text, 4);
+    let last = chunks.last().unwrap();
+    assert!(last.md.contains("## B\n"), "expected updated breadcrumb ## B, got: {:?}", last.md);
+}
