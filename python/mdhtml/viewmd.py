@@ -13,7 +13,7 @@ from aihist.hist import dlg2md
 from aidialog.ipynb import read_ipynb
 from fastcore.nbio import nb_frontmatter
 
-from . import DASHES, replacements, md2mdhtml
+from . import DASHES, replacements, parse_md
 from .mustache import MUSTACHE, mustache_pill
 from .fill import instantiate, instantiate_nb
 from ._cli import parse_args, read_src
@@ -69,9 +69,9 @@ def main(
     else:
         text = read_src(file)
         if fill: text = instantiate(text, strict=False)
-    src = md2mdhtml(text, implicit_figures=implicit_figures, frontmatter=frontmatter,
-        templates=MUSTACHE, callbacks={'operation': mustache_pill, 'text': replacements(*DASHES)}, **kwargs)
-    title,html = _render(file, src, hl, inline=True, warnings=getattr(text, 'warnings', ()), code_wrap=code_wrap,
+    doc = parse_md(text, implicit_figures=implicit_figures, frontmatter=frontmatter, templates=MUSTACHE, **kwargs)
+    title,html = _render(file, doc, hl, inline=True, warnings=getattr(text, 'warnings', ()), code_wrap=code_wrap,
+        callbacks={'operation': mustache_pill, 'text': replacements(*DASHES)},
         auto_ids=auto_ids, refs=refs, number_headings=number_headings, toc=True, cite_style=cite_style)
     res = page(html + _assets(hl), hl=hl, title=title, preview=refs != RefsMode.resolve,
         head=[f'<link rel="stylesheet" href="{ANSWERUI_CSS}">', *(_head_section(f) for f in head or ())])

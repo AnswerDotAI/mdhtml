@@ -1,6 +1,5 @@
 //! Shared reference grammar, numbering, raw-payload decoding, and target resolution.
 
-#[cfg(feature = "dom")] use crate::import;
 #[cfg(feature = "dom")] use fast5ever::{Dom, NodeId};
 use std::collections::HashMap;
 use std::mem;
@@ -315,7 +314,10 @@ impl ReferenceIndex {
                 ReferencePart::Content(inline) => inline,
                 ReferencePart::Field { reference, target, prefix, variant, bare } => {
                     let resolved = (|| {
-                        if variant == "text" || target.kind == TargetKind::Text && variant == "full" { return Ok(target.text.clone()); }
+                        let own_text = match variant.as_str() {
+                            "text" => true, "full" => target.kind == TargetKind::Text, "page" => target.number.is_none(), _ => false
+                        };
+                        if own_text { return Ok(target.text.clone()); }
                         let number = target.number.as_ref().ok_or_else(|| number_error(&reference.target))?;
                         Ok(if variant == "leaf" || target.kind.sequence().is_some() && (bare || variant == "rel") { number.leaf.clone() }
                         else { number.reference.clone() })
@@ -465,17 +467,8 @@ pub fn bake_document(document: &mut Document, opts: &BakeOptions) -> Result<(), 
 
 fn prepare_with(document: &mut Document, opts: &BakeOptions, citations_only: bool) -> Result<ReferenceIndex, String> {
     let scan = Scan::new(document, opts.reftypes.clone(), opts.number_headings.clone(), opts.refs != RefsMode::Ids, opts.cite_style)?;
-    let mut page_fallback = false;
-    for reference in scan.references {
-        match scan.index.checked(reference) {
-            Ok((target, variant, _)) => page_fallback |= target.kind == TargetKind::Heading && variant == "page", Err(_) if opts.refs != RefsMode::Resolve => {}
-            Err(error) => return Err(error)
-        }
-    }
-    let headings = match &scan.index.number_headings {
-        Some(NumberHeadings::Off) => None, None if !page_fallback || opts.refs == RefsMode::Ids => None,
-        None => Some(HeadingNums::new(named_scheme("decimal")?)), Some(NumberHeadings::Scheme(scheme)) => Some(HeadingNums::new(scheme.clone()))
-    };
+    if opts.refs == RefsMode::Resolve { for reference in &scan.references { scan.index.checked(reference)?; } }
+    let headings = match &scan.index.number_headings { Some(NumberHeadings::Scheme(scheme)) => Some(HeadingNums::new(scheme.clone())), _ => None };
     let mut baker = Baker { index: scan.index, opts, headings, counts: HashMap::new() };
     baker.number_blocks(&mut document.blocks, false);
     for note in &mut document.footnotes { baker.number_blocks(&mut note.blocks, false); }
@@ -575,13 +568,6 @@ pub fn dialect_css(preview: bool) -> String {
 const TMPL_CSS: &str = include_str!("tmpl.css");
 
 const PREVIEW_CSS: &str = include_str!("preview.css");
-
-#[cfg(feature = "dom")]
-pub fn bake_mdhtml(src: &str, opts: &BakeOptions) -> Result<(String, Vec<String>), String> {
-    let mut document = import::from_mdhtml(src);
-    bake_document(&mut document, opts)?;
-    Ok((crate::render(&document), document.diagnostics.iter().map(ToString::to_string).collect()))
-}
 
 #[cfg(feature = "dom")]
 pub(crate) fn elements(dom: &Dom) -> Vec<NodeId> {

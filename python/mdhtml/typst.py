@@ -101,7 +101,7 @@ class _TypstExporter(BlockRenderer):
 
     def _block(self, node):
         kind = node['type']
-        if kind in ('paragraph', 'plain', 'heading'):
+        if kind in ('paragraph', 'image_block', 'plain', 'heading'):
             text = self._inline(node['children'])
             if kind == 'heading': text = self._heading(node['level'], text)
             return text + self._label(node)
@@ -205,7 +205,6 @@ class _TypstExporter(BlockRenderer):
     def _math(self, node, block):
         self.has_math = True
         tex = node['tex']
-        if not block and node['display']: tex = r'\displaystyle ' + tex
         math = f"#{'mitex' if block else 'mi'}({_rawarg(tex)})"
         if not block or not self.need_eq_nums: return math
         return math + self._label(node) if node['attrs'].get('id') else '#[\n#set math.equation(numbering: none)\n' + math + '\n]'

@@ -1,12 +1,12 @@
-use crate::ast::{Align, AssignedNumber, Attr, Block, DefinitionItem, Document, Footnote, Inline, ListItem, Operation, Panel, TableEntry, TableRow};
+use crate::ast::{Align, AssignedNumber, Attr, Block, DefinitionItem, Disclosure, Document, Footnote, Inline, ListItem, Operation, Panel, TableEntry, TableRow};
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::slice;
 
+#[derive(Clone, Copy)]
 pub enum EncodeNode<'a> { Block(&'a Block), Inline(&'a Inline), Operation(&'a Operation, &'static str, Option<usize>) }
 pub type EncodeHook<'a> = dyn Fn(EncodeNode<'_>, &str) -> Result<Option<String>, String> + 'a;
 
-fn keep(_: EncodeNode<'_>, _: &str) -> Result<Option<String>, String> { Ok(None) }
+pub(crate) fn keep(_: EncodeNode<'_>, _: &str) -> Result<Option<String>, String> { Ok(None) }
 
 pub(crate) fn render_document(doc: &Document) -> String { encode_document_with(doc, &keep, true).unwrap() }
 
@@ -15,9 +15,14 @@ pub fn render_block(block: &Block) -> String { encode_block_with(block, &keep, t
 
 pub fn render_inlines(items: &[Inline]) -> String { encode_inlines_with(items, &keep).unwrap() }
 
+/// Import preserves semantic URL values. Only actual output percent-encodes them.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Output { Import, Mdhtml, Html }
 /// Encode children before their enclosing nodes. Operation operands remain inert.
-pub fn encode_document_with(doc: &Document, hook: &EncodeHook<'_>, numbers: bool) -> Result<String, String> {
-    let mut renderer = Renderer::new(doc, hook, numbers);
+pub fn encode_document_with(doc: &Document, hook: &EncodeHook<'_>, numbers: bool) -> Result<String, String> { encode_with(doc, hook, numbers, Output::Mdhtml) }
+
+pub(crate) fn encode_with(doc: &Document, hook: &EncodeHook<'_>, numbers: bool, output: Output) -> Result<String, String> {
+    let mut renderer = Renderer { output, ..Renderer::new(doc, hook, numbers) };
     let mut out = String::new();
     renderer.blocks(&doc.blocks, &mut out)?;
     renderer.write_footnotes(&mut out)?;
@@ -58,14 +63,14 @@ pub fn numbered_tex(tex: &str, number: Option<&AssignedNumber>) -> String {
 }
 
 struct Renderer<'a> {
-    doc: &'a Document, hook: &'a EncodeHook<'a>, numbers: bool, footnote_nums: HashMap<String, usize>,
+    doc: &'a Document, hook: &'a EncodeHook<'a>, numbers: bool, output: Output, footnote_nums: HashMap<String, usize>,
     /// Each footnote's label and how many references to it have been written, in number order.
     footnotes: Vec<(String, usize)>,
 }
 
 impl<'a> Renderer<'a> {
     fn new(doc: &'a Document, hook: &'a EncodeHook<'a>, numbers: bool) -> Self {
-        Self { doc, hook, numbers, footnote_nums: HashMap::new(), footnotes: Vec::new() }
+        Self { doc, hook, numbers, output: Output::Mdhtml, footnote_nums: HashMap::new(), footnotes: Vec::new() }
     }
 
     fn blocks(&mut self, blocks: &[Block], out: &mut String) -> Result<(), String> { for block in blocks { self.block(block, out)?; } Ok(()) }
@@ -77,6 +82,13 @@ impl<'a> Renderer<'a> {
             out.push_str(&replacement);
         }
         Ok(())
+    }
+
+    /// Raw data: inert in symbolic MDHTML. Finished HTML has only the `html` payloads, as they are.
+    fn raw(&self, format: &str, text: &str, out: &mut String) {
+        if self.output != Output::Html {
+            data_script(&[("type", "application/vnd.mdhtml.raw"), ("data-format", format)], text, out);
+        } else if format == "html" { out.push_str(text); }
     }
 
     fn block(&mut self, block: &Block, out: &mut String) -> Result<(), String> {
@@ -96,16 +108,23 @@ impl<'a> Renderer<'a> {
             Block::BlockQuote { attrs, children } => self.container("blockquote", attrs, children, out)?,
             Block::Div { attrs, children } => self.container("div", attrs, children, out)?,
             Block::Panel(panel) => {
-                open_line("div", &panel_attrs(panel), out);
-                if let Some(title) = &panel.title { self.inline_line("header", &title.attrs, &title.children, out)?; }
+                let folds = self.output == Output::Html && panel.disclosure != Disclosure::Fixed;
+                let (tag, title_tag) = if folds { ("details", "summary") } else { ("div", "header") };
+                let mut attrs = panel_attrs(panel);
+                if folds && panel.disclosure == Disclosure::Open { attrs.set_pair("open", ""); }
+                open_line(tag, &attrs, out);
+                let label = if self.output == Output::Html { panel.label() } else { String::new() };
+                if let Some(title) = &panel.title { self.inline_line(title_tag, &title.attrs, &title.children, out)?; }
+                else if !label.is_empty() {
+                    open_tag(title_tag, &Attr::default(), out);
+                    escape_text(&label, out);
+                    close_line(title_tag, out);
+                }
                 self.blocks(&panel.body, out)?;
-                close_line("div", out);
+                close_line(tag, out);
             }
             Block::Paragraph { attrs, children } => self.inline_line("p", attrs, children, out)?,
-            Block::Plain { children } => {
-                self.inlines(children, out)?;
-                out.push('\n');
-            }
+            Block::Plain { children } => self.inlines(children, out)?,
             Block::Heading { level, attrs, children, number } => {
                 let tag = format!("h{level}");
                 open_tag(&tag, attrs, out);
@@ -116,7 +135,7 @@ impl<'a> Renderer<'a> {
                 self.inlines(children, out)?;
                 close_line(&tag, out);
             }
-            Block::List { attrs, ordered, start, tight, items } => self.list(attrs, *ordered, *start, *tight, items, out)?,
+            Block::List { attrs, ordered, start, items } => self.list(attrs, *ordered, *start, items, out)?,
             Block::DefinitionList { attrs, items } => self.definition_list(attrs, items, out)?,
             Block::Bibliography { attrs, entries } => {
                 open_line("div", &bibliography_attrs(attrs), out);
@@ -128,15 +147,14 @@ impl<'a> Renderer<'a> {
                 escape_text(text, out);
                 out.push_str(CODE_BLOCK_CLOSE);
             }
-            Block::Raw { format, text } => {
-                raw_script(format, text, out);
-                out.push('\n');
-            }
+            Block::Raw { format, text } => { self.raw(format, text, out); if self.output != Output::Html { out.push('\n'); } }
             Block::Script { lang, text } => {
-                data_script(&[("type", &format!("text/{lang}-block"))], text, out);
-                out.push('\n');
+                if self.output != Output::Html {
+                    data_script(&[("type", &format!("text/{lang}-block"))], text, out);
+                    out.push('\n');
+                }
             }
-            Block::Html { raw } => out.push_str(raw),
+            Block::Html { raw } => { out.push_str(raw); if !raw.ends_with('\n') { out.push('\n'); } }
             Block::ThematicBreak { attrs } => {
                 out.push_str("<hr");
                 attrs_html(attrs, out);
@@ -165,7 +183,7 @@ impl<'a> Renderer<'a> {
             }
             Block::Figure { attrs, caption, body, number } => {
                 open_line("figure", attrs, out);
-                self.content(body, out, false)?;
+                self.content(body, out)?;
                 out.push('\n');
                 self.caption("figcaption", caption, number.as_ref(), out)?;
                 close_line("figure", out);
@@ -184,7 +202,7 @@ impl<'a> Renderer<'a> {
             for term in &item.terms { self.inline_line("dt", &term.attrs, &term.inlines, out)?; }
             for definition in &item.definitions {
                 open_tag("dd", &Attr::default(), out);
-                self.content(definition, out, false)?;
+                self.blocks(definition, out)?;
                 close_line("dd", out);
             }
         }
@@ -196,11 +214,12 @@ impl<'a> Renderer<'a> {
     fn container(&mut self, tag: &str, attrs: &Attr, children: &[Block], out: &mut String) -> Result<(), String> {
         open_line(tag, attrs, out);
         self.blocks(children, out)?;
+        if !out.ends_with('\n') { out.push('\n'); }
         close_line(tag, out);
         Ok(())
     }
 
-    fn list(&mut self, attrs: &Attr, ordered: bool, start: usize, tight: bool, items: &[ListItem], out: &mut String) -> Result<(), String> {
+    fn list(&mut self, attrs: &Attr, ordered: bool, start: usize, items: &[ListItem], out: &mut String) -> Result<(), String> {
         let tag = if ordered { "ol" } else { "ul" };
         let mut attrs = attrs.clone();
         if items.iter().any(|item| item.checked.is_some()) { attrs.push_class("task-list"); }
@@ -212,17 +231,7 @@ impl<'a> Renderer<'a> {
                 out.push_str(checkbox(checked));
                 out.push(' ');
             }
-            if tight {
-                for block in &item.blocks {
-                    if let Block::Paragraph { attrs, .. } = block && attrs.is_empty() { self.content(slice::from_ref(block), out, false)?; } else {
-                        out.push('\n');
-                        self.block(block, out)?;
-                    }
-                }
-            } else {
-                out.push('\n');
-                self.blocks(&item.blocks, out)?;
-            }
+            self.blocks(&item.blocks, out)?;
             close_line("li", out);
         }
         close_line(tag, out);
@@ -246,16 +255,17 @@ impl<'a> Renderer<'a> {
             let mut attrs = cell.attrs.clone();
             if align != Align::None { attrs.set_pair("align", align.as_str()); }
             open_tag(cell_tag, &attrs, out);
-            self.content(&cell.content, out, true)?;
+            self.blocks(&cell.content, out)?;
             write_close(cell_tag, out);
         }
         close_line("tr", out);
         Ok(())
     }
 
-    fn content(&mut self, blocks: &[Block], out: &mut String, inline_carriers: bool) -> Result<(), String> {
+    /// Write `blocks`, without the `p` tags of a plain paragraph or image that is all of them.
+    fn content(&mut self, blocks: &[Block], out: &mut String) -> Result<(), String> {
         if let [block @ Block::Paragraph { attrs, children }] = blocks && attrs.is_empty()
-            && (inline_carriers || !matches!(children.as_slice(), [Inline::Operation(_) | Inline::Html(_)])) {
+            && !matches!(children.as_slice(), [Inline::Operation(_) | Inline::Html(_)]) {
                 let start = out.len();
                 self.inlines(children, out)?;
                 self.overridden(EncodeNode::Block(block), start, out)
@@ -305,7 +315,7 @@ impl<'a> Renderer<'a> {
             }
             Inline::Link { attrs, children, url, title } => {
                 out.push_str("<a");
-                url_attribute("href", url, out);
+                self.output.url("href", url, out);
                 if let Some(title) = title { attribute("title", title, out); }
                 attrs_html(attrs, out);
                 out.push('>');
@@ -314,16 +324,16 @@ impl<'a> Renderer<'a> {
             }
             Inline::Image { attrs, alt, url, title } => {
                 out.push_str("<img");
-                url_attribute("src", url, out);
+                self.output.url("src", url, out);
                 attribute("alt", alt, out);
                 if let Some(title) = title { attribute("title", title, out); }
                 attrs_html(attrs, out);
                 out.push_str(" />");
             }
             Inline::Html(raw) => out.push_str(raw),
-            Inline::Math { attrs, display, tex } => math("span", attrs, *display, tex, out),
+            Inline::Math { attrs, tex } => math("span", attrs, false, tex, out),
             Inline::FootnoteRef { label } => self.footnote_ref(label, out),
-            Inline::Raw { format, text } => raw_script(format, text, out),
+            Inline::Raw { format, text } => self.raw(format, text, out),
         }
         self.overridden(EncodeNode::Inline(item), start, out)
     }
@@ -347,13 +357,14 @@ impl<'a> Renderer<'a> {
         attribute("data-op", &format!("{}:{}", operation.syntax, operation.action), out);
         attribute("data-name", &operation.name, out);
         out.push('>');
-        let mut inert = Renderer::new(self.doc, &keep, false);
+        let output = if self.output == Output::Import { Output::Import } else { Output::Mdhtml };
+        let mut inert = Renderer { output, ..Renderer::new(self.doc, &keep, false) };
         for (i, arg) in operation.args.iter().enumerate() {
             out.push_str("<div data-arg");
             if let Some(name) = &arg.name { attribute("data-name", name, out); }
             if operation.content == Some(i) { out.push_str(" data-content"); }
             out.push('>');
-            inert.content(&arg.content, out, false)?;
+            inert.content(&arg.content, out)?;
             out.push_str("</div>");
         }
         out.push_str("</template>");
@@ -399,9 +410,9 @@ impl<'a> Renderer<'a> {
                 format!(r##"<a href="#{}" class="footnote-backref" role="doc-backlink">↩{nth}</a>"##, footnote_ref_id(label, n))
             }).collect::<Vec<_>>().join(" ");
             writeln!(out, "<li id=\"{}\">", footnote_id(label)).unwrap();
-            match body.strip_suffix("</p>\n") {
-                Some(text) if !links.is_empty() => writeln!(out, "{text} {links}</p>").unwrap(), _ => write!(out, "{body}{links}").unwrap()
-            }
+            if links.is_empty() { out.push_str(&body); }
+            else if let Some(text) = body.strip_suffix("</p>\n") { writeln!(out, "{text} {links}</p>").unwrap(); }
+            else { write!(out, "{body} {links}").unwrap(); }
             close_line("li", out);
         }
         out.push_str("</ol>\n</section>\n");
@@ -470,10 +481,13 @@ fn attribute(name: &str, value: &str, out: &mut String) {
     out.push('"');
 }
 
-fn url_attribute(name: &str, url: &str, out: &mut String) {
-    write!(out, " {name}=\"").unwrap();
-    escape_url_attr(url, out);
-    out.push('"');
+impl Output {
+    fn url(self, name: &str, url: &str, out: &mut String) {
+        if self == Self::Import { return attribute(name, url, out); }
+        write!(out, " {name}=\"").unwrap();
+        escape_url_attr(url, out);
+        out.push('"');
+    }
 }
 
 pub fn attrs_html(attr: &Attr, out: &mut String) {
@@ -544,8 +558,6 @@ pub fn escape_text(s: &str, out: &mut String) {
     }
 }
 
-fn raw_script(format: &str, text: &str, out: &mut String) { data_script(&[("type", "application/vnd.mdhtml.raw"), ("data-format", format)], text, out); }
-
 /// A script element that holds `text` as inert data, encoded when the text could itself end the element.
 fn data_script(attrs: &[(&str, &str)], text: &str, out: &mut String) {
     out.push_str("<script");
@@ -570,7 +582,7 @@ pub fn escape_attr(s: &str, out: &mut String) {
     }
 }
 
-fn write_close(tag: &str, out: &mut String) {
+pub(crate) fn write_close(tag: &str, out: &mut String) {
     if crate::block::is_void_html_tag(tag) { return; }
     out.push_str("</");
     out.push_str(tag);

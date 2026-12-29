@@ -1,7 +1,7 @@
 //! Lower symbolic MDHTML to finished HTML using fast5ever's DOM.
 
-use crate::render::EncodeNode;
-use crate::{Block, Panel, import};
+use crate::import;
+use crate::render::{EncodeHook, Output, keep};
 use std::collections::{HashMap, HashSet};
 
 use fast5ever::{DOCUMENT, Dom, NodeId, parse_fragment};
@@ -12,36 +12,28 @@ use crate::resolve::{BakeOptions, CiteStyle, HEADS, NumberHeadings, RefsMode, ba
 pub enum HlMode { Spans, Api }
 
 /// Per-code-block hooks. Errors short-circuit the export; the pyo3 bridge stores the original Python exception and re-raises it. `HlHook` receives `(code, lang, mode)` and returns highlighted markup: inner spans or a whole `<pre><code>` block for `Spans`, `<hl-code toks=...>` component markup for `Api`. `None` leaves the block plain.
-pub type HlLangHook<'a> = &'a (dyn Fn(&str, Option<&str>) -> Result<Option<String>, String> + Send + Sync);
-pub type CodeWrapHook<'a> = &'a (dyn Fn(&str, Option<&str>, &str) -> Result<Option<String>, String> + Send + Sync);
-pub type HlHook<'a> = &'a (dyn Fn(&str, &str, HlMode) -> Result<Option<String>, String> + Send + Sync);
+pub type HlLangHook<'a> = &'a dyn Fn(&str, Option<&str>) -> Result<Option<String>, String>;
+pub type CodeWrapHook<'a> = &'a dyn Fn(&str, Option<&str>, &str) -> Result<Option<String>, String>;
+pub type HlHook<'a> = &'a dyn Fn(&str, &str, HlMode) -> Result<Option<String>, String>;
 
 #[derive(Default)]
 pub struct HtmlExportOptions<'a> {
     pub reftypes: Option<HashMap<String, (String, String)>>, pub number_headings: Option<NumberHeadings>, pub hl: Option<HlMode>, pub toc: bool,
     pub refs: RefsMode, pub id_prefix: String, pub fn_salt: String, pub hl_lang: Option<HlLangHook<'a>>, pub code_wrap: Option<CodeWrapHook<'a>>,
-    pub hl_fn: Option<HlHook<'a>>, pub auto_ids: bool, pub gh_ids: bool, pub cite_style: Option<CiteStyle>
+    pub hl_fn: Option<HlHook<'a>>, pub encode_hook: Option<&'a EncodeHook<'a>>, pub auto_ids: bool, pub gh_ids: bool, pub cite_style: Option<CiteStyle>
 }
 
 /// Lower an MDHTML fragment to finished HTML; returns the markup and the export's warnings.
 pub fn export_html(src: &str, opts: &HtmlExportOptions) -> Result<(String, Vec<String>), String> { export_document(&import::from_mdhtml(src), opts) }
 
-/// Bake and export a semantic document; generated navigation ids are not symbolic reference targets.
+/// Bake and export a semantic document. Use [`import::parse_md`] to interpret embedded HTML before export.
 pub fn export_document(document: &crate::Document, opts: &HtmlExportOptions) -> Result<(String, Vec<String>), String> {
     let mut document = document.clone();
     bake_document(
         &mut document, &BakeOptions { reftypes: opts.reftypes.clone(), number_headings: opts.number_headings.clone(), refs: opts.refs, links: true,
             cite_style: opts.cite_style })?;
     let warnings = document.diagnostics.iter().map(ToString::to_string).collect();
-    let raw_html = |node: EncodeNode<'_>, _: &str| -> Result<Option<String>, String> {
-        match node {
-            EncodeNode::Block(Block::Raw { format, text }) | EncodeNode::Inline(crate::Inline::Raw { format, text }) => {
-                Ok(Some(if format == "html" { text.clone() } else { String::new() }))
-            }
-            _ => Ok(None),
-        }
-    };
-    let html = crate::render::encode_document_with(&document, &raw_html, true)?;
+    let html = crate::render::encode_with(&document, opts.encode_hook.unwrap_or(&keep), true, Output::Html)?;
     let mut ex = Exporter { dom: parse_fragment(&html, "body"), warnings, heads: Vec::new() };
     ex.run(opts)?;
     Ok((ex.dom.to_html(DOCUMENT), ex.warnings))
@@ -96,7 +88,6 @@ fn code_child(dom: &Dom, pre: NodeId) -> Option<NodeId> { dom.element_children(p
 
 impl Exporter {
     fn run(&mut self, opts: &HtmlExportOptions) -> Result<(), String> {
-        self.lower_panels();
         let els = elements(&self.dom);
         self.heads = els.iter().copied().filter(|&e| self.dom.tag(e).is_some_and(|n| HEADS.contains(&n)) && !is_unlisted(&self.dom, e)).collect();
         // Authored ids (present before `auto_ids` mints any) get a `data-id`
@@ -116,29 +107,6 @@ impl Exporter {
             self.prepend(DOCUMENT, nav);
         }
         Ok(())
-    }
-
-    /// Render the explicit panel contract. Titles are already non-heading headers.
-    fn lower_panels(&mut self) {
-        let els = elements(&self.dom);
-        for &e in &els {
-            if self.dom.tag(e) != Some("div") || self.dom.attr(e, "data-panel").is_none() { continue; }
-            let title = self.dom.element_children(e).first().copied().filter(|&id| self.dom.tag(id) == Some("header"));
-            let disclosure = self.dom.attr(e, "data-disclosure").unwrap_or("fixed").to_string();
-            let folds = matches!(disclosure.as_str(), "open" | "closed");
-            let label = Panel::default_label(self.dom.attr(e, "data-callout").unwrap_or(""), folds);
-            if folds {
-                self.dom.rename(e, "details").unwrap();
-                if disclosure == "open" { self.dom.set_attr(e, "open", "").unwrap(); } else { self.dom.remove_attr(e, "open").unwrap(); }
-            }
-            if let Some(h) = title { if folds { self.dom.rename(h, "summary").unwrap(); } } else {
-                if label.is_empty() { continue; }
-                let title = self.dom.create_element(if folds { "summary" } else { "header" }, &[]);
-                let text = self.dom.create_text(&label);
-                self.dom.append_child(title, text).unwrap();
-                self.prepend(e, title);
-            }
-        }
     }
 
     /// Ids for headings without one: `slug` rules, or `slug_github` on the verbatim text with `gh_ids`, since GitHub keeps leading and doubled spaces significant. `-1` suffixes on duplicates; explicit ids join duplicate detection and win.

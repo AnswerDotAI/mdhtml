@@ -11,7 +11,7 @@ Dialect deviation: no ALDs - `{:name: ...}` has no definition meaning; glued to 
 Some paragraph.
 {: base .two}
 .
-<p id="id" class="two one" key="val">Some paragraph.</p>
+<p id="id" class="one two" key="val">Some paragraph.</p>
 ````````````````````````````````
 
 ```````````````````````````````` example

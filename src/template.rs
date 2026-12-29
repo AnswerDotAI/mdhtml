@@ -5,8 +5,9 @@ use crate::ast::Operation;
 /// A token's classified kind. `Unknown` is a fact (unregistered sigil, empty body, or sigil without a name), not an error: policy lives in the engine.
 pub use crate::ast::TokenKind;
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct TemplateToken { pub syntax: String, pub body: String, pub kind: TokenKind, pub name: String, pub form: TemplateForm }
+/// A template token as written: `body` is what its delimiters enclose, and `form` is its delimiter's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplateToken { pub syntax: String, pub body: String, pub kind: TokenKind, pub name: String, pub form: TemplateForm }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HtmlToken { pub start: usize, pub end: usize, pub token: TemplateToken }

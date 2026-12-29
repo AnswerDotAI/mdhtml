@@ -2,8 +2,8 @@ import re
 
 import pytest
 
-from mdhtml import import_mdhtml, mdhtml2dom, mdhtml2html, mdhtml2md, mdhtml2typst, mdhtml2gfm, md2gfm, md2mdhtml
-from mdhtml.mustache import MUSTACHE, mustache_code
+from mdhtml import Document, image_source, import_mdhtml, mdhtml2dom, mdhtml2html, mdhtml2typst, mdhtml2gfm, md2gfm, md2mdhtml, parse_md
+from mdhtml.mustache import MUSTACHE, mustache_code, mustache_pill
 from helpers import PNG_B64, normalize_html
 
 AGREEMENT = """---
@@ -230,6 +230,8 @@ def test_code_hooks():
     assert 'language-sql' in h and '<span class="hl-keyword">SELECT</span>' in h   # remapped, then highlighted
     assert 'data-lang="demo"' in h and '<code class="language-demo"><em>x</em></code>' in h
     assert '<pre class="mermaid">graph TD\n</pre>' in h and 'language-mermaid' not in h
+    def fail(text, lang): raise LookupError(lang)
+    with pytest.raises(LookupError): mdhtml2html(src, highlight=fail)
 
 def test_hl_lang_alias():
     h = mdhtml2html(md2mdhtml('```py\n1+1\n```\n\n```nosuchlang\nx\n```\n'))
@@ -246,7 +248,7 @@ def test_hl_lang_alias():
     ('{data-panel=""}', None, 'fixed'),
 ])
 def test_panels_across_exports(opener, kind, state):
-    from mdhtml import blocks, mdhtml2dom, mdhtml2md, mdhtml2typst
+    from mdhtml import blocks, mdhtml2dom, mdhtml2typst
     source = f'::: {opener}\n## A *label* {{#label}}\n\nBody.\n\n### Real heading\n\nTail.\n:::\n'
     mdhtml = md2mdhtml(source)
     panel = mdhtml2dom(mdhtml).element_children[0]
@@ -264,7 +266,6 @@ def test_panels_across_exports(opener, kind, state):
     typst = mdhtml2typst(mdhtml, number_headings='decimal')
     assert '#strong[A #emph[label]]' in typst and 'Body.' in typst and 'Tail.' in typst
     assert '=== Real heading' in typst
-    assert normalize_html(md2mdhtml(mdhtml2md(mdhtml))) == normalize_html(mdhtml)
     gfm = md2gfm(source)
     assert '::: ' not in gfm and '#label' not in gfm
     assert 'A *label*' in gfm or 'A <em>label</em>' in gfm
@@ -296,12 +297,9 @@ def test_panel_default_label_and_ordinary_div():
     assert '<details' not in mdhtml2html(ordinary)
 
 
-def test_panel_titles_references_and_nested_roundtrip():
-    from mdhtml import mdhtml2md
+def test_panel_nested_titles_and_references():
     source = (':::: callout-note\n## Label {#label}\n\n## Body heading {#sec-body}\n\n'
         '::: callout-tip\n## Inner title\n\nSee [-@label]{ref=text} and [@sec-body].\n:::\n::::\n\n## After\n')
-    html = md2mdhtml(source)
-    assert normalize_html(md2mdhtml(mdhtml2md(html))) == normalize_html(html)
     gfm = md2gfm(source, number_headings='decimal')
     rendered_gfm = md2mdhtml(gfm, math='off')
     assert '<h2>1. Body heading</h2>' in rendered_gfm and '<h2>2. After</h2>' in rendered_gfm
@@ -349,7 +347,7 @@ def test_md2gfm_nested_containers():
     smp = md2gfm(sample_md(), implicit_figures=True)   # the full feature sample lowers cleanly
     assert 'per Section ' in smp                         # refs in the fenced-div container resolve
     assert smp.count('{#sec-payment}') == 1              # real heading stripped; fenced example untouched
-    figures = '- ![nested](nested.png)\n\n> ![quoted](quoted.png)\n\n![top](top.png)\n'
+    figures = '- item\n  ![nested](nested.png)\n\n> ![quoted](quoted.png)\n\n![top](top.png)\n'
     out = md2gfm(figures, implicit_figures=True)
     assert 'nested.png' in out and 'quoted.png' in out and 'Figure 1: nested' in out and 'Figure 2: quoted' in out and 'Figure 3: top' in out
 
@@ -388,18 +386,21 @@ def test_md2gfm_strip_and_raw():
     md = ('A [word]{.hl} and [link](u){.x} and `c`{.y} and *em*{.e}.\n\n{: .note}\nPara with IAL.\n\n'
         '::: warn\nInner *md*.\n:::\n\n'
         '```{=md}\nRaw *stays*.\n```\n\n```{=docx}\n<w:p/>\n```\n\n'
-        '```{=html}\n<table><tr><td>1</td></tr></table>\n```\n\nInline `<i>x</i>`{=html} raw.\n')
+        '```{=html}\n<table><tr><td>1</td></tr></table>\n```\n\nInline `<i>*x* [y](u)</i>`{=html} raw.\n')
     out = md2gfm(md)
     assert 'A word and [link](u) and `c` and *em*.' in out
     assert '{: .note}' not in out and 'Para with IAL.' in out
     assert ': warn' not in out and 'Inner *md*.' in out and ':::' not in out
-    assert 'Raw *stays*.' in out and '{=md}' not in out and 'w:p' not in out
-    assert '<table>' not in out and '<i>x</i>' not in out       # non-md raw drops by default
+    assert 'Raw *stays*.' in out and '{=md}' not in out
+    assert '```{=docx}\n<w:p/>\n```' in out and '```{=html}\n<table>' in out
+    from html import unescape
+    assert 'Inline <code data-format="html"><i>*x* [y](u)</i></code> raw.' in unescape(out)
+    assert '<i>' not in out and '*x*' not in out and '[y](u)' not in out
     assert out.warnings == []
     out2 = md2gfm(md, raw=('md', 'html'))
     assert '<table><tr><td>1</td></tr></table>' in out2         # html raw splices for GFM targets
-    assert 'Inline <i>x</i> raw.' in out2
-    assert '{=html}' not in out2 and 'w:p' not in out2          # formats outside `raw` still drop
+    assert 'Inline <i>*x* [y](u)</i> raw.' in out2
+    assert '{=html}' not in out2 and '{=docx}' in out2
 
 
 def test_mdhtml2gfm_metadata_and_attributes():
@@ -433,12 +434,10 @@ def test_mdhtml2gfm_inline_content_and_custom_blocks():
     assert md2gfm(r'\( y \)') == '$y$\n'
     assert '<em>label</em>' in out and '<code>{{name}}</code>' in out and '<strong>raw</strong>' in out and '$y$' in out
     assert '<template' not in out and 'class="math' not in out and 'Alpha\n\nBeta' in out
-    assert '<td><code>{{company}}</code>' in out
-    with pytest.raises(ValueError, match='requires tmpl'): mdhtml2gfm(table)
-    math_table = '<table><tr><td><span class="math inline">x</span></td></tr></table>'
-    with pytest.raises(ValueError, match='pipe table'): mdhtml2gfm(math_table)
-    note_table = '<table><tr><td><sup><a href="#fn-n" class="footnote-ref">1</a></sup></td></tr></table>'
-    with pytest.raises(ValueError, match='pipe table'): mdhtml2gfm(note_table)
+    assert '<td>\n\n`{{company}}`\n\n</td>' in out
+    note = '<table><tr><td colspan="2"><span class="math inline">x</span><sup><a href="#fn-n" class="footnote-ref">1</a></sup></td></tr></table>'
+    out = mdhtml2gfm(note + '<section class="footnotes"><ol><li id="fn-n">Details</li></ol></section>')
+    assert '<td colspan="2">\n\n$x$[^n]\n\n</td>' in out and '[^n]: Details' in out
 
 
 def test_md2gfm_imgdir(tmp_path):
@@ -521,16 +520,21 @@ def test_md2gfm_standard_content():
 def test_md2gfm_templates():
     from mdhtml.mustache import mustache_code
     md = 'Pay {{sal}} now.\n\n{{#opt}}\n\nGranted {{n}}, not `{{code}}`.\n\n{{/opt}}\n'
-    with pytest.raises(ValueError, match='requires tmpl'): md2gfm(md, templates=MUSTACHE)
+    fallback = md2gfm(md, templates=MUSTACHE)
+    assert 'Pay `<template data-op="mustache:value" data-name="sal"></template>` now.' in fallback
+    assert '```html\n<template data-op="mustache:section" data-name="opt"></template>\n```' in fallback
     out = md2gfm(md, templates=MUSTACHE, tmpl=mustache_code)
     assert 'Pay `{{sal}}` now.' in out
     assert '`{{#opt}}`\n' in out and '`{{/opt}}`\n' in out        # block-form tokens rewritten on their own lines
     assert 'Granted `{{n}}`, not `{{code}}`.' in out              # code spans never treated as tokens
     assert '> `{{x}}`\n' in md2gfm('> {{x}}\n', templates=MUSTACHE, tmpl=mustache_code)
     table = '| Item |\n| --- |\n{{#items}}\n| {{name}} |\n{{/items}}\n'
-    with pytest.raises(ValueError, match='requires tmpl'): md2gfm(table, templates=MUSTACHE)
     out = md2gfm(table, templates=MUSTACHE, tmpl=mustache_code)
-    assert '`{{#items}}`' in out and '| `{{name}}` |' in out and '`{{/items}}`' in out
+    assert out.count('Item') == 1 and out.index('Item') < out.index('`{{#items}}`') < out.index('`{{name}}`') < out.index('`{{/items}}`')
+    names = []
+    em = '<p>x<em> <template data-op="mustache:value" data-name="two"></template> </em>y</p>'
+    out = mdhtml2gfm(em, tmpl=lambda n: names.append(n['name']) or mustache_code(n))
+    assert names == ['two'] and 'x<em> `{{two}}` </em>y' in out
 
 
 LENIENT_MD = '# D\n\nSee [@sec-x], [@nope], and [@sec-x; @gone].\n\n## T {#sec-x}\n'
@@ -580,3 +584,49 @@ See [@eq-a], [-@eq-b], and [@eq-b; @eq-c].
     assert 'a = 1\n\\tag{1}' in html and 'b = 2\n\\tag{2}' in html and 'c = 3\n\\tag{3}' in html
     assert '$$\nx = y\n$$' in gfm and '> b = 2\n> \\tag{2}\n> $$' in gfm and '  c = 3\n  \\tag{3}\n  $$' in gfm
     assert 'See Equation 1, 2, and Equations 2 and 3.' in gfm and '[@' not in gfm
+
+
+def test_import_lone_refs_raw_html_guard_and_checkbox():
+    src = '## Intro {#sec-a}\n\n- [@sec-a]\n\n| [@sec-a] |\n|---|\n| [@sec-a] |\n\n::: note\n[@sec-a]\n:::\n'
+    html = mdhtml2html(md2mdhtml(src))
+    assert html.count('Section 1') == 4 and 'data-ref' not in html
+    assert Document.from_mdhtml('<span id="def-x"></span>').blocks[0]['children'][0]['attrs']['id'] == 'def-x'
+    doc = parse_md('- [x] done\n\nline1\nline2\n\n![pic](café.png)\n\na < b\n')
+    assert any(c['type'] == 'soft_break' for c in doc.blocks[1]['children']) and doc.blocks[2]['children'][0]['url'] == 'café.png'
+    assert image_source('caf%C3%A9.png') == ('café.png', None)
+    assert Document.from_mdhtml('<ul><li>\n<input type="checkbox" checked> a</li></ul>').blocks[0]['items'][0]['checked'] is True
+    assert Document.from_mdhtml('<pre>a\n\n').blocks[0]['text'] == 'a\n\n'
+
+
+def test_callbacks_see_urls_before_output_escaping():
+    doc = parse_md('[go](café.png)\n\n<p><img src="a b.pdf"></p>\n\n<!-- note -->')
+    urls = []
+    def collect(node, html): urls.append(node['url'])
+    html = mdhtml2html(doc, callbacks=dict(link=collect, image=collect))
+    assert urls == ['café.png', 'a b.pdf']
+    assert 'href="caf%C3%A9.png"' in html and 'src="a%20b.pdf"' in html
+
+
+def test_mdhtml2html_direct_callbacks():
+    src = r'''## H {#sec-a}
+
+See [@sec-a], #_deadbeef, {{val}}, and ![p](doc.pdf).
+
+```{=html}
+<b>ok</b>
+```
+
+\[
+x^2
+\]
+{: #eq-x}
+'''
+    seen = {}
+    cbs = dict(operation=mustache_pill, raw_block=lambda n, h: h,
+        image=lambda n, h: '<details><summary>PDF</summary><embed src="doc.pdf" type="application/pdf"></details>',
+        text=lambda n, h: h.replace('#_deadbeef', '<a href="#_deadbeef">#_deadbeef</a>') if '#_deadbeef' in h else None,
+        math_block=lambda n, h: seen.update(num=n['number']['display'], default=h) or f'<math display="block">{n["tex"]}</math>\n')
+    out = mdhtml2html(parse_md(src, templates=MUSTACHE), hl=None, callbacks=cbs)
+    assert 'Section 1' in out and '<a href="#_deadbeef">#_deadbeef</a>' in out and 'tmpl-var' in out
+    assert '<b>ok</b>' in out and 'application/vnd.mdhtml.raw' not in out
+    assert '<details><summary>PDF</summary><embed src="doc.pdf"' in out and seen['num'] == '1' and r'\tag{1}' in seen['default']

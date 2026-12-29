@@ -32,6 +32,14 @@ fn wrapping_does_not_create_blocks() {
     assert!(!wrapped.contains("\n- "));
     assert!(!wrapped.contains("\n# "));
     assert!(!wrapped.contains("\n{: "));
+    assert_eq!(wrap_md("one two ![a](u) three\n", Some(8)), "one two ![a](u)\nthree\n");
+    // Joining these lines would open a div.
+    let source = ":::\nmore\n";
+    assert_eq!(wrap_md(source, None), source);
+    for (open, close) in [("::: note", ":::"), (r#"<x-panel markdown="1">"#, "</x-panel>")] {
+        let wrapped = wrap_md(&format!("{open}\nbefore {close} after\n{close}"), Some(6));
+        assert!(!wrapped.contains(&format!("\n{close}\n")), "{wrapped}");
+    }
 }
 
 #[test]

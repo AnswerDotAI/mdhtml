@@ -11,7 +11,7 @@ from fastcore.meta import delegates
 from fastcore.script import call_parse
 from fastcore.xtras import to_data_url
 
-from . import dialect_css, math_js, meta_table, mdhtml2dom, mdhtml2html, md2mdhtml
+from . import dialect_css, math_js, meta_table, mdhtml2dom, mdhtml2html, parse_md
 from .export import _fastpylight, image_source
 from .mustache import MUSTACHE, mustache_pill
 from ._cli import parse_args, read_src
@@ -140,10 +140,11 @@ def main(
     **kwargs
 ):
     "Read Markdown and write a finished HTML page"
-    tmpl = dict(templates=MUSTACHE, callbacks={'operation': mustache_pill}) if templates else {}
-    src = md2mdhtml(read_src(file), implicit_figures=implicit_figures, frontmatter=frontmatter, **tmpl, **kwargs)
+    doc = parse_md(read_src(file), implicit_figures=implicit_figures, frontmatter=frontmatter,
+        templates=MUSTACHE if templates else None, **kwargs)
     browse = out is None and sys.stdout.isatty()
-    title,html = _render(file, src, hl, inline=browse and not fragment, stream=sys.stderr, code_wrap=_code_wrap,
+    title,html = _render(file, doc, hl, inline=browse and not fragment, stream=sys.stderr, code_wrap=_code_wrap,
+        callbacks={'operation': mustache_pill} if templates else None,
         auto_ids=auto_ids, gh_ids=gh_ids, refs=refs, number_headings=number_headings, toc=toc, cite_style=cite_style)
     res = html if fragment else page(html, hl=hl, title=title, theme=theme, dark_theme=dark_theme, preview=refs != RefsMode.resolve,
         head=(f"<style>{PAGE_CSS}</style>",))

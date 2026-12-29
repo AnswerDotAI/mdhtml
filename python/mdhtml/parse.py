@@ -1,6 +1,6 @@
 r"""Parse `md` and MediaWiki into immutable semantic `Document` trees, inspect source spans, and rewrite markup selectively.
 
-`parse_md` and `parse_wiki` return a shared immutable `Document` consumed by every exporter (`mdhtml2html`, `mdhtml2gfm`, `mdhtml2typst`, `mdhtml2pdf`). Direct helpers (`md2mdhtml`, `mdhtml2md`, `md2dom`, `wrap_md`) convert strings or mutable `fast5ever` DOMs without managing a `Document` manually.
+`parse_md` and `parse_wiki` return a shared immutable `Document` consumed by every exporter (`mdhtml2html`, `mdhtml2gfm`, `mdhtml2typst`, `mdhtml2pdf`). Direct helpers (`md2mdhtml`, `mdhtml2gfm`, `md2dom`, `wrap_md`) convert strings or mutable `fast5ever` DOMs without managing a `Document` manually.
 
 ```{python}
 doc = parse_md("# Overview\n\nSee [@sec-setup].\n\n## Setup {#sec-setup}\n\nReady.")
@@ -27,12 +27,12 @@ from fast5ever import Element, Node
 from fastcore.meta import delegates
 from fastcore.tools import replace_spans
 from ._native import (blocks as _blocks, frontmatter_meta as _frontmatter_meta, inlines as _inlines,
-    parse_md as _parse_md, source_nodes as _source_nodes)
-from .export import _Export, import_mdhtml
+    parse_md as _parse_md, source_nodes as _source_nodes, template_arg as _template_arg)
+from .export import _Export
 
 __all__ = [
     "parse_md", "parse_wiki", "Document",
-    "md2mdhtml", "Mdhtml", "mdhtml2md", "wiki2mdhtml", "md2dom", "mdhtml2dom", "wrap_md",
+    "md2mdhtml", "Mdhtml", "wiki2mdhtml", "md2dom", "mdhtml2dom", "wrap_md",
     "blocks", "inlines", "rewrite", "replacements", "DASHES", "TemplateDelimiter", "ops",
     "split_frontmatter", "highlight_md",
 ]
@@ -47,7 +47,7 @@ def _template_args(templates):
     if templates is None: return None
     templates = list(templates)
     if any(not isinstance(x, TemplateDelimiter) for x in templates): raise TypeError("templates must contain TemplateDelimiter objects")
-    return [(x.syntax, x.open, x.close, x.balance, x.form, x.sigils) for x in templates]
+    return [x._arg for x in templates]
 
 
 def _normalize_offsets(src: str) -> tuple[str, list[int]]:
@@ -130,11 +130,6 @@ class Mdhtml(_Export):
         return MappingProxyType(dict(_frontmatter_meta(self.frontmatter)))
 
     def __getnewargs__(self): return (str(self), self.warnings, self.frontmatter)
-
-
-def mdhtml2md(src: str | Document | Node) -> str:
-    "Serialize MDHTML or a `Document` to normalized `md` dialect source, retaining attached frontmatter."
-    return import_mdhtml(src).markdown()
 
 
 def wiki2mdhtml(wikitext: str) -> Mdhtml:
@@ -239,18 +234,8 @@ class TemplateDelimiter:
     sigils: tuple[str, str, str] | None = None    # Optional `(open, inverted, close)` range sigils, e.g. `('#', '^', '/')`
 
     def __post_init__(self):
-        if not isinstance(self.syntax, str) or not self.syntax: raise ValueError("template syntax must be a non-empty string")
-        if not isinstance(self.open, str) or not self.open: raise ValueError("template open delimiter must be a non-empty string")
-        if not isinstance(self.close, str) or not self.close: raise ValueError("template close delimiter must be a non-empty string")
-        if self.form not in {"auto", "inline", "block"}: raise ValueError("template form must be 'auto', 'inline', or 'block'")
-        if self.balance is not None:
-            if not isinstance(self.balance, tuple) or len(self.balance) != 2 or any(not isinstance(x, str) or len(x) != 1 for x in self.balance):
-                raise ValueError("template balance must be a pair of single characters")
-            if self.balance[0] == self.balance[1]: raise ValueError("template balance characters must differ")
-        if self.sigils is not None:
-            if not isinstance(self.sigils, tuple) or len(self.sigils) != 3 or any(not isinstance(x, str) or not x for x in self.sigils):
-                raise ValueError("template sigils must be a (open, inverted, close) triple of non-empty strings")
-            if len(set(self.sigils)) != 3: raise ValueError("template sigils must be distinct")
+        arg = _template_arg(self.syntax, self.open, self.close, self.form, self.balance or (), self.sigils or ())
+        object.__setattr__(self, '_arg', arg)
 
 
 def ops(

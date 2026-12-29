@@ -1,5 +1,5 @@
 use mdhtml::{
-    ChunkStart, Options, document_chunk_ranges_structural, document_chunks_structural, md_chunks, md_chunks_greedy, md_chunks_structural, parse, render_md,
+    ChunkStart, Options, document_chunk_ranges_structural, document_chunks_structural, md_chunks, md_chunks_greedy, md_chunks_structural, parse, render_gfm,
 };
 
 #[test]
@@ -35,11 +35,11 @@ fn structural_chunking_never_cuts_inside_blocks() {
 fn document_chunking_uses_the_existing_tree() {
     let text = "# T\n\none two three four\n\n## A\n\nfive six seven eight\n\n### B\n\nnine ten eleven twelve";
     let document = parse(text, &Options::default());
-    let chunks = document_chunks_structural(&document, 6);
-    assert!(chunks.len() > 1);
-    assert_eq!(chunks[0].start, ChunkStart::Heading(1));
-    assert!(chunks.iter().any(|chunk| chunk.start == ChunkStart::Heading(2)));
-    assert!(chunks.iter().skip(1).all(|chunk| chunk.md.starts_with("# T")));
+    for chunks in [document_chunks_structural(&document, 6), md_chunks_structural(text, 6), md_chunks_structural(&text.replace('\n', "\r"), 6)] {
+        assert_eq!(chunks[0].start, ChunkStart::Heading(1));
+        assert!(chunks.iter().any(|chunk| chunk.start == ChunkStart::Heading(2)));
+        assert!(chunks.last().unwrap().md.starts_with("# T\n## A\n\n### B"));
+    }
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn document_ranges_reconstruct_chunks() {
         parse("---\ntitle: Ranges\n---\n\n# Title\n\nIntro words here.\n\n## A\n\nMore words here.\n\n## B\n\nLast words here.", &Options::default());
     let chunks = document_chunks_structural(&document, 5);
     let (source, indexed) = document_chunk_ranges_structural(&document, 5);
-    assert_eq!(source, render_md(&document));
+    assert_eq!(source, render_gfm(&document));
     let rebuilt: Vec<_> = indexed.into_iter().map(|chunk| chunk.prefix + &source[chunk.range]).collect();
     assert_eq!(rebuilt, chunks.into_iter().map(|chunk| chunk.md).collect::<Vec<_>>());
 }
@@ -59,6 +59,8 @@ fn document_chunks_do_not_copy_footnotes() {
     assert!(!document.footnotes.is_empty());
     let chunks = document_chunks_structural(&document, 5);
     assert!(chunks.iter().all(|chunk| !chunk.md.contains("Footnote text")));
+    let script = parse("```{python}\n1 + 1\n```", &Options::default());
+    assert!(document_chunks_structural(&script, 5).is_empty());
 }
 
 #[test]

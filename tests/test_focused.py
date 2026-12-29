@@ -1,9 +1,9 @@
 "Focused dialect/math/raw-HTML behavior (ported from tests/focused.rs)."
 from pathlib import Path
 from types import MappingProxyType
-import pytest
+import pytest, re
 
-from mdhtml import Document, blocks, inlines, md2mdhtml, mdhtml2typst, parse_md
+from mdhtml import Document, blocks, inlines, md2mdhtml, mdhtml2html, mdhtml2typst, parse_md, rewrite
 from helpers import assert_html
 
 FIX = Path(__file__).parent / "fixtures"
@@ -27,9 +27,11 @@ def test_math_document():
     source = 'Inline \\(y\\), $x$ costs $5 and $$z$$.\n\n\\[\na^2\n\\]\n'
     html = md2mdhtml(source)
     assert '<span class="math inline">y</span>' in html and '$x$' in html and '$5 and' in html
-    assert '<span class="math display">z</span>' in html and '<div class="math display">a^2</div>' in html
+    assert '$$z$$' in html and '<div class="math display">a^2</div>' in html
     dollars = md2mdhtml(source, math='dollars')
-    assert '<span class="math inline">x</span>' in dollars and '$5 and' in dollars and '<span class="math display">z</span>' in dollars
+    assert '<span class="math inline">x</span>' in dollars and '$5 and' in dollars and '$$z$$' in dollars
+    for src,tex in (('$5 and $x^2$ and $y$', ['x^2','y']), ('$a$5$', ['5']), (r'$\$5$ and $a\$b$', [r'\$5',r'a\$b'])):
+        assert re.findall('math inline">(.*?)<', md2mdhtml(src, math='dollars')) == tex
     assert 'class="math' not in md2mdhtml(source, math='off')
     untouched = md2mdhtml(source, math='on')
     assert 'class="math' not in untouched and '\\(y\\)' in untouched and '\\[' in untouched
@@ -52,7 +54,7 @@ def test_long_nonascii_words_near_autolink_cap_do_not_error():
 def test_bare_autolinks_in_brackets():
     link = '<a href="http://x.org/a">http://x.org/a</a>'
     # A bare URL ends at a `]` it did not open
-    assert f"<p>See {link} " in md2mdhtml("Text^[See http://x.org/a]")
+    assert f"See {link} " in md2mdhtml("Text^[See http://x.org/a]")
     assert md2mdhtml("http://x.org/a] http://x.org/a[1]") == f'<p>{link}] <a href="http://x.org/a%5B1%5D">http://x.org/a[1]</a></p>\n'
     # Bare URLs and emails stay text directly inside brackets that can become a link, image or span
     assert md2mdhtml("[http://x.org/a](http://x.org/a)") == f"<p>{link}</p>\n"
@@ -104,19 +106,16 @@ def test_emphasis_strong_strike_trailing_attrs():
     assert_html(md2mdhtml('a **x** {.c} b\n'), '<p>a <strong>x</strong> {.c} b</p>')
 
 def test_table_ial_line_attaches():
-    html = md2mdhtml('a|b\n-|-\n1|2\n{: .c}\n')
-    assert html.startswith('<table class="c">')
-    assert '{: .c}' not in html
+    html = md2mdhtml('a|b\n-|-\n1|2\n{: .c}\nnext')
+    assert html.startswith('<table class="c">') and '<p>next</p>' in html
 
 
 def test_table_dash_widths():
-    from mdhtml import mdhtml2md
     for sep, widths in (("|---|---------|", "3fr 9fr"), (" :--- | ---------: ", "3fr 9fr"), ("|:-:|---|", "1fr 3fr")):
         src = f"| A | B |\n{sep}\n| x | [link](https://example.com) |\n"
         html = md2mdhtml(src)
         assert f'colwidths="{widths}"' in html
         assert_html(html, md2mdhtml(src + f'{{: colwidths="{widths}"}}'))
-        assert_html(md2mdhtml(mdhtml2md(html)), html)
     nested = "> - | A | B |\n>   |:---|---------:|\n>   | x | y |\n"
     assert 'colwidths="3fr 9fr"' in md2mdhtml(nested)
 
@@ -171,13 +170,15 @@ def test_ref_non_matches():
 
 def test_para_attrs_ial_only():
     assert md2mdhtml('text {.x}') == '<p>text {.x}</p>\n'            # same-line para attrs are gone
-    assert md2mdhtml('text\n{: .x}') == '<p class="x">text</p>\n'    # glued IAL below binds
+    assert_html(md2mdhtml('text\n{: .x}\nnext'), '<p class="x">text</p><p>next</p>')
     assert md2mdhtml('{: .x}\ntext') == '<p class="x">text</p>\n'    # glued IAL above binds
     html = md2mdhtml('text\n\n{: .x}')                               # isolated IAL is literal
     assert '<p>{: .x}</p>' in html and 'class' not in html
     assert md2mdhtml('# H\n\n[a]: /u\n{: .x}\ntext') == '<h1>H</h1>\n<p class="x">text</p>\n'
     html = md2mdhtml('one\n\n{: .x}\n\ntwo')
     assert '<p>{: .x}</p>' in html and 'class' not in html
+    src = '> {: .x}\n> {: .y}\n\ntext\n{: .x}'
+    assert rewrite(src, {'text':lambda n:n['source'].upper()}) == '> {: .X}\n> {: .Y}\n\nTEXT\n{: .x}'
     assert md2mdhtml('# H {.x}') == '<h1 class=\"x\">H</h1>\n'                # headings keep same-line attrs
 
 def test_table_captions():
@@ -204,7 +205,35 @@ def test_implicit_figures_are_opt_in():
     assert blocks(src)[0]["type"] == "paragraph"
 
 
+def test_lone_images_and_formulas_are_blocks():
+    def image(node, default_html): return f'<a href="{node["url"]}">{node["alt"]}</a>' if node['url'].endswith('.pdf') else None
+    def image_block(node, default_html):
+        child, = node['children']
+        assert_html(default_html, f'<p><a href="{child["url"]}">{child["alt"]}</a></p>')      # `image` has already run
+        return f'<details>{child["alt"]}</details>'
+    src = 'Text\n![a](a.pdf)\nMore ![b](b.png) ![d](d.pdf)\n\\[x\\]\nand $$y$$\n\n- item\n  ![c](c.pdf)\n- end\n'
+    html = md2mdhtml(src, callbacks={'image': image, 'image_block': image_block})
+    assert_html(html, '<p>Text</p><details>a</details><p>More <img src="b.png" alt="b"> <a href="d.pdf">d</a></p><div class="math display">x</div>'
+        '<p>and $$y$$</p><ul><li>item<details>c</details></li><li>end</li></ul>')
+    assert_html(md2mdhtml('![a](a.png)'), '<p><img src="a.png" alt="a"></p>')
+
+    table = '<table><tr><td><img src="a.pdf" alt="a"></td><td><p><img src="b.pdf" alt="b"></p></td></tr></table><!-- note -->'
+    html = mdhtml2html(parse_md(table), callbacks={'image': image, 'image_block': image_block})
+    assert '<td><a href="a.pdf">a</a></td>' in html and '<td><details>b</details></td>' in html
+
+    # Beside a list marker or footnote label, they are the item's text
+    src = '- ![a](a.pdf)\n  more\n- $$x$$\n\n<div>q</div>\n\n1. ![b](b.pdf)\n\n2. t[^n]\n\n[^n]: ![c](c.pdf)\n'
+    html = mdhtml2html(parse_md(src), callbacks={'image': image, 'image_block': lambda node, html: '<details></details>'})
+    assert '<li><a href="a.pdf">a</a> more</li>' in html and '<li>$$x$$</li>' in html and '<details>' not in html
+
+    source = '1. $$x$$\n2. $$\n   y\n   $$\n\n$$a$$ and $$b$$\n\n$$c$$'
+    assert_html(md2mdhtml(source, math='dollars'), '<ol><li>$$x$$</li><li><div class="math display">y</div></li></ol>'
+        '<p>$$a$$ and $$b$$</p><div class="math display">c</div>')
+    assert not any(node['type'] == 'math_inline' for node in inlines(source, math='dollars'))
+
+
 def test_div_closers_respect_open_leaves_and_close_innermost_first():
+    assert_html(md2mdhtml('::: note Some title'), '<p>::: note Some title</p>')
     h = md2mdhtml('::: note\n\n```\n:::\n```\n\nafter\n\n:::\n')                # colon line inside an open fence is code text
     assert_html(h, '<div class="note"><pre><code>:::\n</code></pre><p>after</p></div>')
     h = md2mdhtml('::: outer\n::: inner\ntext\n:::\nmore\n:::\n')               # equal fences: innermost div closes first
@@ -216,12 +245,17 @@ def test_div_closers_respect_open_leaves_and_close_innermost_first():
 
 def test_strict_numbered_lists():
     assert_html(md2mdhtml("3. a\n4. b\n"), "<p>3. a\n4. b</p>")                     # a numbered list opens only at 1
-    assert_html(md2mdhtml("1. only\n"), "<p>1. only</p>")                           # one item in total is not a list
+    assert_html(md2mdhtml("5. # a\n"), "<p>5. # a</p>")                             # any other numbered line is text, whole
+    assert [n["start"] for n in inlines("1984. a\n")] == [0]
     assert_html(md2mdhtml("1. a\n2. b\n5. c\n"), "<ol><li>a</li><li>b</li></ol><p>5. c</p>")  # breaking the sequence breaks out of the list
-    assert_html(md2mdhtml("1. a\n1. b\n2. c\n"), "<ol><li>a</li><li>b</li><li>c</li></ol>")   # numbers may repeat or increment
+    assert_html(md2mdhtml("1. a\n1. b\n2. c\n"), "<ol><li>a</li></ol><ol><li>b</li><li>c</li></ol>")   # numbers may repeat or increment
+    from mdhtml.mustache import MUSTACHE
+    for block in ('![x](p)', '$$x$$', 'term\n: definition', '{{x}}'):
+        last = parse_md(f'1. one\n{block}\n2. two', templates=MUSTACHE).blocks[-1]
+        assert last['type'] == 'list' and last['start'] == 2
     h = md2mdhtml("1. a\n2. b\n\npara\n\n3. c\n")                                   # a same-level block interrupts; the sequence resumes
     assert_html(h, '<ol><li>a</li><li>b</li></ol><p>para</p><ol start="3"><li>c</li></ol>')
-    h = md2mdhtml("1. a\n\npara\n\n2. b\n")                                         # a resumed chain counts items across its segments
+    h = md2mdhtml("1. a\n\npara\n\n2. b\n")                                         # a list of one item resumes too
     assert_html(h, '<ol><li>a</li></ol><p>para</p><ol start="2"><li>b</li></ol>')
     h = md2mdhtml("1. a\n2. b\n\n## H\n\n3. c\n")                                   # a heading at or above the open section ends resumability
     assert_html(h, "<ol><li>a</li><li>b</li></ol><h2>H</h2><p>3. c</p>")
@@ -229,7 +263,7 @@ def test_strict_numbered_lists():
     assert_html(h, '<h2>S</h2><ol><li>a</li><li>b</li></ol><h3>sub</h3><p>para</p><ol start="3"><li>c</li></ol>')
     h = md2mdhtml("1. a\n2. b\n\n- x\n- y\n\n3. c\n")                               # a new list at the same level becomes the resume target
     assert_html(h, "<ol><li>a</li><li>b</li></ol><ul><li>x</li><li>y</li></ul><p>3. c</p>")
-    assert_html(md2mdhtml("- a\n  1. x\n"), "<ul><li>a\n1. x</li></ul>")     # the rules apply at every nesting level
+    assert_html(md2mdhtml("- a\n  1. x\n"), "<ul><li>a<ol><li>x</li></ol></li></ul>")     # the rules apply at every nesting level
     assert_html(md2mdhtml("1) a\n2) b\n"), "<p>1) a\n2) b</p>")                     # only the dot marker makes a numbered list
 
 def test_empty_inlines_and_escaped_subscript():

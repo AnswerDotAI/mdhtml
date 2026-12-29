@@ -2,8 +2,8 @@ use crate::ast::{Attr, Inline, Reference};
 use crate::attrs::{normalize_label, parse_braced_attr, parse_span_ial, raw_attr, scan_link_label, valid_link_label};
 use crate::block::{comment_end, parse_close_tag, parse_open_tag};
 use crate::entity::{decode_entities as decode_html_entities, unescape_backslash_punctuation};
-use crate::scan::{FailedScan, bounded_prefix};
-use crate::template::{TokenKind, token_at};
+use crate::scan::{FailedScan, bounded_prefix, find_unescaped};
+use crate::template::{TemplateToken, token_at};
 use crate::{Block, Footnote, MathMode, Options};
 use std::cell::RefCell;
 use std::cmp::Reverse;
@@ -17,141 +17,119 @@ const ESCAPED_AMP: char = '\u{E000}';
 pub(crate) struct LinkRef { pub url: String, pub title: Option<String>, pub attrs: Attr }
 
 pub struct InlineContext<'a> {
-    pub options: &'a Options, pub link_defs: &'a HashMap<String, LinkRef>, pub footnote_defs: &'a HashSet<String>,
-    pub events: Option<&'a RefCell<Vec<InlineEvent>>>, pub collect_data: bool, pub notes: RefCell<Vec<Footnote>>
+    pub options: &'a Options, pub link_defs: &'a HashMap<String, LinkRef>, pub footnote_defs: &'a HashSet<String>, pub notes: RefCell<Vec<Footnote>>,
+    /// Where the scan reports each construct, if anyone wants them.
+    pub nodes: Option<&'a RefCell<Vec<InlineNode>>>,
 }
 
 impl<'a> InlineContext<'a> {
     pub(crate) fn new(options: &'a Options, link_defs: &'a HashMap<String, LinkRef>, footnote_defs: &'a HashSet<String>) -> Self {
-        Self { options, link_defs, footnote_defs, events: None, collect_data: false, notes: RefCell::default() }
+        Self { options, link_defs, footnote_defs, notes: RefCell::default(), nodes: None }
     }
 
     pub(crate) fn scratch(&self) -> Self { Self::new(self.options, self.link_defs, self.footnote_defs) }
 }
 
-/// One inline construct's source range, emitted by the top-level inline scan when an event sink is wired into the `InlineContext` (see `inline_events`). Ranges are byte offsets into the scanned `src`, delimiters included; the target kinds cover only the portion named.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InlineEventKind {
-    Em,
+/// One inline node: a construct, or a run of plain text. Ranges are byte offsets into the source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineNode {
+    /// The whole node, delimiters included.
+    pub range: Range<usize>,
+    /// What lies between the delimiters, where child nodes can be. `None` for a leaf.
+    pub content: Option<Range<usize>>,
+    /// How many constructs enclose the node.
+    pub depth: usize, pub data: InlineData,
+}
+
+impl InlineNode {
+    /// What follows a link's or image's label: `(url)`, `[id]`, or nothing.
+    pub(crate) fn target(&self) -> Range<usize> { self.content.as_ref().map_or(self.range.end, |content| content.end + 1)..self.range.end }
+}
+
+/// An inline node's kind, with the fields that only it has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InlineData {
+    Text,
+    Emph,
     Strong,
     Strike,
     Highlight,
-    Code,
-    LinkTarget,
-    InlineLink { label_end: usize, image: bool },
-    Autolink,
-    Xref,
-    FootnoteRef,
-    Attr,
-    Template,
-    Comment,
-    /// A reference, collapsed, or shortcut link: `[text][id]`, `[text][]`, `[text]`.
-    RefLink { label_end: usize, image: bool },
-    /// A bracketed span with attributes, `[text]{.c}`, including the braces.
-    Span { label_end: usize },
-    /// An inline footnote, `^[...]`.
-    Note,
     Superscript,
     Subscript,
-    Math,
-    /// A code span with a raw-format attribute, `` `x`{=html} ``.
-    RawInline,
-    /// An inline HTML tag other than a comment.
-    Html,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct InlineEvent { pub start: usize, pub end: usize, pub kind: InlineEventKind, pub data: InlineData }
-
-fn collect_events(src: &str, ctx: &InlineContext<'_>, collect_data: bool) -> Vec<InlineEvent> {
-    let sink = RefCell::new(Vec::new());
-    let ctx = InlineContext { events: Some(&sink), collect_data, ..ctx.scratch() };
-    parse_inlines(src, &ctx);
-    let mut events = sink.into_inner();
-    events.sort_by_key(|e| (e.start, Reverse(e.end)));
-    events
-}
-
-/// Scan `src` with the real inline grammar, returning each construct's source range in start order.
-pub(crate) fn inline_events(src: &str, ctx: &InlineContext<'_>) -> Vec<InlineEvent> { collect_events(src, ctx, false) }
-
-/// One inline node: a construct, or a run of plain text (`kind` "text"). `range` is a byte range, delimiters included; `depth` counts the constructs that enclose it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InlineNode { pub kind: &'static str, pub range: Range<usize>, pub depth: usize, pub data: InlineData }
-
-/// The fields a node kind carries beyond its range.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum InlineData {
-    None,
-    /// A link or image. `label_range` is the source range inside `[...]`; `url_range` is the destination's source range, for the inline form only; a reference link's URL comes from its definition.
-    Link { reference: bool, url: String, title: Option<String>, label_range: Range<usize>, url_range: Option<Range<usize>>, alt: Option<String> },
+    /// `url_range` is the destination's source range. A reference link has none: its URL comes from its definition.
+    Link { url: String, title: Option<String>, url_range: Option<Range<usize>> },
+    /// `url_range` is as for `Link`.
+    Image { alt: String, url: String, title: Option<String>, url_range: Option<Range<usize>> },
+    /// A bracketed span with attributes, `[text]{.c}`, braces included.
+    Span,
+    /// An inline footnote, `^[...]`.
+    Footnote,
     Code { text: String },
     Math { delimiter: &'static str, tex: String },
+    /// A code span with a raw-format attribute, `` `x`{=html} ``.
     Raw { format: String, text: String },
-    Attrs { id: Option<String> },
-    Xref { refs: Vec<Reference>, tokens: Option<String> },
-    Template { syntax: String, body: String, kind: TokenKind, name: String },
-    FootnoteRef { label: String },
+    /// An inline HTML tag.
+    Html,
+    Comment,
     Autolink { url: String },
+    Xref { refs: Vec<Reference>, tokens: Option<String> },
+    FootnoteRef { label: String },
+    Attrs { id: Option<String> },
+    Template(TemplateToken),
 }
 
-/// The nodes of one scanned unit: every construct, and each run of text outside their markup, in start order. Ranges are byte offsets into `src`. A leaf (code, math, raw, HTML, attributes, ...) reports no children.
-pub(crate) fn inline_nodes(src: &str, ctx: &InlineContext<'_>) -> Vec<InlineNode> {
-    let mut is_text = vec![true; src.len()];
-    let mut items = Vec::new();
-    for ev in collect_events(src, ctx, true) {
-        let Some((kind, children)) = node_shape(&ev) else { continue };
-        let inner = children.clone().unwrap_or(ev.end..ev.end);
-        is_text[ev.start..inner.start].fill(false);
-        is_text[inner.end..ev.end].fill(false);
-        items.push((ev.start..ev.end, kind, children.is_none(), ev.data));
-    }
-    let mut i = 0;
-    while i < src.len() {
-        let start = i;
-        while i < src.len() && is_text[i] { i += 1; }
-        if i > start { items.push((start..i, "text", true, InlineData::None)); } else { i += 1; }
-    }
-    items.sort_by_key(|(r, ..)| (r.start, Reverse(r.end)));
-    let mut open: Vec<(usize, bool)> = Vec::new();
-    let mut out = Vec::new();
-    for (range, kind, leaf, data) in items {
-        while open.last().is_some_and(|&(end, _)| end <= range.start) { open.pop(); }
-        if open.last().is_some_and(|&(_, leaf)| leaf) { continue; }
-        out.push(InlineNode { kind, range: range.clone(), depth: open.len(), data });
-        if kind != "text" { open.push((range.end, leaf)); }
-    }
-    out
-}
-
-/// A construct's node kind and the range its children occupy, `None` for a leaf. A link's target is part of its link, not a node of its own.
-fn node_shape(ev: &InlineEvent) -> Option<(&'static str, Option<Range<usize>>)> {
-    use InlineEventKind as K;
-    let (s, e) = (ev.start, ev.end);
-    Some(match ev.kind {
-        K::Em => ("emph", Some(s + 1..e - 1)),
-        K::Strong => ("strong", Some(s + 2..e - 2)),
-        K::Strike => ("strike", Some(s + 2..e - 2)),
-        K::Highlight => ("highlight", Some(s + 2..e - 2)),
-        K::Superscript => ("superscript", Some(s + 1..e - 1)),
-        K::Subscript => ("subscript", Some(s + 1..e - 1)),
-        K::InlineLink { label_end, image } | K::RefLink { label_end, image } => {
-            (if image { "image" } else { "link" }, Some(s + if image { 2 } else { 1 }..label_end - 1))
+impl InlineData {
+    /// The kind's name, as Python's `inlines` reports it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Text => "text", Self::Emph => "emph", Self::Strong => "strong", Self::Strike => "strike", Self::Highlight => "highlight",
+            Self::Superscript => "superscript", Self::Subscript => "subscript", Self::Link { .. } => "link", Self::Image { .. } => "image",
+            Self::Span => "span", Self::Footnote => "footnote", Self::Code { .. } => "code", Self::Math { .. } => "math_inline",
+            Self::Raw { .. } => "raw_inline", Self::Html => "html_inline", Self::Comment => "comment", Self::Autolink { .. } => "autolink",
+            Self::Xref { .. } => "xref", Self::FootnoteRef { .. } => "footnote_ref", Self::Attrs { .. } => "attrs", Self::Template(_) => "template_token"
         }
-        K::Span { label_end } => ("span", Some(s + 1..label_end - 1)),
-        K::Note => ("footnote", Some(s + 2..e - 1)),
-        K::Code => ("code", None),
-        K::Math => ("math_inline", None),
-        K::RawInline => ("raw_inline", None),
-        K::Html => ("html_inline", None),
-        K::Comment => ("comment", None),
-        K::Autolink => ("autolink", None),
-        K::Xref => ("xref", None),
-        K::FootnoteRef => ("footnote_ref", None),
-        K::Attr => ("attrs", None),
-        K::Template => ("template_token", None),
-        K::LinkTarget => return None,
-    })
+    }
+
+    /// What `item` is, for the kinds whose fields it holds in full. The only links it gets are autolinks.
+    fn of(item: &Inline) -> Self {
+        match item {
+            Inline::Emph { .. } => Self::Emph, Inline::Strong { .. } => Self::Strong, Inline::Strike { .. } => Self::Strike,
+            Inline::Highlight { .. } => Self::Highlight, Inline::Superscript { .. } => Self::Superscript, Inline::Subscript { .. } => Self::Subscript,
+            Inline::Code { text, .. } => Self::Code { text: text.clone() },
+            Inline::Raw { format, text } => Self::Raw { format: format.clone(), text: text.clone() },
+            Inline::Link { url, .. } => Self::Autolink { url: url.clone() }, Inline::FootnoteRef { label } => Self::FootnoteRef { label: label.clone() },
+            Inline::Html(tag) if tag.starts_with("<!--") => Self::Comment, Inline::Html(_) => Self::Html, _ => unreachable!()
+        }
+    }
+}
+
+/// The nodes of one scanned unit: every construct, and each run of text outside their markup, in start order.
+pub(crate) fn inline_nodes(src: &str, ctx: &InlineContext<'_>) -> Vec<InlineNode> {
+    let sink = RefCell::new(Vec::new());
+    parse_inlines(src, &InlineContext { nodes: Some(&sink), ..ctx.scratch() });
+    let mut nodes = sink.into_inner();
+    let mut is_text = vec![true; src.len()];
+    for InlineNode { range, content, .. } in &nodes {
+        let content = content.clone().unwrap_or(range.end..range.end);
+        is_text[range.start..content.start].fill(false);
+        is_text[content.end..range.end].fill(false);
+    }
+    let mut end = 0;
+    for run in is_text.chunk_by(|a, b| a == b) {
+        let start = end;
+        end += run.len();
+        if run[0] { nodes.push(InlineNode { range: start..end, content: None, depth: 0, data: InlineData::Text }); }
+    }
+    nodes.sort_by_key(|node| (node.range.start, Reverse(node.range.end)));
+    let mut open: Vec<(usize, bool)> = Vec::new();
+    nodes.retain_mut(|node| {
+        while open.last().is_some_and(|&(end, _)| end <= node.range.start) { open.pop(); }
+        if open.last().is_some_and(|&(_, leaf)| leaf) { return false; }
+        node.depth = open.len();
+        open.push((node.range.end, node.content.is_none()));
+        true
+    });
+    nodes
 }
 
 fn inline_url(src: &str, after: usize, max_parens: usize) -> Option<(Range<usize>, String, Option<String>, usize)> {
@@ -185,19 +163,24 @@ fn link_reference<'a>(src: &str, label: &str, after: usize, ctx: &InlineContext<
 
 pub fn parse_inlines(src: &str, ctx: &InlineContext<'_>) -> Vec<Inline> { live_inlines(parse_inner(src, ctx)) }
 
-pub(crate) fn paragraph_inlines(src: &str, ctx: &InlineContext<'_>) -> (Vec<Inline>, Option<Vec<Inline>>) {
+/// Whether an image, attributes included, is all of `src`.
+pub(crate) fn lone_image(src: &str, options: &Options) -> bool {
+    let src = src.trim();
+    let (link_defs, footnote_defs) = Default::default();
+    src.starts_with("![") && matches!(parse_inlines(src, &InlineContext::new(options, &link_defs, &footnote_defs))[..], [Inline::Image { .. }])
+}
+
+/// A paragraph's inlines, and what the alt text of an image that starts it holds.
+pub(crate) fn paragraph_inlines(src: &str, ctx: &InlineContext<'_>) -> (Vec<Inline>, Option<ImageDraft>) {
     let mut nodes = parse_inner(src, ctx);
-    let mut live = nodes.iter_mut().filter(|node| node.alive);
-    let caption = if ctx.options.implicit_figures && let Some(node) = live.next() && live.next().is_none() && matches!(node.inline, Inline::Image { .. })
-        && let Some(image) = node.image.take() { ctx.notes.borrow_mut().extend(image.notes); Some(image.caption) }
-    else { None };
-    (live_inlines(nodes), caption)
+    let image = nodes.iter_mut().find(|node| node.alive).and_then(|node| node.image.take());
+    (live_inlines(nodes), image)
 }
 
 fn caption_plain(items: &[Inline], notes: &[Footnote]) -> String {
     crate::render::plain_with(items, &|label| {
         let Some(note) = notes.iter().find(|note| note.label == label) else { return String::new(); };
-        let [Block::Paragraph { children, .. }] = note.blocks.as_slice() else { unreachable!() };
+        let [Block::Plain { children }] = note.blocks.as_slice() else { unreachable!() };
         caption_plain(children, notes)
     })
 }
@@ -210,7 +193,7 @@ fn parse_inner(src: &str, ctx: &InlineContext<'_>) -> Vec<Node> {
     let mut i = 0;
     while i < src.len() { i = scanner.step(i); }
     scanner.flush_text();
-    while let Some(bracket) = scanner.brackets.pop() { scanner.release_notes(bracket.node); }
+    while let Some(bracket) = scanner.brackets.pop() { scanner.add_notes(bracket.notes); }
     scanner.process_delimiters(0);
     scanner.nodes
 }
@@ -219,7 +202,7 @@ fn plain_text_fast_path(src: &str, ctx: &InlineContext<'_>) -> bool {
     let options = ctx.options;
     let markup = src.contains(['\n', '`', '\\', '<', '*', '_', '&', '@', '~', '^']) || ["==", "](", "][", "]{"].iter().any(|s| src.contains(s))
         || match options.math {
-            MathMode::Dollars => src.contains('$'), MathMode::Brackets => src.contains("$$"), _ => false
+            MathMode::Dollars => src.contains('$'), _ => false
         } || options.bare_autolinks && (src.contains("://") || src.contains("www.")) || options.templates.iter().any(|d| src.contains(&d.open));
     !markup && ctx.link_defs.is_empty()
 }
@@ -232,28 +215,26 @@ struct InlineScanner<'a> {
 impl InlineScanner<'_> {
     /// Scan the construct or character at `i`, and return the offset after it.
     fn step(&mut self, i: usize) -> usize {
-        use InlineEventKind as K;
         let (src, ctx) = (self.src, self.ctx);
         let ch = next_char(src, i);
         if ch != '`' && !ctx.options.templates.is_empty() && let Some((token, next)) = token_at(src, i, &ctx.options.templates, false) {
             self.flush_text();
-            self.emit_with(i, next, K::Template, || InlineData::Template { syntax: token.syntax.clone(), body: token.body.clone(), kind: token.kind,
-                name: token.name.clone() });
+            self.emit(i..next, None, || InlineData::Template(token.clone()));
             self.push_inline(Inline::Operation(token.into()));
             return next;
         }
         match ch {
             '`' => return self.push_code(i),
             '^' if starts(src, i, "^[") => return self.push_bracket(BracketKind::Note, i),
-            '^' => { if let Some((item, kind, next)) = script_at(src, i) { return self.push_span(i, next, kind, item); } }
+            '^' => { if let Some((item, next)) = script_at(src, i) { return self.push_span(i..next, Some(i + 1..next - 1), item); } }
             '[' => {
-                if let Some((label, next)) = footnote_ref(src, i, ctx) { return self.push_atom(i, next, K::FootnoteRef, Inline::FootnoteRef { label }); }
+                if let Some((label, next)) = footnote_ref(src, i, ctx) { return self.push_atom(i..next, None, Inline::FootnoteRef { label }); }
                 return self.push_bracket(BracketKind::Link, i);
             }
             '!' if starts(src, i, "![") && footnote_ref(src, i + 1, ctx).is_none() => return self.push_bracket(BracketKind::Image, i),
             ']' => { self.flush_text(); return self.resolve_bracket(i).unwrap_or_else(|| self.push_char(i, ch)); }
             '~' => {
-                if let Some((item, kind, next)) = script_at(src, i) { return self.push_span(i, next, kind, item); }
+                if let Some((item, next)) = script_at(src, i) { return self.push_span(i..next, Some(i + 1..next - 1), item); }
                 let len = count_char_run(src, i, '~');
                 if len == 1 { return self.push_char(i, ch); }
                 self.push_delimiter_run(i, ch, len);
@@ -266,20 +247,15 @@ impl InlineScanner<'_> {
                 return i + len;
             }
             '<' => {
-                if let Some((item, next)) = angle_or_html(src, i) {
-                    let kind = match &item { Inline::Link { .. } => K::Autolink, Inline::Html(text) if text.starts_with("<!--") => K::Comment, _ => K::Html };
-                    return self.push_atom(i, next, kind, item);
-                }
+                if let Some((item, next)) = angle_or_html(src, i) { return self.push_atom(i..next, None, item); }
                 return self.push_char(i, ch);
             }
             '\\' | '$' => {
-                if let Some((item, delimiter, next)) = math_at(src, i, ctx.options.math, &mut self.failed) {
+                if let Some((delimiter, tex, next)) = math_at(src, i, ctx.options.math, &mut self.failed) {
                     self.flush_text();
-                    self.emit_with(i, next, K::Math, || match &item {
-                        Inline::Math { tex, .. } => InlineData::Math { delimiter, tex: tex.clone() }, _ => InlineData::None
-                    });
-                    self.push_inline(item);
-                    return self.attach_attrs(self.nodes.len() - 1, next);
+                    self.emit(i..next, None, || InlineData::Math { delimiter, tex: tex.into() });
+                    self.push_inline(Inline::Math { attrs: Attr::default(), tex: tex.into() });
+                    return self.attach_attrs(self.nodes.len() - 1, next).0;
                 }
                 if ch == '\\' {
                     if let Some(next) = src[i + 1..].chars().next() {
@@ -305,9 +281,7 @@ impl InlineScanner<'_> {
             }
             _ => {}
         }
-        if ctx.options.bare_autolinks && !self.in_label() && let Some((item, next)) = bare_autolink(src, i) {
-            return self.push_atom(i, next, K::Autolink, item);
-        }
+        if ctx.options.bare_autolinks && !self.in_label() && let Some((item, next)) = bare_autolink(src, i) { return self.push_atom(i..next, None, item); }
         self.push_char(i, ch)
     }
 
@@ -322,21 +296,17 @@ impl InlineScanner<'_> {
 
     fn push_inline(&mut self, item: Inline) { self.nodes.push(Node::new(item)); }
 
-    /// Append `item`, parsed from `start..end`, and any attributes that follow it. Returns the offset after both.
-    fn push_span(&mut self, start: usize, end: usize, kind: InlineEventKind, item: Inline) -> usize {
-        self.push_atom(start, end, kind, item);
-        self.attach_attrs(self.nodes.len() - 1, end)
+    /// Append `item`, parsed from `range`, and any attributes that follow it. Returns the offset after both.
+    fn push_span(&mut self, range: Range<usize>, content: Option<Range<usize>>, item: Inline) -> usize {
+        let end = self.push_atom(range, content, item);
+        self.attach_attrs(self.nodes.len() - 1, end).0
     }
 
-    /// Append `item`, parsed from `start..end`, leaving any attributes that follow it as text. Returns `end`.
-    fn push_atom(&mut self, start: usize, end: usize, kind: InlineEventKind, item: Inline) -> usize {
+    /// Append `item`, parsed from `range`, leaving any attributes that follow it as text. Returns the offset after it.
+    fn push_atom(&mut self, range: Range<usize>, content: Option<Range<usize>>, item: Inline) -> usize {
+        let end = range.end;
         self.flush_text();
-        self.emit_with(start, end, kind, || match &item {
-            Inline::Code { text, .. } => InlineData::Code { text: text.clone() },
-            Inline::Raw { format, text } => InlineData::Raw { format: format.clone(), text: text.clone() },
-            Inline::FootnoteRef { label } => InlineData::FootnoteRef { label: label.clone() },
-            Inline::Link { url, .. } => InlineData::Autolink { url: url.clone() }, _ => InlineData::None
-        });
+        self.emit(range, content, || InlineData::of(&item));
         self.push_inline(item);
         end
     }
@@ -347,22 +317,13 @@ impl InlineScanner<'_> {
             self.text.push_str(&self.src[i..i + len]);
             return i + len;
         };
-        let Some((format, n)) = raw_attr(&self.src[next..]) else {
-            return self.push_span(i, next, InlineEventKind::Code, Inline::Code { attrs: Attr::default(), text });
-        };
-        self.emit(i, next, InlineEventKind::Code);
-        self.emit(next, next + n, InlineEventKind::Attr);
-        self.push_atom(i, next + n, InlineEventKind::RawInline, Inline::Raw { format: format.to_string(), text })
+        let Some((format, n)) = raw_attr(&self.src[next..]) else { return self.push_span(i..next, None, Inline::Code { attrs: Attr::default(), text }); };
+        self.push_atom(i..next + n, None, Inline::Raw { format: format.to_string(), text })
     }
 
-    /// Report a construct to the event sink, if there is one.
-    fn emit(&self, start: usize, end: usize, kind: InlineEventKind) { self.emit_with(start, end, kind, || InlineData::None); }
-
-    fn emit_with(&self, start: usize, end: usize, kind: InlineEventKind, data: impl FnOnce() -> InlineData) {
-        if let Some(sink) = self.ctx.events {
-            let data = if self.ctx.collect_data { data() } else { InlineData::None };
-            sink.borrow_mut().push(InlineEvent { start, end, kind, data });
-        }
+    /// Report a construct, if anyone wants them.
+    fn emit(&self, range: Range<usize>, content: Option<Range<usize>>, data: impl FnOnce() -> InlineData) {
+        if let Some(sink) = self.ctx.nodes { sink.borrow_mut().push(InlineNode { range, content, depth: 0, data: data() }); }
     }
 
     fn push_delimiter_run(&mut self, start: usize, ch: char, len: usize) {
@@ -377,21 +338,15 @@ impl InlineScanner<'_> {
     fn push_bracket(&mut self, kind: BracketKind, start: usize) -> usize {
         self.flush_text();
         let label_start = start + kind.marker().len();
-        self.brackets.push(Bracket { node: self.nodes.len(), kind, label_start, active: true });
-        let mut node = Node::new(Inline::Text(kind.marker().into()));
-        if kind == BracketKind::Image { node.image = Some(ImageDraft::default()); }
-        self.nodes.push(node);
+        self.brackets.push(Bracket { node: self.nodes.len(), kind, label_start, active: true, notes: Vec::new() });
+        self.push_inline(Inline::Text(kind.marker().into()));
         label_start
     }
 
-    fn add_note(&mut self, note: Footnote) {
-        if let Some(image) = self.brackets.iter().rev().find(|bracket| bracket.kind == BracketKind::Image) {
-            self.nodes[image.node].image.as_mut().unwrap().notes.push(note);
-        } else { self.ctx.notes.borrow_mut().push(note); }
+    /// Keep `notes` with the open bracket around them, which decides whether they show, or with the document when there is none.
+    fn add_notes(&mut self, notes: Vec<Footnote>) {
+        match self.brackets.last_mut() { Some(bracket) => bracket.notes.extend(notes), None => self.ctx.notes.borrow_mut().extend(notes) }
     }
-
-    /// Hand the notes of an image that turned out to be text to whatever encloses it.
-    fn release_notes(&mut self, node: usize) { if let Some(image) = self.nodes[node].image.take() { for note in image.notes { self.add_note(note); } } }
 
     fn new_note_label(&mut self) -> String {
         loop {
@@ -406,10 +361,9 @@ impl InlineScanner<'_> {
 
     /// Close the last open bracket at `close`. Returns the offset after the construct, or `None` when the brackets are only text.
     fn resolve_bracket(&mut self, close: usize) -> Option<usize> {
-        use InlineEventKind as K;
         let opener = self.brackets.pop()?;
         let item = if opener.active { self.bracket_item(&opener, close) } else { None };
-        let Some((mut item, next, url_range)) = item else { self.release_notes(opener.node); return None; };
+        let Some((mut item, next, url_range)) = item else { self.add_notes(opener.notes); return None; };
         let reference = matches!(item, Inline::Reference { .. });
         // References and links can't sit inside another link.
         if reference || matches!(item, Inline::Link { .. }) {
@@ -419,93 +373,72 @@ impl InlineScanner<'_> {
         if !reference { self.process_delimiters(first); }
         let children = live_inlines(self.nodes.drain(first..));
         while self.delimiters.last().is_some_and(|delimiter| delimiter.node >= first) { self.delimiters.pop(); }
+        let mut notes = opener.notes;
         match &mut item {
             Inline::Link { children: dst, .. } | Inline::Span { children: dst, .. } => *dst = children,
             Inline::Image { alt, .. } => {
-                let image = self.nodes[opener.node].image.as_mut().unwrap();
-                *alt = caption_plain(&children, &image.notes);
-                image.caption = children;
+                *alt = caption_plain(&children, &notes);
+                self.nodes[opener.node].image = Some(ImageDraft { caption: children, notes: mem::take(&mut notes) });
             }
             Inline::FootnoteRef { label } => {
                 *label = self.new_note_label();
-                self.add_note(Footnote { label: label.clone(), blocks: Block::prose(children) });
+                notes.push(Footnote { label: label.clone(), blocks: vec![Block::Plain { children }] });
             }
-            _ => {}
+            // A reference's text shows as written.
+            _ => notes.clear(),
         }
-        let xref_refs = if self.ctx.collect_data && let Inline::Reference { items, .. } = &item { Some(items.clone()) } else { None };
+        self.add_notes(notes);
+        // A reference's own items, before its attributes add tokens to them.
+        let refs = if self.ctx.nodes.is_some() && let Inline::Reference { items, .. } = &item { items.clone() } else { Vec::new() };
         self.nodes[opener.node].inline = item;
-        let (end, ref_tokens) = self.attach_attrs_inner(opener.node, next);
-        let (start, after) = (opener.label_start - opener.kind.marker().len(), close + 1);
-        match &self.nodes[opener.node].inline {
-            Inline::Link { url, title, .. } | Inline::Image { url, title, .. } => {
-                let alt = match &self.nodes[opener.node].inline { Inline::Image { alt, .. } => Some(alt), _ => None };
-                let kind = if url_range.is_some() { K::InlineLink { label_end: after, image: alt.is_some() } }
-                else { K::RefLink { label_end: after, image: alt.is_some() } };
-                self.emit_with(start, next, kind, || InlineData::Link { reference: url_range.is_none(), url: url.clone(), title: title.clone(),
-                    label_range: opener.label_start..close, url_range, alt: alt.cloned() });
-            }
-            Inline::Reference { .. } => {
-                self.emit_with(start, after, K::Xref, || InlineData::Xref { refs: xref_refs.unwrap_or_default(), tokens: ref_tokens });
-            }
-            _ => {}
-        }
+        let (end, tokens) = self.attach_attrs(opener.node, next);
+        let content = (!reference).then_some(opener.label_start..close);
+        self.emit(opener.label_start - opener.kind.marker().len()..next, content, || match &self.nodes[opener.node].inline {
+            Inline::Link { url, title, .. } => InlineData::Link { url: url.clone(), title: title.clone(), url_range },
+            Inline::Image { alt, url, title, .. } => InlineData::Image { alt: alt.clone(), url: url.clone(), title: title.clone(), url_range },
+            Inline::Span { .. } => InlineData::Span, Inline::FootnoteRef { .. } => InlineData::Footnote,
+            _ => InlineData::Xref { refs, tokens: (!tokens.is_empty()).then(|| tokens.join(" ")) }
+        });
         Some(end)
     }
 
     /// What the brackets from `opener` to `close` make with the source after them, not yet holding its content, and the offset after it all.
     fn bracket_item(&self, opener: &Bracket, close: usize) -> Option<(Inline, usize, Option<Range<usize>>)> {
-        use InlineEventKind as K;
         let (src, after) = (self.src, close + 1);
-        let start = opener.label_start - opener.kind.marker().len();
-        if opener.kind == BracketKind::Note { self.emit(start, after, K::Note); return Some((Inline::FootnoteRef { label: String::new() }, after, None)); }
+        if opener.kind == BracketKind::Note { return Some((Inline::FootnoteRef { label: String::new() }, after, None)); }
         let label = &src[opener.label_start..close];
         let image = opener.kind == BracketKind::Image;
         let target = |attrs, url, title| {
             if image { Inline::Image { attrs, alt: String::new(), url, title } } else { Inline::Link { attrs, children: Vec::new(), url, title } }
         };
         if let Some((url_range, url, title, next)) = inline_url(src, after, self.ctx.options.max_link_paren_depth) {
-            self.emit(after, next, K::LinkTarget);
             return Some((target(Attr::default(), url, title), next, Some(url_range)));
         }
         if !image && let Some(items) = ref_segs(label) { return Some((Inline::Reference { attrs: Attr::default(), items }, after, None)); }
         if !image && let Some((attrs, n)) = parse_braced_attr(&src[after..]) {
-            self.emit_with(after, after + n, K::Attr, || InlineData::Attrs { id: attrs.id.clone() });
-            self.emit(start, after + n, K::Span { label_end: after });
+            self.emit(after..after + n, None, || InlineData::Attrs { id: attrs.id.clone() });
             return Some((Inline::Span { attrs, children: Vec::new() }, after + n, None));
         }
         let (definition, used) = link_reference(src, label, after, self.ctx)?;
-        if used > 0 { self.emit(after, after + used, K::LinkTarget); }
         Some((target(definition.attrs.clone(), definition.url.clone(), definition.title.clone()), after + used, None))
     }
 
-    /// Merge the attribute lists at `i` into `node`. Returns the offset after them.
-    fn attach_attrs(&mut self, node: usize, i: usize) -> usize { self.attach_attrs_inner(node, i).0 }
-
-    fn attach_attrs_inner(&mut self, node: usize, i: usize) -> (usize, Option<String>) {
+    /// Merge the attribute lists at `i` into `node`. Returns the offset after them, and what each `ref` among them gives a reference.
+    fn attach_attrs(&mut self, node: usize, i: usize) -> (usize, Vec<String>) {
         let item = &mut self.nodes[node].inline;
-        let mut next = i;
-        let mut id = None;
-        let mut ref_tokens: Option<String> = None;
+        let (mut next, mut id, mut tokens) = (i, None, Vec::new());
         while let Some((mut attr, n)) = trailing_attr(&self.src[next..]) {
             if let Inline::Reference { items, .. } = item && let Some(variant) = attr.take_pair("ref") {
-                if self.ctx.collect_data {
-                    match &mut ref_tokens {
-                        Some(existing) => {
-                            existing.push(' ');
-                            existing.push_str(&variant);
-                        }
-                        None => ref_tokens = Some(variant.clone()),
-                    }
-                }
                 for item in items { item.tokens.extend(variant.split_whitespace().map(str::to_string)); }
+                tokens.push(variant);
             }
             let Some(attrs) = item.attrs_mut() else { break };
             if attr.id.is_some() { id = attr.id.clone(); }
             attrs.merge(&attr);
             next += n;
         }
-        if next > i { self.emit_with(i, next, InlineEventKind::Attr, || InlineData::Attrs { id }); }
-        (next, ref_tokens)
+        if next > i { self.emit(i..next, None, || InlineData::Attrs { id }); }
+        (next, tokens)
     }
 
     /// Pair up the delimiter runs from node `start` on.
@@ -531,7 +464,6 @@ impl InlineScanner<'_> {
 
     /// Wrap what lies between two runs, using up `use_len` of each. False when nothing does.
     fn wrap(&mut self, opener: usize, closer: usize, use_len: usize) -> bool {
-        use InlineEventKind as K;
         let first = self.delimiters[opener].node + 1;
         let between = &mut self.nodes[first..self.delimiters[closer].node];
         let Some(target) = between.iter().position(|node| node.alive).map(|at| first + at) else { return false };
@@ -540,15 +472,16 @@ impl InlineScanner<'_> {
             mem::replace(&mut node.inline, Inline::SoftBreak)
         }).collect();
         let attrs = Attr::default();
-        let (inline, kind) = match self.delimiters[closer].ch {
-            '=' => (Inline::Highlight { attrs, children }, K::Highlight), '~' => (Inline::Strike { attrs, children }, K::Strike),
-            _ if use_len == 2 => (Inline::Strong { attrs, children }, K::Strong), _ => (Inline::Emph { attrs, children }, K::Em)
+        let inline = match self.delimiters[closer].ch {
+            '=' => Inline::Highlight { attrs, children }, '~' => Inline::Strike { attrs, children }, _ if use_len == 2 => Inline::Strong { attrs, children },
+            _ => Inline::Emph { attrs, children }
         };
         self.nodes[target] = Node::new(inline);
         self.trim_run(opener, use_len);
         self.trim_run(closer, use_len);
+        let (start, end) = (self.delimiters[opener].pos + self.delimiters[opener].len, self.delimiters[closer].pos);
         self.delimiters[closer].pos += use_len;
-        self.emit(self.delimiters[opener].pos + self.delimiters[opener].len, self.delimiters[closer].pos, kind);
+        self.emit(start..end + use_len, Some(start + use_len..end), || InlineData::of(&self.nodes[target].inline));
         if self.delimiters[closer].len == 0 { self.attach_closer_attrs(target, closer); }
         for delimiter in &mut self.delimiters[opener + 1..closer] { delimiter.active = false; }
         true
@@ -580,25 +513,24 @@ impl InlineScanner<'_> {
             self.nodes[target].inline.attrs_mut().unwrap().merge(&attr);
             pos += n;
         }
-        if pos > start { self.emit_with(start, pos, InlineEventKind::Attr, || InlineData::Attrs { id }); }
+        if pos > start { self.emit(start..pos, None, || InlineData::Attrs { id }); }
     }
 }
 
-fn trailing_attr(src: &str) -> Option<(Attr, usize)> { parse_span_ial(src).or_else(|| parse_braced_attr(src)) }
+pub(crate) fn trailing_attr(src: &str) -> Option<(Attr, usize)> { parse_span_ial(src).or_else(|| parse_braced_attr(src)) }
 
 struct Node { inline: Inline, alive: bool, image: Option<ImageDraft> }
 
 impl Node { fn new(inline: Inline) -> Self { Self { inline, alive: true, image: None } } }
 
-#[derive(Default)]
-struct ImageDraft { caption: Vec<Inline>, notes: Vec<Footnote> }
+pub(crate) struct ImageDraft { pub caption: Vec<Inline>, pub notes: Vec<Footnote> }
 
 #[derive(Clone, Copy, PartialEq)]
 enum BracketKind { Link, Image, Note }
 
 impl BracketKind { fn marker(self) -> &'static str { match self { Self::Link => "[", Self::Image => "![", Self::Note => "^[" } } }
 
-struct Bracket { node: usize, kind: BracketKind, label_start: usize, active: bool }
+struct Bracket { node: usize, kind: BracketKind, label_start: usize, active: bool, notes: Vec<Footnote> }
 
 struct Delimiter {
     node: usize,
@@ -645,6 +577,20 @@ fn delimiter_run_flags(ch: char, before: char, after: char) -> (bool, bool) {
     let left = !after_ws && (!after_punct || before_ws || before_punct);
     let right = !before_ws && (!before_punct || after_ws || after_punct);
     match ch { '_' => (left && (!right || before_punct), right && (!left || after_punct)), _ => (left, right) }
+}
+
+/// Whether the `delimiter`s at `start` and at the end of `src` would pair, with `after` next.
+pub(crate) fn delimiters_pair(src: &str, start: usize, delimiter: &str, after: char) -> bool {
+    let ch = delimiter.chars().next().unwrap();
+    let inner = &src[start + delimiter.len()..src.len() - delimiter.len()];
+    let (outside, first) = (src[..start].trim_end_matches(ch), inner.trim_start_matches(ch));
+    let last = inner.trim_end_matches(ch);
+    // A run of `*` can hold one `*` and one `**`. Any other mixture reads as something else.
+    let fits = |run: usize| run == 0 || ch == '*' && run + delimiter.len() == 3;
+    let escaped = |text: &str| usize::from(text.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1);
+    fits((start - outside.len()).saturating_sub(escaped(outside))) && fits((inner.len() - last.len()).saturating_sub(escaped(last)))
+        && delimiter_run_flags(ch, outside.chars().next_back().unwrap_or('\0'), first.chars().next().unwrap_or('\0')).0
+        && delimiter_run_flags(ch, last.chars().next_back().unwrap_or('\0'), after).1
 }
 
 fn delimiter_char_index(ch: char) -> usize { match ch { '*' => 0, '_' => 1, '~' => 2, _ => 3 } }
@@ -894,50 +840,37 @@ fn parse_link_title(s: &str) -> Option<(&str, &str)> {
 
 fn decode_entities(s: &str) -> String { decode_html_entities(s).replace(ESCAPED_AMP, "&") }
 
-/// Math opening at `i`, with its delimiter and the offset after it.
-fn math_at(src: &str, i: usize, mode: MathMode, failed: &mut FailedScans) -> Option<(Inline, &'static str, usize)> {
-    let math = |display, delimiter, tex: &str, next| Some((Inline::Math { attrs: Attr::default(), display, tex: tex.to_string() }, delimiter, next));
-    if matches!(mode, MathMode::Brackets | MathMode::Dollars) {
-        if starts(src, i, "\\[") && let Some(end) = failed.bracket.find_unescaped(src, i + 2, "\\]") { return math(true, "\\[", &src[i + 2..end], end + 2); }
-        if starts(src, i, "\\(") && let Some(end) = failed.paren.find_unescaped(src, i + 2, "\\)") { return math(false, "\\(", &src[i + 2..end], end + 2); }
-        if starts(src, i, "$$") && let Some(end) = failed.dollars.find_unescaped(src, i + 2, "$$") { return math(true, "$$", src[i + 2..end].trim(), end + 2); }
+/// Math opening at `i`: its opening delimiter, TeX, and the offset after it.
+fn math_at<'a>(src: &'a str, i: usize, mode: MathMode, failed: &mut FailedScans) -> Option<(&'static str, &'a str, usize)> {
+    if matches!(mode, MathMode::Brackets | MathMode::Dollars) && starts(src, i, "\\(") && let Some(end) = failed.paren.find_unescaped(src, i + 2, "\\)") {
+        return Some(("\\(", &src[i + 2..end], end + 2));
     }
-    if mode == MathMode::Dollars && starts(src, i, "$") && can_open_dollar(src, i)
-        && let Some(end) = failed.dollar.find(i + 1, |from| find_closing_dollar(src, from)) { return math(false, "$", &src[i + 1..end], end + 1); }
+    if mode == MathMode::Dollars && starts(src, i, "$") && can_open_dollar(src, i) && let Some(end) = find_closing_dollar(src, i + 1) {
+        return Some(("$", &src[i + 1..end], end + 1));
+    }
     None
 }
 
 /// `^superscript^` or `~subscript~` opening at `i`, with the offset after it.
-fn script_at(src: &str, i: usize) -> Option<(Inline, InlineEventKind, usize)> {
+fn script_at(src: &str, i: usize) -> Option<(Inline, usize)> {
     let marker = next_char(src, i);
     if !(marker == '^' || marker == '~' && !starts(src, i, "~~") && prev_char(src, i) != '~') { return None; }
     let end = script_end(src, i + 1, marker)?;
     let (attrs, children) = (Attr::default(), vec![Inline::Text(scan_decoded(&src[i + 1..end]))]);
-    Some(if marker == '^' { (Inline::Superscript { attrs, children }, InlineEventKind::Superscript, end + 1) }
-    else { (Inline::Subscript { attrs, children }, InlineEventKind::Subscript, end + 1) })
+    Some((if marker == '^' { Inline::Superscript { attrs, children } } else { Inline::Subscript { attrs, children } }, end + 1))
 }
 
 fn can_open_dollar(src: &str, i: usize) -> bool {
-    if i + 1 >= src.len() { return false; }
+    if i + 1 >= src.len() || prev_char(src, i) == '$' { return false; }
     let r = next_char(src, i + 1);
     !r.is_whitespace() && r != '$'
 }
 
-fn find_closing_dollar(src: &str, mut i: usize) -> Option<usize> {
-    while i < src.len() {
-        let ch = next_char(src, i);
-        if ch == '$' {
-            let prev = prev_char(src, i);
-            let next = if i + 1 < src.len() { Some(next_char(src, i + 1)) } else { None };
-            if next == Some('$') {
-                // A `$$` belongs to display math: abandon the single-dollar span.
-                return None;
-            }
-            if !prev.is_whitespace() && !next.map(|c| c.is_ascii_digit()).unwrap_or(false) { return Some(i); }
-        }
-        i += ch.len_utf8();
-    }
-    None
+/// The `$` that closes inline math, by Pandoc's rule. The next unescaped `$` closes it or nothing does, which also keeps long runs of `$` linear.
+fn find_closing_dollar(src: &str, i: usize) -> Option<usize> {
+    let end = find_unescaped(src, i, "$")?;
+    let next = src[end + 1..].chars().next();
+    (!prev_char(src, end).is_whitespace() && !next.is_some_and(|ch| ch == '$' || ch.is_ascii_digit())).then_some(end)
 }
 
 fn script_end(src: &str, start: usize, marker: char) -> Option<usize> {
@@ -955,7 +888,7 @@ fn script_end(src: &str, start: usize, marker: char) -> Option<usize> {
 
 /// Positions from which a scan for a math closer already failed. A failed scan from `p` implies failure from any `p' >= p`: every scan starts right after a non-backslash delimiter char, so the escape state at `p'` is the same as the failed scan had when it passed `p'`. Memoizing the failure point keeps repeated unclosed openers linear instead of rescanning to end of input.
 #[derive(Default)]
-struct FailedScans { bracket: FailedScan, paren: FailedScan, dollars: FailedScan, dollar: FailedScan }
+struct FailedScans { paren: FailedScan }
 
 fn starts(src: &str, i: usize, pat: &str) -> bool { i <= src.len() && src[i..].starts_with(pat) }
 fn starts_ignore_ascii_case(src: &str, i: usize, pat: &str) -> bool {

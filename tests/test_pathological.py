@@ -59,6 +59,7 @@ def test_unclosed_inline_math_is_linear():
     html = _near_linear(lambda n: "\\(a " * n, 1_000)
     assert "<p>(a (a" in html
     assert "math" not in html
+    for part in ("$a ", "$", "$a$5 "): _near_linear(lambda n: part * n, 4_000, math="dollars")
 
 def test_inline_angle_without_close_is_linear():
     html = _near_linear(lambda n: "<a " * n, 1_200)

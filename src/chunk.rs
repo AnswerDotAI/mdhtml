@@ -1,6 +1,6 @@
 //! Fast hierarchical Markdown chunking, following the existing Wikipedia pipeline's H2, H3, H4, then paragraph passes.
 
-use crate::block::parse_block_boundaries;
+use crate::block::{BlockData, parse_block_spans};
 use crate::{Block, Document, Options};
 use std::mem;
 use std::ops::Range;
@@ -15,7 +15,7 @@ impl ChunkStart {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MdChunk { pub md: String, pub start: ChunkStart }
 
-/// A chunk represented without copying its source text. `range` indexes the UTF-8 bytes of `render_md(document)`; repeated heading context stays separate.
+/// A UTF-8 byte range in the source Markdown with its heading context stored separately.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MdChunkRange { pub range: Range<usize>, pub prefix: String, pub start: ChunkStart }
 
@@ -90,33 +90,27 @@ fn start_penalty(start: ChunkStart) -> usize {
 
 struct BlockBoundary { range: Range<usize>, start: ChunkStart }
 
-fn line_offsets(source: &str) -> Vec<usize> {
-    let mut result = vec![0];
-    result.extend(source.match_indices('\n').map(|(i, _)| i + 1));
-    result
-}
-
-fn block_boundaries(source: &str) -> Vec<BlockBoundary> {
-    let spans = parse_block_boundaries(source, &Options::default());
+fn block_boundaries(source: &str, options: &Options) -> Vec<BlockBoundary> {
+    let spans = parse_block_spans(source, options);
     if spans.is_empty() { return vec![BlockBoundary { range: 0..source.len(), start: initial_start(source) }]; }
-    let offsets = line_offsets(source);
+    let offsets = crate::line::line_offsets(source);
     let mut result: Vec<BlockBoundary> = Vec::with_capacity(spans.len());
-    for span in &spans {
-        let start = span.level.map_or(ChunkStart::Body, ChunkStart::Heading);
-        let offset = offsets.get(span.start).copied().unwrap_or(source.len());
-        let end = offsets.get(span.end).copied().unwrap_or(source.len());
+    for span in spans.iter().filter(|span| span.depth == 0) {
+        let start = if let BlockData::Heading { level, .. } = span.data { ChunkStart::Heading(level) } else { ChunkStart::Body };
+        let offset = offsets[span.start];
+        let end = offsets[span.end];
         if result.last().is_none_or(|b| b.range.start != offset) { result.push(BlockBoundary { range: offset..end, start }); }
     }
     if result[0].range.start != 0 { result.insert(0, BlockBoundary { range: 0..result[0].range.start, start: initial_start(source) }); }
     result
 }
 
-fn heading_breadcrumbs(starts: &[ChunkStart]) -> Vec<Vec<usize>> {
+fn heading_breadcrumbs(boundaries: &[BlockBoundary]) -> Vec<Vec<usize>> {
     let mut headings: [Option<usize>; 6] = [None; 6];
-    starts.iter().enumerate().map(|(i, &start)| {
-        let depth = match start { ChunkStart::Heading(level) => level.saturating_sub(1) as usize, ChunkStart::Body => headings.len() };
+    boundaries.iter().enumerate().map(|(i, block)| {
+        let depth = match block.start { ChunkStart::Heading(level) => level.saturating_sub(1) as usize, ChunkStart::Body => headings.len() };
         let crumb = headings[..depth].iter().flatten().copied().collect();
-        if let ChunkStart::Heading(level) = start {
+        if let ChunkStart::Heading(level) = block.start {
             let level = level as usize;
             headings[level - 1] = Some(i);
             headings[level..].fill(None);
@@ -130,14 +124,13 @@ fn format_breadcrumb(source: &str, boundaries: &[BlockBoundary], crumb: &[usize]
     crumb.iter().map(|&i| source[boundaries[i].range.clone()].trim_end()).collect::<Vec<_>>().join("\n") + "\n\n"
 }
 
-fn prefix_word_totals(source: &str, ranges: impl Iterator<Item = Range<usize>>) -> Vec<usize> {
-    let mut totals = vec![0];
-    for r in ranges { totals.push(totals.last().unwrap() + words(&source[r])); }
-    totals
-}
-
 fn boundary_word_totals(source: &str, boundaries: &[BlockBoundary]) -> Vec<usize> {
-    prefix_word_totals(source, (0..boundaries.len()).map(|i| boundaries[i].range.start..boundaries.get(i + 1).map_or(source.len(), |b| b.range.start)))
+    let mut totals = vec![0];
+    for (i, block) in boundaries.iter().enumerate() {
+        let end = boundaries.get(i + 1).map_or(source.len(), |b| b.range.start);
+        totals.push(totals[i] + words(&source[block.range.start..end]));
+    }
+    totals
 }
 
 /// Greedily choose parsed top-level block boundaries using length error plus the penalty of the next chunk's starting boundary.
@@ -145,9 +138,8 @@ pub fn md_chunks_greedy(markdown: &str, target_words: usize, length_scale: usize
     assert!(target_words > 0, "target_words must be positive");
     assert!(length_scale > 0, "length_scale must be positive");
     if markdown.is_empty() { return Vec::new(); }
-    let boundaries = block_boundaries(markdown);
-    let starts: Vec<_> = boundaries.iter().map(|b| b.start).collect();
-    let breadcrumbs = heading_breadcrumbs(&starts);
+    let boundaries = block_boundaries(markdown, &Options::default());
+    let breadcrumbs = heading_breadcrumbs(&boundaries);
     let word_totals = boundary_word_totals(markdown, &boundaries);
     let mut result = Vec::new();
     let mut current = 0;
@@ -164,7 +156,7 @@ pub fn md_chunks_greedy(markdown: &str, target_words: usize, length_scale: usize
             }
         }
         let end = boundaries.get(best).map_or(markdown.len(), |b| b.range.start);
-        let mut md = if result.is_empty() { String::new() } else { format_breadcrumb(markdown, &boundaries, &breadcrumbs[current]) };
+        let mut md = format_breadcrumb(markdown, &boundaries, &breadcrumbs[current]);
         md.push_str(&markdown[boundaries[current].range.start..end]);
         result.push(MdChunk { md, start: boundaries[current].start });
         current = best;
@@ -177,16 +169,16 @@ struct StructuralRange { blocks: Range<usize>, prefix_words: usize }
 
 fn range_words(range: &StructuralRange, word_totals: &[usize]) -> usize { word_totals[range.blocks.end] - word_totals[range.blocks.start] + range.prefix_words }
 
-fn structural_sections(range: &StructuralRange, level: Option<u8>, starts: &[ChunkStart]) -> Vec<StructuralRange> {
+fn structural_sections(range: &StructuralRange, level: Option<u8>, boundaries: &[BlockBoundary]) -> Vec<StructuralRange> {
     let mut cuts = vec![range.blocks.start];
-    cuts.extend((range.blocks.start + 1..range.blocks.end).filter(|&i| level.is_none_or(|level| starts[i] == ChunkStart::Heading(level))));
+    cuts.extend((range.blocks.start + 1..range.blocks.end).filter(|&i| level.is_none_or(|level| boundaries[i].start == ChunkStart::Heading(level))));
     cuts.iter().enumerate().map(|(i, &start)| StructuralRange { blocks: start..cuts.get(i + 1).copied().unwrap_or(range.blocks.end),
             prefix_words: if i == 0 { range.prefix_words } else { 0 } }).collect()
 }
 
-fn split_structural(range: StructuralRange, level: Option<u8>, target: usize, starts: &[ChunkStart], word_totals: &[usize]) -> Vec<StructuralRange> {
+fn split_structural(range: StructuralRange, level: Option<u8>, target: usize, boundaries: &[BlockBoundary], word_totals: &[usize]) -> Vec<StructuralRange> {
     if matches!(level, None | Some(4)) && range_words(&range, word_totals) * 2 < target * 3 { return vec![range]; }
-    let sections = structural_sections(&range, level, starts);
+    let sections = structural_sections(&range, level, boundaries);
     let count = sections.len();
     let mut current: Option<StructuralRange> = None;
     let mut result = Vec::new();
@@ -201,10 +193,10 @@ fn split_structural(range: StructuralRange, level: Option<u8>, target: usize, st
     result
 }
 
-fn structural_ranges(starts: &[ChunkStart], word_totals: &[usize], breadcrumbs: &[Vec<usize>], target_words: usize) -> Vec<StructuralRange> {
-    let mut ranges = vec![StructuralRange { blocks: 0..starts.len(), prefix_words: 0 }];
+fn structural_ranges(boundaries: &[BlockBoundary], word_totals: &[usize], breadcrumbs: &[Vec<usize>], target_words: usize) -> Vec<StructuralRange> {
+    let mut ranges = vec![StructuralRange { blocks: 0..boundaries.len(), prefix_words: 0 }];
     for (level, target) in [(Some(2), target_words * 3 / 4), (Some(3), target_words), (Some(4), target_words * 5 / 4), (None, target_words * 3 / 2)] {
-        ranges = ranges.into_iter().flat_map(|range| split_structural(range, level, target, starts, word_totals)).collect();
+        ranges = ranges.into_iter().flat_map(|range| split_structural(range, level, target, boundaries, word_totals)).collect();
         for (i, range) in ranges.iter_mut().enumerate() {
             range.prefix_words = if i == 0 { 0 } else { breadcrumbs[range.blocks.start].iter().map(|&idx| word_totals[idx + 1] - word_totals[idx]).sum() };
         }
@@ -212,43 +204,50 @@ fn structural_ranges(starts: &[ChunkStart], word_totals: &[usize], breadcrumbs: 
     ranges
 }
 
-/// Apply the established H2, H3, H4, then fallback packing passes using only parsed top-level block boundaries.
-pub fn md_chunks_structural(markdown: &str, target_words: usize) -> Vec<MdChunk> {
-    assert!(target_words > 0, "target_words must be positive");
-    if markdown.is_empty() { return Vec::new(); }
-    let boundaries = block_boundaries(markdown);
-    let starts: Vec<_> = boundaries.iter().map(|b| b.start).collect();
-    let breadcrumbs = heading_breadcrumbs(&starts);
-    let word_totals = boundary_word_totals(markdown, &boundaries);
-    structural_ranges(&starts, &word_totals, &breadcrumbs, target_words).into_iter().enumerate().map(|(i, range)| {
-        let end = boundaries.get(range.blocks.end).map_or(markdown.len(), |b| b.range.start);
-        let mut md = if i == 0 { String::new() } else { format_breadcrumb(markdown, &boundaries, &breadcrumbs[range.blocks.start]) };
-        md.push_str(&markdown[boundaries[range.blocks.start].range.start..end]);
-        MdChunk { md, start: starts[range.blocks.start] }
+fn indexed_chunks(source: &str, boundaries: &[BlockBoundary], target_words: usize) -> Vec<MdChunkRange> {
+    if boundaries.is_empty() { return Vec::new(); }
+    let breadcrumbs = heading_breadcrumbs(boundaries);
+    let word_totals = boundary_word_totals(source, boundaries);
+    structural_ranges(boundaries, &word_totals, &breadcrumbs, target_words).into_iter().map(|range| {
+        let first = range.blocks.start;
+        let start = if first == 0 { 0 } else { boundaries[first].range.start };
+        let end = boundaries.get(range.blocks.end).map_or(source.len(), |b| b.range.start);
+        let prefix = format_breadcrumb(source, boundaries, &breadcrumbs[first]);
+        MdChunkRange { range: start..end, prefix, start: boundaries[first].start }
     }).collect()
 }
 
-/// Serialize a Document once and return `(md, chunks)` with UTF-8 byte ranges and heading prefixes. The md retains frontmatter and footnotes; chunk ranges exclude footnote definitions.
+/// Return UTF-8 ranges into the supplied Markdown, without rewriting its text.
+pub fn md_chunk_ranges_structural(markdown: &str, target_words: usize, options: &Options) -> Vec<MdChunkRange> {
+    assert!(target_words > 0, "target_words must be positive");
+    if markdown.is_empty() { return Vec::new(); }
+    indexed_chunks(markdown, &block_boundaries(markdown, options), target_words)
+}
+
+fn materialize(source: &str, chunks: Vec<MdChunkRange>) -> Vec<MdChunk> {
+    chunks.into_iter().map(|chunk| MdChunk { md: chunk.prefix + &source[chunk.range], start: chunk.start }).collect()
+}
+
+/// Apply the H2, H3, H4, then fallback packing passes using only parsed top-level block boundaries.
+pub fn md_chunks_structural(markdown: &str, target_words: usize) -> Vec<MdChunk> {
+    materialize(markdown, md_chunk_ranges_structural(markdown, target_words, &Options::default()))
+}
+
+/// Serialize once to GitHub Markdown and index the resulting bytes. The output keeps frontmatter and footnotes. Chunks exclude footnote definitions.
 pub fn document_chunk_ranges_structural(document: &Document, target_words: usize) -> (String, Vec<MdChunkRange>) {
     assert!(target_words > 0, "target_words must be positive");
-    let (source, block_ranges) = crate::write_md::render_md_with_blocks(document);
-    if document.blocks.is_empty() { return (source, Vec::new()); }
-    let starts: Vec<_> = document.blocks.iter().map(|b| match b {
-        Block::Heading { level, .. } => ChunkStart::Heading(*level), _ => ChunkStart::Body
+    let (source, block_ranges) = crate::write_md::render_gfm_with_blocks(document);
+    let end = block_ranges.last().map_or(0, |r| r.end);
+    let boundaries: Vec<_> = document.blocks.iter().zip(block_ranges).filter(|(_, range)| !range.is_empty()).map(|(block, range)| {
+        let start = match block { Block::Heading { level, .. } => ChunkStart::Heading(*level), _ => ChunkStart::Body };
+        BlockBoundary { range, start }
     }).collect();
-    let breadcrumbs = heading_breadcrumbs(&starts);
-    let word_totals = prefix_word_totals(&source, block_ranges.iter().cloned());
-    let chunks = structural_ranges(&starts, &word_totals, &breadcrumbs, target_words).into_iter().enumerate().map(|(i, range)| {
-        let mut prefix = String::new();
-        if i > 0 { for &idx in &breadcrumbs[range.blocks.start] { prefix.push_str(&source[block_ranges[idx].clone()]); } }
-        let start = if i == 0 { 0 } else { block_ranges[range.blocks.start].start };
-        MdChunkRange { range: start..block_ranges[range.blocks.end - 1].end, prefix, start: starts[range.blocks.start] }
-    }).collect();
+    let chunks = indexed_chunks(&source[..end], &boundaries, target_words);
     (source, chunks)
 }
 
-/// Apply structural chunking directly to an already parsed document, avoiding a parse round-trip. Returned chunks are serialized to `md`.
+/// Chunk an existing document, including the heading context in each chunk of GitHub Markdown.
 pub fn document_chunks_structural(document: &Document, target_words: usize) -> Vec<MdChunk> {
     let (source, chunks) = document_chunk_ranges_structural(document, target_words);
-    chunks.into_iter().map(|chunk| MdChunk { md: chunk.prefix + &source[chunk.range], start: chunk.start }).collect()
+    materialize(&source, chunks)
 }

@@ -5,17 +5,30 @@ use fast5ever::{DOCUMENT, Dom, NodeData, NodeId, parse_fragment};
 
 pub fn from_mdhtml(source: &str) -> Document { from_dom(&parse_fragment(source, "body")) }
 
+fn has_raw_html(doc: &Document) -> bool {
+    fn inlines(items: &[Inline]) -> bool { items.iter().any(|i| matches!(i, Inline::Html(_)) || i.children().is_some_and(|c| inlines(c))) }
+    fn blocks(items: &[Block]) -> bool {
+        items.iter().any(|b| {
+            matches!(b, Block::Html { .. }) || b.contents().into_iter().any(|c| match c {
+                Content::Inlines(items) => inlines(items), Content::Blocks(items) => blocks(items)
+            })
+        })
+    }
+    blocks(&doc.blocks) || doc.footnotes.iter().any(|note| blocks(&note.blocks))
+}
+
 pub fn from_dom(dom: &Dom) -> Document {
     let mut importer = Importer { dom, notes: Vec::new(), diagnostics: Vec::new() };
     let blocks = importer.blocks(DOCUMENT);
     Document { blocks, footnotes: importer.notes, diagnostics: importer.diagnostics, frontmatter: String::new() }
 }
 
-/// Parse md, normalizing complete embedded-HTML fragments before semantic export.
+/// Parse Markdown, importing embedded HTML as one body fragment before callers see the document.
 pub fn parse_md(source: &str, options: &Options) -> Document {
     let document = crate::parse(source, options);
-    if !source.contains('<') { return document; }
-    let mut normalized = from_mdhtml(&crate::render(&document));
+    if !has_raw_html(&document) { return document; }
+    let html = crate::render::encode_with(&document, &crate::render::keep, false, crate::render::Output::Import).unwrap();
+    let mut normalized = from_mdhtml(html.trim_end_matches('\n'));
     normalized.frontmatter = document.frontmatter;
     normalized.diagnostics.splice(0..0, document.diagnostics);
     normalized
@@ -28,45 +41,32 @@ fn blank(dom: &Dom, id: NodeId) -> bool { matches!(&dom.get(id).data, NodeData::
 
 fn script_lang(dom: &Dom, id: NodeId) -> Option<&str> { dom.attr(id, "type")?.strip_prefix("text/")?.strip_suffix("-block") }
 
-fn is_inert_tag(tag: &str) -> bool { matches!(tag, "base" | "link" | "meta" | "style" | "title") }
+fn is_carrier_tag(tag: &str) -> bool { matches!(tag, "script" | "template" | "base" | "link" | "meta" | "style" | "title") }
 
 fn footnote_ref_label(dom: &Dom, id: NodeId) -> Option<&str> {
     dom.children(id).iter().filter(|&&c| dom.has_class(c, "footnote-ref")).find_map(|&c| dom.attr(c, "href")?.strip_prefix("#fn-"))
 }
 
-fn pre_code(dom: &Dom, id: NodeId) -> Option<NodeId> {
+/// The child of `id`, if it has only one that isn't blank.
+fn only_child(dom: &Dom, id: NodeId) -> Option<NodeId> {
     let mut nonblank = dom.children(id).iter().copied().filter(|&c| !blank(dom, c));
-    let first = nonblank.next()?;
-    (nonblank.next().is_none() && dom.tag(first) == Some("code")).then_some(first)
+    nonblank.next().filter(|_| nonblank.next().is_none())
 }
 
-fn is_block(dom: &Dom, id: NodeId) -> bool {
-    let Some(tag) = dom.tag(id) else { return false; };
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role { Ignore, Block, Carrier, Inline }
+
+fn role(dom: &Dom, id: NodeId) -> Role {
+    if let NodeData::Text { contents } = &dom.get(id).data { return if contents.trim().is_empty() { Role::Ignore } else { Role::Inline }; }
+    let Some(tag) = dom.tag(id) else { return Role::Carrier; };
     match tag {
+        "a" if dom.has_class(id, "footnote-backref") => Role::Ignore,
         "p" | "blockquote" | "hr" | "ul" | "ol" | "pre" | "table" | "figure" | "dl" | "div" | "section" | "details" | "h1" | "h2" | "h3" | "h4" | "h5"
-        | "h6" => true, "script" => script_lang(dom, id).is_some(), "template" | "br" | "code" | "img" => false, t if is_inert_tag(t) => false,
-        "span" if dom.has_class(id, "math") => false, "a" if dom.has_class(id, "footnote-backref") => false,
-        "input" if dom.attr(id, "type") == Some("checkbox") => false, "sup" if footnote_ref_label(dom, id).is_some() => false,
-        _ => tag.contains('-') || dom.children(id).iter().any(|&c| is_block(dom, c))
+        | "h6" => Role::Block, "script" if script_lang(dom, id).is_some() => Role::Block, t if is_carrier_tag(t) => Role::Carrier,
+        "br" | "code" | "img" => Role::Inline, "span" if dom.has_class(id, "math") => Role::Inline,
+        "input" if dom.attr(id, "type") == Some("checkbox") => Role::Inline, "sup" if footnote_ref_label(dom, id).is_some() => Role::Inline,
+        _ if tag.contains('-') || dom.children(id).iter().any(|&c| role(dom, c) == Role::Block) => Role::Block, _ => Role::Inline
     }
-}
-
-fn empty_phrasing(dom: &Dom, id: NodeId) -> bool {
-    let Some(tag) = dom.tag(id) else { return blank(dom, id); };
-    match tag {
-        "a" if dom.has_class(id, "footnote-backref") => false,
-        "span" if dom.has_class(id, "math") => false,
-        "sup" if footnote_ref_label(dom, id).is_some() => false,
-        "a" | "span" | "em" | "i" | "strong" | "b" | "del" | "s" | "mark" | "sub" | "sup" | "u" | "ins" | "kbd" | "abbr" => {
-            dom.children(id).iter().all(|&c| empty_phrasing(dom, c))
-        }
-        _ => false,
-    }
-}
-
-fn non_prose(dom: &Dom, id: NodeId) -> bool {
-    let Some(tag) = dom.tag(id) else { return !matches!(&dom.get(id).data, NodeData::Text { contents } if !contents.trim().is_empty()); };
-    is_inert_tag(tag) || matches!(tag, "script" | "template") || (tag == "a" && dom.has_class(id, "footnote-backref"))
 }
 
 struct Importer<'a> { dom: &'a Dom, notes: Vec<Footnote>, diagnostics: Vec<Diagnostic> }
@@ -91,32 +91,50 @@ impl<'a> Importer<'a> {
         if let Some(warning) = warning { self.diagnostics.push(Diagnostic::warning("raw", warning)); }
         value.unwrap_or_default()
     }
-    fn blocks(&mut self, id: NodeId) -> Vec<Block> { self.block_nodes(self.dom.children(id), matches!(self.dom.tag(id), Some("td" | "th")), false) }
+    fn blocks(&mut self, id: NodeId) -> Vec<Block> { self.block_nodes(self.dom.children(id), matches!(self.dom.tag(id), Some("td" | "th" | "dd")), false) }
     fn flow_blocks(&mut self, id: NodeId) -> Vec<Block> { self.block_nodes(self.dom.children(id), false, true) }
+    fn blocks_without(&mut self, id: NodeId, skip: Option<NodeId>) -> Vec<Block> {
+        let body: Vec<_> = self.dom.children(id).iter().copied().filter(|&c| Some(c) != skip).collect();
+        self.block_nodes(&body, false, false)
+    }
+    fn carrier<T>(&mut self, id: NodeId, raw: fn(String, String) -> T, op: fn(Operation) -> T, html: fn(String) -> T) -> T {
+        match self.dom.tag(id) {
+            Some("script") if self.dom.attr(id, "type") == Some("application/vnd.mdhtml.raw") => raw(self.attr(id, "data-format").into(), self.payload(id)),
+            Some("template") if let Some(a) = self.dom.attr(id, "data-op") => self.operation(id, a).map_or_else(|| html(self.dom.to_html(id)), op),
+            _ => html(self.dom.to_html(id)),
+        }
+    }
     fn block_nodes(&mut self, ids: &[NodeId], inline_carriers: bool, plain: bool) -> Vec<Block> {
         let (mut out, mut at) = (Vec::new(), 0);
         while at < ids.len() {
-            if blank(self.dom, ids[at]) { at += 1; continue; }
-            if is_block(self.dom, ids[at]) {
-                if let Some(block) = self.block(ids[at]) { out.push(block); }
+            let first = role(self.dom, ids[at]);
+            if first == Role::Ignore { at += 1; continue; }
+            if first == Role::Block {
+                out.extend(self.block(ids[at]));
                 at += 1;
+                continue;
+            }
+            let (start, mut has_inline) = (at, first == Role::Inline);
+            at += 1;
+            while at < ids.len() {
+                match role(self.dom, ids[at]) { Role::Block => break, Role::Inline => has_inline = true, _ => {} }
+                at += 1;
+            }
+            let run = &ids[start..at];
+            if !inline_carriers && !has_inline {
+                out.extend(
+                    run.iter().copied().filter(|&id| role(self.dom, id) == Role::Carrier)
+                        .map(|id| self.carrier(id, |format, text| Block::Raw { format, text }, Block::Operation, |raw| Block::Html { raw })));
             } else {
-                let start = at;
-                while at < ids.len() && !is_block(self.dom, ids[at]) { at += 1; }
-                let run = &ids[start..at];
-                if run.iter().all(|&id| empty_phrasing(self.dom, id)) || (!inline_carriers && run.iter().all(|&id| non_prose(self.dom, id))) {
-                    for &id in run { if !blank(self.dom, id) && let Some(block) = self.block(id) { out.push(block); } }
-                } else {
-                    let children = self.prose(run);
-                    out.push(if plain { Block::Plain { children } } else { Block::Paragraph { attrs: Attr::default(), children } });
-                }
+                let children = self.prose(run);
+                out.push(if plain || inline_carriers { Block::Plain { children } } else { Block::Paragraph { attrs: Attr::default(), children } });
             }
         }
         out
     }
     fn block(&mut self, id: NodeId) -> Option<Block> {
         let dom = self.dom;
-        let Some(tag) = dom.tag(id) else { return Some(Block::Html { raw: dom.to_html(id) }); };
+        let tag = dom.tag(id)?;
         let attrs = || node_attrs(dom, id, &[]);
         Some(match tag {
             "p" => Block::Paragraph { attrs: attrs(), children: self.prose_of(id) },
@@ -129,43 +147,37 @@ impl<'a> Importer<'a> {
                 let mut panel = Panel::from_attrs(&attrs())?;
                 let title = dom.element_children(id).first().copied().filter(|&c| dom.tag(c) == Some("header"));
                 panel.title = title.map(|t| PanelTitle { attrs: self.attrs(t, &[]), children: self.prose_of(t) });
-                let body: Vec<_> = dom.children(id).iter().copied().filter(|&c| Some(c) != title).collect();
-                panel.body = self.block_nodes(&body, false, false);
+                panel.body = self.blocks_without(id, title);
                 Block::Panel(panel)
             }
             "div" if dom.has_class(id, "bibliography") => bibliography_block(attrs(), self.blocks(id)),
-            "div" | "span" if dom.has_class(id, "math") => Block::Math { attrs: self.math_attrs(id), tex: dom.to_text(id), number: None },
+            "div" if dom.has_class(id, "math") => Block::Math { attrs: self.math_attrs(id), tex: dom.to_text(id), number: None },
+            "div" => Block::Div { attrs: attrs(), children: self.flow_blocks(id) },
             "pre" => {
-                let code = pre_code(dom, id);
+                let code = only_child(dom, id).filter(|&c| dom.tag(c) == Some("code"));
                 Block::CodeBlock { attrs: attrs(), lang: code.and_then(|c| code_language(dom, c)).map(str::to_string), text: dom.to_text(code.unwrap_or(id)) }
             }
-            "script" if dom.attr(id, "type") == Some("application/vnd.mdhtml.raw") => {
-                Block::Raw { format: self.attr(id, "data-format").into(), text: self.payload(id) }
-            }
             "script" if let Some(lang) = script_lang(dom, id) => Block::Script { lang: lang.into(), text: self.payload(id) },
-            "template" if let Some(op_attr) = dom.attr(id, "data-op") => match self.operation(id, op_attr) {
-                Some(op) => Block::Operation(op), None => Block::Html { raw: dom.to_html(id) }
-            },
             "ul" | "ol" => {
-                let mut tight = true;
-                let items = dom.element_children(id).into_iter().filter(|&c| dom.tag(c) == Some("li")).map(|item| {
-                    tight &= !dom.element_children(item).iter().any(|&c| dom.tag(c) == Some("p"));
-                    let (checked, children) = match dom.children(item) {
+                let items: Vec<_> = dom.element_children(id).into_iter().filter(|&c| dom.tag(c) == Some("li")).map(|item| {
+                    let raw = dom.children(item);
+                    let (checked, children) = match &raw[raw.iter().take_while(|&&c| blank(dom, c)).count()..] {
                         [first, rest @ ..] if dom.tag(*first) == Some("input") && dom.attr(*first, "type") == Some("checkbox") => {
                             (Some(dom.attr(*first, "checked").is_some()), rest)
                         }
-                        children => (None, children),
+                        _ => (None, raw),
                     };
-                    ListItem { attrs: self.attrs(item, &[]), checked, blocks: self.block_nodes(children, false, false) }
+                    ListItem { attrs: self.attrs(item, &[]), checked, blocks: self.block_nodes(children, false, true) }
                 }).collect();
-                Block::List { attrs: self.attrs(id, &["start"]), ordered: tag == "ol", start: self.attr(id, "start").parse().unwrap_or(1), tight, items }
+                let mut attrs = self.attrs(id, &["start"]);
+                if items.iter().any(|item| item.checked.is_some()) { attrs.classes.retain(|c| c != "task-list"); }
+                Block::List { attrs, ordered: tag == "ol", start: self.attr(id, "start").parse().unwrap_or(1), items }
             }
             "table" => self.table(id),
             "figure" => {
                 let title = dom.element_children(id).into_iter().find(|&c| dom.tag(c) == Some("figcaption"));
-                let body: Vec<_> = dom.children(id).iter().copied().filter(|&c| Some(c) != title).collect();
-                Block::Figure { attrs: attrs(), caption: title.map(|t| self.prose_of(t)).unwrap_or_default(), body: self.block_nodes(&body, false, false),
-                    number: None }
+                let body = self.blocks_without(id, title);
+                Block::Figure { attrs: attrs(), caption: title.map(|t| self.prose_of(t)).unwrap_or_default(), body, number: None }
             }
             "dl" => {
                 let is_term = |&id: &NodeId| dom.tag(id) == Some("dt");
@@ -182,16 +194,13 @@ impl<'a> Importer<'a> {
                 for ol in dom.element_children(id).into_iter().filter(|&c| dom.tag(c) == Some("ol")) {
                     for item in dom.element_children(ol).into_iter().filter(|&c| dom.tag(c) == Some("li")) {
                         if let Some(label) = dom.attr(item, "id").and_then(|s| s.strip_prefix("fn-")) {
-                            let blocks = self.blocks(item);
+                            let blocks = self.flow_blocks(item);
                             self.notes.push(Footnote { label: unescape(label), blocks });
                         }
                     }
                 }
                 return None;
             }
-            "div" => Block::Div { attrs: attrs(), children: self.flow_blocks(id) },
-            "a" if dom.has_class(id, "footnote-backref") => return None,
-            t if is_inert_tag(t) || matches!(t, "script" | "template") => Block::Html { raw: dom.to_html(id) },
             tag => Block::Element { tag: tag.into(), attrs: attrs(), children: self.flow_blocks(id) },
         })
     }
@@ -262,7 +271,9 @@ impl<'a> Importer<'a> {
             "sub" => Inline::Subscript { attrs: attrs(), children: self.inlines(id) },
             "code" => Inline::Code { attrs: attrs(), text: dom.to_text(id) },
             "div" | "span" if dom.has_class(id, "math") => {
-                Inline::Math { attrs: self.math_attrs(id), display: tag == "div" || dom.has_class(id, "display"), tex: dom.to_text(id) }
+                // Markdown has no displayed formula inside a paragraph, so TeX says it.
+                let display = if tag == "div" || dom.has_class(id, "display") { "\\displaystyle " } else { "" };
+                Inline::Math { attrs: self.math_attrs(id), tex: format!("{display}{}", dom.to_text(id)) }
             }
             "a" if dom.has_class(id, "footnote-backref") => return None,
             "a" if dom.attr(id, "data-ref").is_some() => {
@@ -277,13 +288,7 @@ impl<'a> Importer<'a> {
                 title: dom.attr(id, "title").map(str::to_string) },
             "span" => Inline::Span { attrs: attrs(), children: self.inlines(id) },
             "br" => match attrs() { a if a.is_empty() => Inline::HardBreak, attrs => Inline::Element { tag: "br".into(), attrs, children: Vec::new() } },
-            "script" if dom.attr(id, "type") == Some("application/vnd.mdhtml.raw") => {
-                Inline::Raw { format: self.attr(id, "data-format").into(), text: self.payload(id) }
-            }
-            "template" if let Some(op_attr) = dom.attr(id, "data-op") => {
-                self.operation(id, op_attr).map(Inline::Operation).unwrap_or_else(|| Inline::Html(dom.to_html(id)))
-            }
-            t if is_inert_tag(t) || matches!(t, "script" | "template") => Inline::Html(dom.to_html(id)),
+            t if is_carrier_tag(t) => self.carrier(id, |format, text| Inline::Raw { format, text }, Inline::Operation, Inline::Html),
             tag => Inline::Element { tag: tag.into(), attrs: attrs(), children: self.inlines(id) },
         })
     }

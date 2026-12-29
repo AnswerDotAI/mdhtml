@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from mdhtml import TemplateDelimiter, blocks, mdhtml2dom, md2dom, md2gfm, mdhtml2html, mdhtml2md, md2mdhtml, ops, wiki2mdhtml
+from mdhtml import TemplateDelimiter, blocks, mdhtml2dom, md2dom, md2gfm, mdhtml2html, mdhtml2gfm, md2mdhtml, ops, wiki2mdhtml
 from helpers import assert_html, mk_dlg, run_cli
 
 
@@ -13,6 +13,7 @@ def test_unclosed_constructs_warn():
     assert md2mdhtml('<div>\n\nhi\n').warnings == ["line 1: unclosed raw HTML block (expected '</div>')"]
     assert md2mdhtml('```py\nx = 1\n').warnings == ["line 1: unclosed fenced code block (expected '```')"]
     assert md2mdhtml('\\[\nx^2\n').warnings == ["line 1: unclosed math block (expected '\\]')"]
+    assert md2mdhtml('Text\n$$\nx\n').warnings == ["line 2: unclosed math block (expected '$$')"]
     assert md2mdhtml('<!-- note\nmore\n').warnings == ["line 1: unclosed raw HTML block (expected '-->')"]
     assert md2mdhtml('<div>\nraw\n').warnings == ["line 1: unclosed raw HTML block (expected '</div>')"]
     nested = md2mdhtml('::: box\n\n```\nx\n')
@@ -45,7 +46,7 @@ def test_frontmatter_nested_yaml_block():
     r = md2mdhtml(fm)
     assert_html(r, '<h1>Hi</h1>')                        # nested block still strips from content
     assert r.meta == dict(title='Offer', formdata='')    # flat meta keeps top-level pairs only
-    assert mdhtml2md(r).startswith(r.frontmatter) and '    - date: 2026-01-01' in mdhtml2md(r)
+    assert '    - date: 2026-01-01' in r.frontmatter and mdhtml2gfm(r).startswith(r.frontmatter)
     plain = md2mdhtml('---\n  indented: x\n---\n')
     assert plain.meta == {} and plain.frontmatter         # no simple unindented metadata pair
 
@@ -100,7 +101,6 @@ def test_raw_html_subset_is_accepted():
     mh = md2mdhtml(grid)
     assert_html(mh, '<div class="industry-grid"><img src="a.svg" alt=""><img src="b.svg" alt=""></div>')
     assert_html(md2mdhtml(str(mh)), str(mh))
-    assert_html(md2mdhtml(mdhtml2md(mh)), str(mh))
     assert_html(md2mdhtml('<div><p>explicit</p></div>\n\n::: {.card}\nprose\n:::'), '<div><p>explicit</p></div><div class="card"><p>prose</p></div>')
     # raw table soup: the easy complex-table syntax
     assert '<td>a</td>' in md2mdhtml('<table>\n<tr><td>a</td></tr>\n</table>\n')
@@ -108,6 +108,12 @@ def test_raw_html_subset_is_accepted():
     assert_html(md2mdhtml('<b>hi</b>\n\npara\n'), '<p><strong>hi</strong></p><p>para</p>')
     assert_html(md2mdhtml('<template>x</template>\n'), '<template>x</template>')  # standalone templates retain block form
 
+
+def test_comment_between_lines_of_prose():
+    note = '\n<!-- draft -->\n'
+    html = md2mdhtml(f'one{note}*two*')
+    assert note in html and '<em>two</em>' in html
+    assert note in mdhtml2gfm(html)
 
 def test_unclosed_comments_close_at_block_end():
     r = md2mdhtml('<div>\n<!-- draft note\n</div>\n\nafter para\n')
@@ -171,10 +177,9 @@ def test_inline_constructs_on_stack_machinery():
     assert_html(md2mdhtml('**x**{.a}{.b}'), '<p><strong class="a b">x</strong></p>')
     assert_html(md2mdhtml('**x**{title="&amp;"}'),          # values entity-decode, like link titles
         '<p><strong title="&amp;">x</strong></p>')
-    # Escapes and entities in scripts decode as in other text, and survive writing back to Markdown.
+    # Escapes and entities in scripts decode as in other text.
     script = md2mdhtml(r'x^a\^&alpha;^ H~a\~b~')
     assert_html(script, '<p>x<sup>a^α</sup> H<sub>a~b</sub></p>')
-    assert_html(md2mdhtml(mdhtml2md(script)), str(script))
     assert_html(md2mdhtml('[x](/u){title="&amp;"}'),        # every attr position agrees
         '<p><a href="/u" title="&amp;">x</a></p>')
     from mdhtml import highlight_md
@@ -362,6 +367,7 @@ def test_script_block_carrier():
     from mdhtml.mustache import MUSTACHE, mustache_code
     h = md2mdhtml("```{python}\nx = 1\nstr(x)\n```\n")
     assert h == '<script type="text/python-block">x = 1\nstr(x)\n</script>\n'
+    assert not mdhtml2html(h)
     assert md2mdhtml("```{javascript}\nalert(1)\n```\n") == '<script type="text/javascript-block">alert(1)\n</script>\n'
     assert "<pre><code" in md2mdhtml("```python\nx = 1\n```\n")                  # plain language: display code
     assert "<code class=" in md2mdhtml("``` {.python}\nx = 1\n```\n")              # class form: display code
@@ -374,31 +380,6 @@ def test_script_block_carrier():
     b = blocks(src, templates=MUSTACHE)
     assert b[1]["type"] == "code_block" and b[1]["info"] == "{python}"           # engine finds active blocks by info
     assert b[1]["text"] == "__data__['x'] = 1\n"
-
-
-def test_mdhtml2md_preserves_the_canonical_tree():
-    delim = TemplateDelimiter("mustache", "{{", "}}")
-    source = """# Head {#top}
-
-Hello *world* {{name}} and `<w:br/>`{=docx}.
-
-![Plot](plot.png){#plot}
-
-```{python}
-1 + 1
-```
-
-Note[^n].
-
-[^n]: body
-
-    - ends in
-    - a list
-"""
-    html = md2mdhtml(source, implicit_figures=True, templates=[delim])
-    markdown = mdhtml2md(html)
-    assert '<template data-op="mustache:value" data-name="name"></template>' in markdown
-    assert md2mdhtml(markdown, implicit_figures=True) == html
 
 
 def test_wiki2mdhtml_python_boundary():
@@ -452,8 +433,9 @@ def test_image_and_figure_callbacks_compose():
 
     def figure(node, default_html):
         calls.append(("figure", node.copy()))
-        image, = node['body'][0]['children']
-        assert (image['type'], image['alt'], image['url'], image['title']) == ('image', 'Bold #_3e633ca5', 'pic.png', 'ttl')
+        block, = node['body']
+        image, = block['children']
+        assert (block['type'], image['type'], image['alt'], image['url'], image['title']) == ('image_block', 'image', 'Bold #_3e633ca5', 'pic.png', 'ttl')
         assert node['caption_text'] == 'Bold #_3e633ca5' and node['caption'][0]['type'] == 'strong'
         assert_html(default_html, '<figure><img src="pic.png" alt="Rendered Bold #_3e633ca5">'
             '<figcaption><strong>Bold</strong> <a href="#_3e633ca5">#_3e633ca5</a></figcaption></figure>')
@@ -461,7 +443,7 @@ def test_image_and_figure_callbacks_compose():
 
     html = md2mdhtml('![**Bold** #_3e633ca5](pic.png "ttl")', implicit_figures=True,
         callbacks=dict(text=text, image=image, figure=figure))
-    assert calls[0][0] == "image" and calls[0][1]["form"] == "inline"
+    assert calls[0][0] == "image"
     assert calls[1] == "caption text"
     assert calls[2][0] == "figure"
     assert "<figcaption><strong>Bold</strong> <a" in html
@@ -474,10 +456,7 @@ def test_image_and_figure_callbacks_compose():
     def alt_text(node, default_html):
         if "#_3e633ca5" in node["text"]: alt_callbacks.append(node["text"])
         return '<a href="#_3e633ca5">linked</a>' if "#_3e633ca5" in node["text"] else None
-    def inline_image(node, default_html):
-        assert node["form"] == "inline"
-        return None
-    html = md2mdhtml('Before ![#_3e633ca5](inline.png) after.', callbacks={"text": alt_text, "image": inline_image})
+    html = md2mdhtml('Before ![#_3e633ca5](inline.png) after.', callbacks={"text": alt_text})
     assert alt_callbacks == []
     assert 'alt="#_3e633ca5"' in html
     assert "<figcaption" not in md2mdhtml("![](empty.png)")
@@ -538,27 +517,19 @@ def test_blocks_span_edge_cases():
     assert "\n".join(lines[bs[1]["start"]:bs[1]["end"]]) == "head | er\n---- | --\ncell | s"
     assert blocks("") == []
 
-    # Reverted numbered lists (strict-numbering dialect) report paragraph spans
+    # A numbered line that neither opens nor continues a list is paragraph text
     assert [b["type"] for b in blocks("9. ")] == ["paragraph"]
-    assert [b["type"] for b in blocks("19. \nx")] == ["paragraph", "paragraph"]
+    assert [b["type"] for b in blocks("19. \nx")] == ["paragraph"]
     assert [(b["type"], b["start"], b["end"]) for b in blocks("3. a\n\n4. b\n\n5. c\n")] == [
         ("paragraph", 0, 1), ("paragraph", 2, 3), ("paragraph", 4, 5)]
     assert [(b["type"], b["start"], b["end"]) for b in blocks("1. a\n2. b\n\npara\n\n3. c\n")] == [
         ("list", 0, 2), ("paragraph", 3, 4), ("list", 5, 6)]
-    # Each block of a reverted item keeps its own span; a tight list's lines stay one paragraph
-    assert [(b["type"], b["start"], b["end"]) for b in blocks("1. first\n\n   more para\n")] == [("paragraph", 0, 1), ("paragraph", 2, 3)]
-    assert [(b["type"], b["start"], b["end"]) for b in blocks("Intro.\n\n1. first\n\n   more para\n")] == [
-        ("paragraph", 0, 1), ("paragraph", 2, 3), ("paragraph", 4, 5)]
-    assert [(b["type"], b["start"], b["end"]) for b in blocks("1. first\n\n   > quote\n")] == [("paragraph", 0, 1), ("block_quote", 2, 3)]
     assert [(b["type"], b["start"], b["end"]) for b in blocks("2. a\n3. b\n")] == [("paragraph", 0, 2)]
     # Nested spans include block quotes inside list items
     assert [(b["type"], b["start"], b["end"]) for b in blocks("- item\n\n  > quoted\n", nested=True)] == [
         ("list", 0, 3), ("paragraph", 0, 1), ("block_quote", 2, 3), ("paragraph", 2, 3)]
     # Depth counts enclosing containers; a list's items add no level of their own
     assert [b["depth"] for b in blocks("- item\n\n  > quoted\n", nested=True)] == [0, 1, 1, 2]
-    # A marker alone on its line keeps the text below it when the list reverts
-    assert_html(md2mdhtml("1.\n   text\n"), "<p>1.\ntext</p>")
-    assert [(b["type"], b["start"], b["end"]) for b in blocks("1.\n   text\n")] == [("paragraph", 0, 2)]
 
 
 def test_inlines_source_spans():
@@ -685,7 +656,7 @@ def test_rewrite_inline_constructs_and_callback_data():
     assert seen == [
         dict(type="image", form="inline", source='![plot](data:image/png;base64,eA== "Chart")', start=7, end=50, depth=0,
             alt="plot", url="data:image/png;base64,eA==", title="Chart", url_start=15, url_end=41),
-        dict(type="math_inline", source="$x^2$", start=55, end=60, depth=0, delimiter="$", display=False, tex="x^2")]
+        dict(type="math_inline", source="$x^2$", start=55, end=60, depth=0, delimiter="$", tex="x^2")]
 
 
 def test_rewrite_link_url():
@@ -721,6 +692,15 @@ def test_rewrite_unicode_component_edits():
     assert got == "é $y$ ![x](new)\r\n"
     assert [(node["source"], node["start"], node["end"]) for node in seen] == [("![x](old)", 6, 15)]
 
+
+def test_prose_follows_the_parsed_fields():
+    from mdhtml import inlines, rewrite, wrap_md, highlight_md
+    note = ">\t[^n]: é"
+    assert wrap_md(note) == note
+    src = note+"\n\n>\t|é|\n>\t|---|\n>\t|x|extra|\n\n# Title ### {#h}"
+    assert [src[n["start"]:n["end"]] for n in inlines(src)] == ["é", "é", "x", "Title"]
+    assert rewrite(src, {"text":lambda n:n["source"].upper()}) == src.replace("é","É").replace("|x|","|X|").replace("Title","TITLE")
+    assert '<span class="hl-markup-link-url">[^n]:</span>' in highlight_md(src)
 
 def test_rewrite_any_inline_type():
     from mdhtml import rewrite

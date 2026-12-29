@@ -42,10 +42,8 @@ Signed {{when}}.
 
 
 def test_list_and_tree_rules():
-    lst = "{{#xs}}\n- Item {{.}}\n\n{{/xs}}\n"
-    out = fill_md(lst, dict(xs=["a", "b"]))
-    from mdhtml import mdhtml2html, md2mdhtml
-    assert mdhtml2html(md2mdhtml(out)).count("<ul>") == 1                            # repeated items merge into one list
+    lst = "{{#xs}}\n- Item {{.}}\n{{/xs}}\n"
+    assert fill_md(lst, dict(xs=["a", "b"])) == "- Item a\n- Item b\n"
     cross = "One {{#a}}two.\n\nThree {{/a}} four.\n"
     part = fill_md(cross, dict(a=True), strict=False)
     assert part == cross and any("tree" in w for w in part.warnings)             # tree-crossing defers with warning

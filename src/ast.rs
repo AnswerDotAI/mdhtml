@@ -153,11 +153,11 @@ impl Panel {
         Some(Self { attrs, kind, disclosure, title: None, body: Vec::new() })
     }
 
-    pub fn label(&self) -> String { Self::default_label(&self.kind, self.disclosure != Disclosure::Fixed) }
-
-    pub(crate) fn default_label(kind: &str, folds: bool) -> String {
-        let mut chars = kind.chars();
-        match chars.next() { Some(first) => first.to_uppercase().chain(chars).collect(), None if folds => "Details".into(), None => String::new() }
+    pub fn label(&self) -> String {
+        let mut chars = self.kind.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().chain(chars).collect(), None if self.disclosure != Disclosure::Fixed => "Details".into(), None => String::new()
+        }
     }
 }
 
@@ -178,7 +178,10 @@ pub fn bibliography_block(mut attrs: Attr, children: Vec<Block>) -> Block {
             [term] => {
                 let mut attrs = term.attrs.clone();
                 let year = attrs.take_pair("year");
-                Some(BibliographyEntry { attrs, author: term.inlines.clone(), year, body: item.definitions.concat() })
+                let body = item.definitions.iter().flatten().map(|block| match block {
+                    Block::Plain { children } => Block::Paragraph { attrs: Attr::default(), children: children.clone() }, _ => block.clone()
+                }).collect();
+                Some(BibliographyEntry { attrs, author: term.inlines.clone(), year, body })
             }
             _ => None,
         }).collect::<Option<Vec<_>>>(),
@@ -249,7 +252,7 @@ pub enum Block {
     Plain { children: Vec<Inline> },
     Heading { level: u8, attrs: Attr, children: Vec<Inline>, number: Option<AssignedNumber> },
     BlockQuote { attrs: Attr, children: Vec<Block> },
-    List { attrs: Attr, ordered: bool, start: usize, tight: bool, items: Vec<ListItem> },
+    List { attrs: Attr, ordered: bool, start: usize, items: Vec<ListItem> },
     DefinitionList { attrs: Attr, items: Vec<DefinitionItem> },
     Bibliography { attrs: Attr, entries: Vec<BibliographyEntry> },
     CodeBlock { attrs: Attr, lang: Option<String>, text: String },
@@ -273,8 +276,8 @@ macro_rules! block_accessors {
     ($attrs:ident, $contents:ident, $iter:ident $(, $mut:tt)?) => {
         pub fn $attrs(&$($mut)? self) -> Option<&$($mut)? Attr> {
             match self {
-                Self::Panel(panel) => Some(&$($mut)? panel.attrs), Self::Paragraph { attrs, .. } | Self::Heading { attrs, .. } | Self::BlockQuote { attrs, .. }
-                | Self::Element { attrs, .. } | Self::List { attrs, .. } | Self::DefinitionList { attrs, .. } | Self::Bibliography { attrs, .. }
+                Self::Panel(panel) => Some(&$($mut)? panel.attrs), Self::Paragraph { attrs, .. } | Self::Heading { attrs, .. }
+                | Self::BlockQuote { attrs, .. } | Self::Element { attrs, .. } | Self::List { attrs, .. } | Self::DefinitionList { attrs, .. } | Self::Bibliography { attrs, .. }
                 | Self::CodeBlock { attrs, .. } | Self::ThematicBreak { attrs } | Self::Table { attrs, .. } | Self::Div { attrs, .. }
                 | Self::Math { attrs, .. } | Self::Figure { attrs, .. } => Some(attrs), _ => None
             }
@@ -284,7 +287,9 @@ macro_rules! block_accessors {
         pub(crate) fn $contents(&$($mut)? self) -> Vec<Content<&$($mut)? Vec<Inline>, &$($mut)? Vec<Block>>> {
             use Content::{Blocks, Inlines};
             match self {
-                Self::Paragraph { children, .. } | Self::Plain { children } | Self::Heading { children, .. } => vec![Inlines(children)],
+                Self::Paragraph { children, .. } | Self::Plain { children } | Self::Heading { children, .. } => {
+                    vec![Inlines(children)]
+                }
                 Self::Element { children, .. } | Self::BlockQuote { children, .. } | Self::Div { children, .. } => vec![Blocks(children)],
                 Self::Panel(panel) => panel.title.$iter().map(|title| Inlines(&$($mut)? title.children)).chain([Blocks(&$($mut)? panel.body)]).collect(),
                 Self::Figure { caption, body, .. } => vec![Inlines(caption), Blocks(body)],
@@ -310,7 +315,7 @@ impl Block {
     block_accessors!(attrs, contents, iter);
     block_accessors!(attrs_mut, contents_mut, iter_mut, mut);
 
-    pub fn prose(children: Vec<Inline>) -> Vec<Self> { vec![Self::Paragraph { attrs: Attr::default(), children }] }
+    pub fn prose(children: Vec<Inline>) -> Vec<Self> { vec![Self::Plain { children }] }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -319,9 +324,8 @@ pub enum Inline {
     Emph { attrs: Attr, children: Vec<Inline> }, Strong { attrs: Attr, children: Vec<Inline> }, Strike { attrs: Attr, children: Vec<Inline> },
     Superscript { attrs: Attr, children: Vec<Inline> }, Subscript { attrs: Attr, children: Vec<Inline> }, Highlight { attrs: Attr, children: Vec<Inline> },
     Code { attrs: Attr, text: String }, Link { attrs: Attr, children: Vec<Inline>, url: String, title: Option<String> },
-    Image { attrs: Attr, alt: String, url: String, title: Option<String> }, Html(String), Operation(Operation),
-    Math { attrs: Attr, display: bool, tex: String }, FootnoteRef { label: String }, Span { attrs: Attr, children: Vec<Inline> },
-    Raw { format: String, text: String }
+    Image { attrs: Attr, alt: String, url: String, title: Option<String> }, Html(String), Operation(Operation), Math { attrs: Attr, tex: String },
+    FootnoteRef { label: String }, Span { attrs: Attr, children: Vec<Inline> }, Raw { format: String, text: String }
 }
 
 macro_rules! inline_accessors {

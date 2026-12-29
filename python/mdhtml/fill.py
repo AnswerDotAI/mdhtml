@@ -14,7 +14,6 @@ assert fill_md(src, {"name": "Ada", "items": ["parse", "export"]}) == "Hello Ada
 # - title: Templates and filling
 import yaml, sys
 from bisect import bisect_right
-from dataclasses import astuple, is_dataclass
 from heapq import merge
 from pathlib import Path
 
@@ -29,7 +28,7 @@ from aidialog.ipynb import read_ipynb
 from fast5ever import parse_fragment
 from ._native import blocks as _blocks, inlines as _inlines, parse_md as _parse_md, split_frontmatter
 from .md import Md
-from .parse import _source_offsets
+from .parse import _source_offsets, _template_args
 from ._cli import read_src
 
 __all__ = ["tokens", "fill_md", "instantiate", "instantiate_nb", "frontmatter_data"]
@@ -38,11 +37,11 @@ _MAX_DEPTH = 10
 _MISSING = object()
 
 
-def _tmpl_args(templates):
+def _delimiters(templates):
     if templates is None:
         from .mustache import MUSTACHE
-        templates = MUSTACHE
-    return [astuple(t) if is_dataclass(t) else tuple(t) for t in templates]
+        return MUSTACHE
+    return tuple(templates)
 
 
 def _normalize(src): return src.replace("\r\n", "\n").replace("\r", "\n")
@@ -78,7 +77,7 @@ def tokens(
 
     `start` and `end` index characters and `line` starts at 1. For a standalone marker, `extent` includes the whole line. Otherwise it equals `(start, end)`. The `group` id identifies the parent of the corresponding template element in the rendered DOM. If the token and element counts differ, every `group` is `None`.
     """
-    return _tokens(_normalize(src), _tmpl_args(templates), group_all=True)
+    return _tokens(_normalize(src), _template_args(_delimiters(templates)), group_all=True)
 
 
 def _tokens(norm, tmpls, *, group_all=False):
@@ -132,8 +131,9 @@ def _consume_blanks(norm, start, end):
 class _Fill:
     def __init__(self, data, strict, filled, templates):
         self.data, self.strict, self.filled = data, strict, filled
-        self.tmpls = _tmpl_args(templates)
-        self.opens = tuple(t[1] for t in self.tmpls)
+        templates = _delimiters(templates)
+        self.tmpls = _template_args(templates)
+        self.opens = tuple(t.open for t in templates)
         self.notes,self.missing,self.used = {}, {}, set()
 
     def resolve(self, path, frames):

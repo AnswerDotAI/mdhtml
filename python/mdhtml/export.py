@@ -19,12 +19,12 @@ import json
 from html import escape
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from ._native import Document, REFTYPES, SCHEMES, export_html as _export_html, math_js as _math_js
 
 __all__ = [
-    "mdhtml2html", "Html", "bake_mdhtml", "import_mdhtml", "image_source",
+    "mdhtml2html", "Html", "import_mdhtml", "image_source",
     "dialect_css", "math_js", "meta_table",
     "ReferenceIndex", "BlockRenderer", "SCHEMES", "REFTYPES",
 ]
@@ -50,7 +50,7 @@ def image_source(src):
     "Return (local path, network link) for an image URL. Schemes without a host have neither."
     url = urlsplit(src)
     if url.netloc: return None, src
-    return None if url.scheme else url.path, None
+    return None if url.scheme else unquote(url.path), None
 
 def _fastpylight():
     try: import fastpylight
@@ -85,6 +85,7 @@ def mdhtml2html(
     gh_ids: bool = False,                           # Derive heading ids using GitHub slugger rules instead of Pandoc rules?
     cite_style: Literal["author-year", "numeric"] | None = None, # Citation style (`None` inherits metadata, defaulting to `'author-year'`)
     highlight=None,                                 # Optional (text, lang) -> inner HTML for non-Markdown languages; None uses the default
+    callbacks: dict | None = None,                  # Optional `{node_type: (node, default_html) -> html | None}` callbacks run during export
 ) -> Html:                                          # Rendered HTML (`str` subclass) carrying `.warnings`
     """Lower a `Document` or symbolic MDHTML fragment to finished HTML with resolved cross-references, numbering, captions, `{=html}` splicing, and optional code highlighting.
 
@@ -93,7 +94,7 @@ def mdhtml2html(
     document = import_mdhtml(src)
     hl_fn = None if hl is None else _hl_fn(hl, highlight)
     out, warnings = _export_html(document, reftypes, number_headings, hl, toc, refs, id_prefix, fn_salt, hl_lang, code_wrap, hl_fn,
-        auto_ids, gh_ids, cite_style)
+        auto_ids, gh_ids, cite_style, callbacks)
     return Html(out, warnings)._write(dest)
 
 
@@ -112,20 +113,6 @@ class _Export(str):
 
 class Html(_Export):
     "Exported HTML (`str` subclass) carrying the export's `.warnings` list."
-
-
-def bake_mdhtml(
-    src: str | Document,                            # `Document`, symbolic MDHTML string, or `fast5ever` DOM
-    reftypes: dict | None = None,                   # Override reference-type prefixes
-    number_headings: str | dict | bool | None = None,# Heading numbering scheme, `False`, or `None`
-    refs: Literal["resolve", "ids", "lenient"] = "resolve", # Cross-reference resolution mode
-    links: bool = True,                             # Emit anchor links for resolved references (`False` emits plain text)?
-    cite_style: Literal["author-year", "numeric"] | None = None, # Citation style (`None` inherits metadata)
-):
-    "Resolve cross-references, numbering, and citations once into a baked `Mdhtml` fragment; built-in exporters bake automatically."
-    from .parse import _to_mdhtml
-    document = import_mdhtml(src).bake(reftypes=reftypes, number_headings=number_headings, refs=refs, links=links, cite_style=cite_style)
-    return _to_mdhtml(document)
 
 
 def import_mdhtml(src: str | Document) -> Document:

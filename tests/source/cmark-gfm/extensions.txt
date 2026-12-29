@@ -689,7 +689,10 @@ Even with {"x":"y"} or 1 > 2 or whatever. Even **markdown**.
 &lt;! No nonsense. &gt;</p>
 <!-- Leave multiline comments the heck alone, though, okay?
 Even with {"x":"y"} or 1 > 2 or whatever. Even **markdown**.
---><!--- Support everything CommonMark's parser does. --><!----><!--thistoo-->
+-->
+<!--- Support everything CommonMark's parser does. -->
+<!---->
+<!--thistoo-->
 ````````````````````````````````
 
 ## Footnotes
@@ -730,7 +733,7 @@ Hi!
 <section class="footnotes" role="doc-endnotes">
 <ol>
 <li id="fn-1">
-<p>Some <em>bolded</em> footnote definition. <a href="#fnref-1" class="footnote-backref" role="doc-backlink">↩</a></p>
+Some <em>bolded</em> footnote definition. <a href="#fnref-1" class="footnote-backref" role="doc-backlink">↩</a>
 </li>
 <li id="fn-footnote">
 <blockquote>
@@ -741,14 +744,14 @@ Hi!
 <p>or, naturally, simple paragraphs. <a href="#fnref-footnote" class="footnote-backref" role="doc-backlink">↩</a></p>
 </li>
 <li id="fn-other-note">
-<p>no code block here (spaces are stripped away) <a href="#fnref-other-note" class="footnote-backref" role="doc-backlink">↩</a></p>
+no code block here (spaces are stripped away) <a href="#fnref-other-note" class="footnote-backref" role="doc-backlink">↩</a>
 </li>
 <li id="fn-codeblock-note">
 <pre><code>this is now a code block (8 spaces indentation)
 </code></pre>
 <a href="#fnref-codeblock-note" class="footnote-backref" role="doc-backlink">↩</a>
 </li>
-<li id="fn-unused"><p>This is unused.</p></li>
+<li id="fn-unused">This is unused.</li>
 </ol>
 </section>
 ````````````````````````````````
@@ -767,7 +770,7 @@ This footnote is referenced[^a-footnote] multiple times, in lots of different pl
 <section class="footnotes" role="doc-endnotes">
 <ol>
 <li id="fn-a-footnote">
-<p>This footnote definition should have three backrefs. <a href="#fnref-a-footnote" class="footnote-backref" role="doc-backlink">↩</a> <a href="#fnref-a-footnote-2" class="footnote-backref" role="doc-backlink">↩<sup>2</sup></a> <a href="#fnref-a-footnote-3" class="footnote-backref" role="doc-backlink">↩<sup>3</sup></a></p>
+This footnote definition should have three backrefs. <a href="#fnref-a-footnote" class="footnote-backref" role="doc-backlink">↩</a> <a href="#fnref-a-footnote-2" class="footnote-backref" role="doc-backlink">↩<sup>2</sup></a> <a href="#fnref-a-footnote-3" class="footnote-backref" role="doc-backlink">↩<sup>3</sup></a>
 </li>
 </ol>
 </section>
@@ -784,7 +787,7 @@ Hello[^"><script>alert(1)</script>]
 <section class="footnotes" role="doc-endnotes">
 <ol>
 <li id="fn-%22%3E%3Cscript%3Ealert(1)%3C/script%3E">
-<p>pwned <a href="#fnref-%22%3E%3Cscript%3Ealert(1)%3C/script%3E" class="footnote-backref" role="doc-backlink">↩</a></p>
+pwned <a href="#fnref-%22%3E%3Cscript%3Ealert(1)%3C/script%3E" class="footnote-backref" role="doc-backlink">↩</a>
 </li>
 </ol>
 </section>
