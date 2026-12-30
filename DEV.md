@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Rust 1.91+
+- Latest stable Rust
 - Python 3.10+
 - `fastws-cli` for `cargo develop`
 - Development dependencies, installed by `pip install -e '.[dev]'`

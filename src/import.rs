@@ -107,12 +107,10 @@ impl<'a> Importer<'a> {
         self.block_nodes(&body, false, false)
     }
     fn carrier<T>(&mut self, id: NodeId, raw: fn(String, String) -> T, op: fn(Operation) -> T, html: fn(String) -> T) -> T {
-        let tag = self.dom.tag(id);
-        if tag == Some("script") && self.dom.attr(id, "type") == Some("application/vnd.mdhtml.raw") {
-            return raw(self.attr(id, "data-format").into(), self.payload(id));
+        match self.dom.tag(id) {
+            Some("script") if self.dom.attr(id, "type") == Some("application/vnd.mdhtml.raw") => raw(self.attr(id, "data-format").into(), self.payload(id)),
+            Some("template") if let Some(operation) = self.operation(id) => op(operation), _ => html(self.dom.to_html(id))
         }
-        if tag == Some("template") && let Some(a) = self.dom.attr(id, "data-op") && let Some(operation) = self.operation(id, a) { return op(operation); }
-        html(self.dom.to_html(id))
     }
     fn block_nodes(&mut self, ids: &[NodeId], inline_carriers: bool, plain: bool) -> Vec<Block> {
         let (mut out, mut at) = (Vec::new(), 0);
@@ -144,10 +142,10 @@ impl<'a> Importer<'a> {
     }
     fn block(&mut self, id: NodeId) -> Option<Block> {
         let dom = self.dom;
-        let tag = dom.tag(id)?;
-        if tag == "script" && let Some(lang) = script_lang(dom, id) { return Some(Block::Script { lang: lang.into(), text: self.payload(id) }); }
         let attrs = || node_attrs(dom, id, &[]);
+        let tag = dom.tag(id)?;
         Some(match tag {
+            "script" if let Some(lang) = script_lang(dom, id) => Block::Script { lang: lang.into(), text: self.payload(id) },
             "p" => Block::Paragraph { attrs: attrs(), children: self.prose_of(id) },
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 Block::Heading { attrs: attrs(), level: tag.as_bytes()[1] - b'0', children: self.prose_of(id), number: None }
@@ -237,7 +235,7 @@ impl<'a> Importer<'a> {
                             left -= 1;
                         }
                         Some("template") => {
-                            let Some(op) = dom.attr(row, "data-op").and_then(|s| self.operation(row, s)) else { return Block::Html { raw: dom.to_html(id) }; };
+                            let Some(op) = self.operation(row) else { return Block::Html { raw: dom.to_html(id) }; };
                             dest.push(TableEntry::Operation(op));
                         }
                         _ => {}
@@ -275,8 +273,8 @@ impl<'a> Importer<'a> {
         if tag == "a" && dom.has_class(id, "footnote-backref") { return None; }
         Some(crate::inline::html_inline(tag, self.attrs(id, &[]), id, |id| self.inlines(id), |id| dom.to_text(id)))
     }
-    fn operation(&mut self, id: NodeId, op_attr: &str) -> Option<Operation> {
-        let (syntax, action) = op_attr.split_once(':').unwrap_or(("", "unknown"));
+    fn operation(&mut self, id: NodeId) -> Option<Operation> {
+        let (syntax, action) = self.dom.attr(id, "data-op")?.split_once(':').unwrap_or(("", "unknown"));
         let mut args = Vec::new();
         let mut selected = None;
         if let NodeData::Element { template_contents: Some(content), .. } = self.dom.get(id).data {
