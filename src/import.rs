@@ -107,11 +107,12 @@ impl<'a> Importer<'a> {
         self.block_nodes(&body, false, false)
     }
     fn carrier<T>(&mut self, id: NodeId, raw: fn(String, String) -> T, op: fn(Operation) -> T, html: fn(String) -> T) -> T {
-        match self.dom.tag(id) {
-            Some("script") if self.dom.attr(id, "type") == Some("application/vnd.mdhtml.raw") => raw(self.attr(id, "data-format").into(), self.payload(id)),
-            Some("template") if let Some(a) = self.dom.attr(id, "data-op") => self.operation(id, a).map_or_else(|| html(self.dom.to_html(id)), op),
-            _ => html(self.dom.to_html(id)),
+        let tag = self.dom.tag(id);
+        if tag == Some("script") && self.dom.attr(id, "type") == Some("application/vnd.mdhtml.raw") {
+            return raw(self.attr(id, "data-format").into(), self.payload(id));
         }
+        if tag == Some("template") && let Some(a) = self.dom.attr(id, "data-op") && let Some(operation) = self.operation(id, a) { return op(operation); }
+        html(self.dom.to_html(id))
     }
     fn block_nodes(&mut self, ids: &[NodeId], inline_carriers: bool, plain: bool) -> Vec<Block> {
         let (mut out, mut at) = (Vec::new(), 0);
@@ -144,6 +145,7 @@ impl<'a> Importer<'a> {
     fn block(&mut self, id: NodeId) -> Option<Block> {
         let dom = self.dom;
         let tag = dom.tag(id)?;
+        if tag == "script" && let Some(lang) = script_lang(dom, id) { return Some(Block::Script { lang: lang.into(), text: self.payload(id) }); }
         let attrs = || node_attrs(dom, id, &[]);
         Some(match tag {
             "p" => Block::Paragraph { attrs: attrs(), children: self.prose_of(id) },
@@ -166,7 +168,6 @@ impl<'a> Importer<'a> {
                 let code = only_child(dom, id).filter(|&c| dom.tag(c) == Some("code"));
                 Block::CodeBlock { attrs: attrs(), lang: code.and_then(|c| code_language(dom, c)).map(str::to_string), text: dom.to_text(code.unwrap_or(id)) }
             }
-            "script" if let Some(lang) = script_lang(dom, id) => Block::Script { lang: lang.into(), text: self.payload(id) },
             "ul" | "ol" => {
                 let items: Vec<_> = dom.element_children(id).into_iter().filter(|&c| dom.tag(c) == Some("li")).map(|item| {
                     let raw = dom.children(item);

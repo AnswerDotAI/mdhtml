@@ -981,6 +981,7 @@ pub(crate) fn html_inline<T>(tag: &str, mut attrs: Attr, body: T, inlines: impl 
         return Inline::Reference { attrs, items: vec![reference] };
     }
     let children = inlines(body);
+    if tag == "a" && let Some(url) = attrs.take_pair("href") { return Inline::Link { title: attrs.take_pair("title"), url, attrs, children }; }
     match tag {
         "em" | "i" => Inline::Emph { attrs, children },
         "strong" | "b" => Inline::Strong { attrs, children },
@@ -999,7 +1000,6 @@ pub(crate) fn html_inline<T>(tag: &str, mut attrs: Attr, body: T, inlines: impl 
             Inline::Reference { attrs, items }
         }
         "span" => Inline::Span { attrs, children },
-        "a" if let Some(url) = attrs.take_pair("href") => Inline::Link { title: attrs.take_pair("title"), url, attrs, children },
         "img" => Inline::Image { url: attrs.take_pair("src").unwrap_or_default(), alt: attrs.take_pair("alt").unwrap_or_default(),
             title: attrs.take_pair("title"), attrs },
         _ => Inline::Element { tag: tag.into(), attrs, children },
