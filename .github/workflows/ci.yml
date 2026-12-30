@@ -30,6 +30,7 @@ jobs:
           python-version: '3.12'
       - run: uv pip install --system --config-settings-package mdhtml:metadata-only=1 -e '.[test]'
       - run: cargo develop
+      - run: cargo test -p mdhtml-crate --no-default-features
       - run: pytest -q
 
   wasm:

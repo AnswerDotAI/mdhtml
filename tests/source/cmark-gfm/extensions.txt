@@ -429,7 +429,7 @@ Here's a link to [Freedom Planet 2][].
 ```````````````````````````````` example
 | a | b | c |
 | --- | --- | --- |
-| d || e |
+| d | | e |
 .
 <table>
 <thead>
@@ -741,7 +741,7 @@ Some <em>bolded</em> footnote definition. <a href="#fnref-1" class="footnote-bac
 </blockquote>
 <pre><code>as well as code blocks
 </code></pre>
-<p>or, naturally, simple paragraphs. <a href="#fnref-footnote" class="footnote-backref" role="doc-backlink">↩</a></p>
+<p>or, naturally, simple paragraphs.</p> <a href="#fnref-footnote" class="footnote-backref" role="doc-backlink">↩</a>
 </li>
 <li id="fn-other-note">
 no code block here (spaces are stripped away) <a href="#fnref-other-note" class="footnote-backref" role="doc-backlink">↩</a>

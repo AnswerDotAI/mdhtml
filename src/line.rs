@@ -56,7 +56,7 @@ impl<'a> Line<'a> {
     }
 }
 
-fn next_tab(col: usize) -> usize { col + TAB_STOP - (col % TAB_STOP) }
+pub(crate) fn next_tab(col: usize) -> usize { col + TAB_STOP - (col % TAB_STOP) }
 
 fn expand_leading_indent(line: &str, mut col: usize) -> String {
     let mut out = String::new();

@@ -1,40 +1,103 @@
 // The JavaScript side of `src/lib.rs`. Strings cross as UTF-8 in the module's memory. A call can grow that memory, which
 // detaches every view of it, so each view is made just before it's used.
-const encoder = new TextEncoder(), decoder = new TextDecoder();
-let wasm;
+const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+let wasm, active;
+
+export const MUSTACHE = [{ syntax: 'mustache', open: '{{', close: '}}', sigils: ['#', '^', '/'] }];
 
 /** Instantiate the module from `source`: its bytes, or a `Response` or promise of one. By default it fetches `mdhtml_wasm.wasm` beside this file. */
 export default async function init(source = fetch(new URL('mdhtml_wasm.wasm', import.meta.url))) {
     source = await source;
-    ({ instance: { exports: wasm } } = await (source instanceof Response ? WebAssembly.instantiateStreaming(source) : WebAssembly.instantiate(source)));
+    ({ instance: { exports: wasm } } = await (source instanceof Response ? WebAssembly.instantiateStreaming(source, { env }) : WebAssembly.instantiate(source, { env })));
 }
 
-/** Copy `text` into the module's memory. Returns its pointer and length, for a call that takes the buffer and frees it. */
 function pass(text) {
     const bytes = encoder.encode(text), ptr = wasm.alloc(bytes.length);
     new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
     return [ptr, bytes.length];
 }
 
-/** One template delimiter, as the six strings that `lib.rs` reads. The parts of `balance` and `sigils` are separated by U+001F. */
-const delimiterFields = ({ syntax, open, close, form = 'auto', balance, sigils }) =>
-    [syntax, open, close, form, (balance ?? []).join('\x1f'), (sigils ?? []).join('\x1f')];
+const read = (ptr, len) => decoder.decode(new Uint8Array(wasm.memory.buffer, ptr, len));
+const keep = value => active.values.push(value) - 1;
 
-/** Render Markdown to an MDHTML fragment. `math` and `templates` are as in Python's `md2mdhtml`, with a plain object for each `TemplateDelimiter`.
- * An invalid option throws a `RangeError` with the reason. */
-export function md2mdhtml(src, { math = 'brackets', templates } = {}) {
-    const fields = (templates ?? []).flatMap(delimiterFields);
-    const result = wasm.md2mdhtml(...pass(src), ...pass(math), ...pass(fields.join('\0')));
-    const out = Number(result >> 32n), len = Number(result & 0x7fffffffn);
-    const text = decoder.decode(new Uint8Array(wasm.memory.buffer, out, len));
-    wasm.free(out, len);
-    if (result & 0x80000000n) throw new RangeError(text);
+const env = {
+    member(i, ptr, len) {
+        const obj = active.values[i], key = read(ptr, len);
+        return obj && typeof obj === 'object' && !Array.isArray(obj) && Object.hasOwn(obj, key) ? keep(obj[key]) : -1;
+    },
+    array_len(i) {
+        const value = active.values[i];
+        return Array.isArray(value) ? value.length : -1;
+    },
+    item: (i, j) => keep(active.values[i][j]),
+    is_null: i => active.values[i] == null,
+    truthy(i) {
+        const value = active.values[i];
+        return value && typeof value === 'object' ? Object.keys(value).length > 0 : !!value;
+    },
+    string(i, ptr, len) {
+        try {
+            const value = active.values[i];
+            const [out, size] = pass(len && active.filled ? active.filled(read(ptr, len), value) : value);
+            return BigInt(out) << 32n | BigInt(size);
+        } catch (error) {
+            active.error = error;
+            return 0n;
+        }
+    },
+    emit(ptr, len) { active.output.push(read(ptr, len)); },
+};
+
+function run(src, args, filled) {
+    const previous = active, output = [];
+    active = { values: [args], output, filled };
+    try {
+        const failed = wasm.run(...pass(src));
+        if ('error' in active) throw active.error;
+        const text = output.pop();
+        if (failed) throw new RangeError(text);
+        return { text, warnings: output };
+    } finally { active = previous; }
+}
+
+/** Return MDHTML and call onWarning(message) for each Markdown diagnostic. Invalid options throw a RangeError. */
+export function md2mdhtml(src, { math = 'brackets', templates = [], onWarning } = {}) {
+    const { text, warnings } = run(src, { math, templates });
+    for (const warning of warnings) onWarning?.(warning);
     return text;
+}
+
+/** Fill a Markdown template and return { text, warnings }. `filled(name, value)` can format each substitution as Markdown. */
+export function fillMd(src, data, { math = 'brackets', templates = MUSTACHE, filled } = {}) {
+    return run(src, { math, templates, data }, filled);
+}
+
+/** True for single-line Markdown prose that a preview can wrap in an inline element. */
+export function canMarkInline(text) { return !!wasm.can_mark_inline(...pass(text)); }
+
+/** Display unresolved Mustache fields and section markers in one element returned by `renderInto`. */
+export function mustachePills(root) {
+    const selector = 'template[data-op^="mustache:"]';
+    for (const slot of root.matches(selector) ? [root] : root.querySelectorAll(selector)) {
+        const {op, name} = slot.dataset, doc = slot.ownerDocument;
+        const prefix = {section: '#', inverted: '^', end: '/'}[op.split(':')[1]] || '';
+        const pill = doc.createElement('mark');
+        pill.className = prefix ? 'tmpl-tok tmpl-sect' : 'tmpl-tok tmpl-var';
+        pill.textContent = prefix + name;
+        if (slot.parentElement.matches('thead,tbody,tfoot')) {
+            const row = doc.createElement('tr'), cell = doc.createElement('td');
+            row.className = 'tmpl-row';
+            if (slot.dataset.columns) cell.setAttribute('colspan', slot.dataset.columns);
+            cell.append(pill);
+            row.append(cell);
+            slot.replaceWith(row);
+        } else slot.replaceWith(pill);
+    }
 }
 
 const rendered = new WeakMap();
 /** Put the HTML in `html` into `el`, replacing only from the first top-level node that differs from the last call for `el`. Returns the new elements, in order.
- * You can change what's inside the elements, but leave them in place. */
+ * Each returned element can be decorated or replaced by a single element in the same position. */
 export function renderInto(el, html) {
     const template = document.createElement('template');
     template.innerHTML = html;

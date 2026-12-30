@@ -102,7 +102,7 @@ def test_bare_url_trailing_parens_are_linear():
 def test_unmatched_emphasis_closers_are_linear():
     html = _near_linear(lambda n: "a_ " * n, 4_500)
     assert "<em>" not in html
-    html = _near_linear(lambda n: "a** " * n, 3_500)
+    html = _near_linear(lambda n: "[" + "a**{.x} " * n, 8_000)
     assert "<strong>" not in html
 
 def test_boundary_runs_without_whitespace_are_linear():

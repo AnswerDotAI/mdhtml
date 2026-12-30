@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from mdhtml import TemplateDelimiter, blocks, mdhtml2dom, md2dom, md2gfm, mdhtml2html, mdhtml2gfm, md2mdhtml, ops, wiki2mdhtml
+from mdhtml import TemplateDelimiter, blocks, fill_md, mdhtml2dom, md2dom, md2gfm, mdhtml2html, mdhtml2gfm, md2mdhtml, ops, wiki2mdhtml
 from helpers import assert_html, mk_dlg, run_cli
 
 
@@ -36,7 +36,7 @@ def test_frontmatter():
     assert_html(r, '<h1>Hi</h1>')                        # stripped from the content
     assert r.meta == dict(title='My Doc', author='J. Howard', date='2026-07-25')
     off = md2mdhtml(fm, frontmatter=False)
-    assert off.meta == {} and str(off).startswith('<hr>')
+    assert off.meta == {} and str(off).startswith('<hr')
     # warnings keep true source line numbers past the stripped block
     assert md2mdhtml('---\ntitle: T\n---\n\n::: note\nx\n').warnings == ["line 5: unclosed fenced div (expected ':::')"]
 
@@ -95,7 +95,7 @@ def test_raw_html_subset_is_accepted():
     # custom elements are balanced containers and inline phrasing
     assert str(md2mdhtml('<x-widget>\n\n*md*\n\n</x-widget>\n')).startswith('<x-widget>')
     assert '<x-el>ok</x-el>' in md2mdhtml('para <x-el>ok</x-el>\n')
-    assert '<x-note>after</x-note>' in md2mdhtml('<x-note/>after')
+    assert '<x-note></x-note>after' in md2mdhtml('<x-note/>after')
     assert_html(md2mdhtml('<div>Hello<span> </span>world</div>'), '<div>Hello<span> </span>world</div>')
     grid = '<div class="industry-grid"><img src="a.svg"><img src="b.svg"></div>'
     mh = md2mdhtml(grid)
@@ -281,6 +281,13 @@ def test_unmatched_escaped_and_code_template_openers_stay_literal():
     delimiters = [TemplateDelimiter("mustache", "{{", "}}")]
     assert_html(md2mdhtml(r"\{{name}} {{ open", templates=delimiters), "<p>{{name}} {{ open</p>")
     assert_html(md2mdhtml("`{{name}}`", templates=delimiters), "<p><code>{{name}}</code></p>")
+    src = '<code>__init__ {{x}}</code> <span class="math inline">x^2+y^2 {{y}}</span>'
+    assert_html(md2mdhtml(src, templates=delimiters), f'<p>{src}</p>')
+    assert fill_md(src, {}) == src
+    assert fill_md('Write <code>{{</code> then {{name}}', dict(name='Sam')) == 'Write <code>{{</code> then Sam'
+    src = '**Pay**{title="{{secret}}"} or Pay**{title="{{who}}"}'
+    assert fill_md(src, {'who': 'Sam'}) == '**Pay**{title="{{secret}}"} or Pay**{title="Sam"}'
+    assert '<strong title="{{secret}}">Pay</strong>' in md2mdhtml(src, templates=delimiters)
     assert "data-op" not in md2mdhtml("```\n{{name}}\n```", templates=delimiters)
     assert md2dom("<span>{{name}}</span>", templates=delimiters).children[0].children[0].children[0].name == 'template'
     assert '<template data-op="mustache:value" data-name="name"></template>' in md2mdhtml("<div>\n{{name}}\n</div>", templates=delimiters)
@@ -288,6 +295,9 @@ def test_unmatched_escaped_and_code_template_openers_stay_literal():
 
 def test_templates_in_raw_html_blocks():
     delimiters = [TemplateDelimiter("mustache", "{{", "}}")]
+    field = "<div>{{a<b}}</div>"
+    assert fill_md(field, {"a<b": "yes"}) == "<div>yes</div>"
+    assert ops(md2dom(field, templates=delimiters))[0].attrs["data-name"] == "a<b"
     h = md2mdhtml("<table>\n<tr><td>Hi {{who}}</td><td>{{x}}</td></tr>\n</table>\n", templates=delimiters)
     assert '<td>Hi <template data-op="mustache:value" data-name="who"></template></td>' in h
     seen = []
@@ -384,7 +394,7 @@ def test_script_block_carrier():
 
 def test_wiki2mdhtml_python_boundary():
     html = wiki2mdhtml("== Head ==\n\nA [[Page|link]] with {{lang|fr|texte}}.")
-    assert html == ('<h2>Head</h2>\n<p>A <a href="./Page">link</a> with '
+    assert_html(html, '<h2>Head</h2>\n<p>A <a href="./Page">link</a> with '
         '<template data-op="mediawiki:transclude" data-name="lang"><div data-arg="">fr</div><div data-arg="">texte</div></template>.</p>\n')
     assert html.warnings == [] and html.meta == {}
 
@@ -485,7 +495,7 @@ def test_math_callbacks_with_math_core():
     assert_html(md2mdhtml("$x^2$", math="dollars", callbacks=callbacks), "<p><math><msup><mi>x</mi><mn>2</mn></msup></math></p>")
     from mdhtml import mdhtml2html
     assert '<math><msup><mi>x</mi><mn>2</mn></msup></math>' in mdhtml2html(md2mdhtml(r"Inline \(x^2\).", callbacks=callbacks))
-    embed_cbs = {"image": lambda n, _: '<iframe src="https://y.example"></iframe>' if n["url"] == "vid"
+    embed_cbs = {"image_block": lambda n, _: '<iframe src="https://y.example"></iframe>' if n["children"][0]["url"] == "vid"
         else '<details><summary>PDF</summary><embed src="a.pdf" type="application/pdf"></details>'}
     exported = mdhtml2html(md2mdhtml("![v](vid)\n\n![p](doc.pdf)\n", callbacks=embed_cbs))
     assert '<iframe src="https://y.example"></iframe>' in exported and '<details>' in exported and '<summary>PDF</summary><embed src="a.pdf"' in exported
@@ -562,7 +572,7 @@ def test_inlines_source_spans():
 
 
 def test_blocks_markdown_container_prose():
-    "A markdown container splices its children to top level; `blocks` still reports it as one opaque span"
+    "A Markdown container spans both tags. Its nested spans cover the contents."
     from mdhtml import blocks
     from mdhtml.mustache import MUSTACHE
     assert [(b["type"], b["start"], b["end"]) for b in blocks('<div markdown="1">\nplain text\n</div>\n')] == [("html_container", 0, 3)]
@@ -570,16 +580,17 @@ def test_blocks_markdown_container_prose():
     assert [(b["type"], b["start"], b["end"]) for b in blocks(src)] == [("html_container", 0, 3), ("paragraph", 4, 5)]
     nested = '<div markdown="1">\n<div markdown="1">\ninner prose\n</div>\n</div>\n'
     assert [b["type"] for b in blocks(nested)] == ["html_container"]
-    tbl = '<table>\n<tr><td markdown="1">\nplain text\n</td></tr>\n</table>\n'
-    assert all(b["type"] in ("html_block", "html_container") for b in blocks(tbl))
+    tbl = '::: note\n<table>\n<tr><td markdown="1">\n:::\n</td></tr>\n</table>\n:::'
+    assert [b["type"] for b in blocks(tbl, nested=True)] == ["div", "html_block"]
+    for container in ('::: note\n<p>Hi</p>\n:::', '<section markdown="1">\n<hr>\n</section>'):
+        assert [(b['start'], b['end']) for b in blocks(container + '\n\nAfter')] == [(0, 3), (4, 5)]
     assert [b["type"] for b in blocks('<div markdown="1">\n{{#x}}\n</div>\n', templates=MUSTACHE)] == ["html_container"]
     # A numbered list inside a container ends its chain at `</div>`, so the list after it can't resume
     chain = '<div markdown="1">\n\n1. a\n2. b\n\n</div>\n\n3. c\n4. d\n'
     assert_html(md2mdhtml(chain), '<div><ol><li>a</li><li>b</li></ol></div><p>3. c 4. d</p>')
     # Spans inside a container stop before its closing tag
     assert [(b["type"], b["start"], b["end"]) for b in blocks(chain, nested=True)] == [
-        ("html_container", 0, 6), ("html_block", 0, 1), ("list", 2, 4), ("paragraph", 2, 3), ("paragraph", 3, 4),
-        ("html_block", 5, 6), ("paragraph", 7, 9)]
+        ("html_container", 0, 6), ("list", 2, 4), ("paragraph", 2, 3), ("paragraph", 3, 4), ("paragraph", 7, 9)]
 
 
 def test_blocks_fenced_div_closes_over_open_list():
@@ -681,6 +692,8 @@ def test_rewrite_skips_code_and_fenced_blocks():
     callbacks = {"image": lambda node: {"url": "ok"}, "math_inline": lambda node: rf"\({node['tex']}\)"}
     got = rewrite(src, callbacks, math="dollars")
     assert got == "`$code$ ![x](bad)` [label](https://x/$url$) <i data-x='$html$'> and \\(math\\)\n\n- before\n  ```\n  $fenced$ ![x](bad)\n  ```\n- ![x](ok)\n"
+    literal = '<code>x</code> <span class="math">x</span>'
+    assert rewrite('x ' + literal, dict(text=lambda n: n['source'].upper())) == 'X ' + literal
 
 
 def test_rewrite_unicode_component_edits():
@@ -697,6 +710,9 @@ def test_prose_follows_the_parsed_fields():
     from mdhtml import inlines, rewrite, wrap_md, highlight_md
     note = ">\t[^n]: é"
     assert wrap_md(note) == note
+    from mdhtml.mustache import MUSTACHE
+    source = "Before\nthis\n{{name}}\nAfter $x  + y$"
+    assert wrap_md(source, templates=MUSTACHE, math='dollars') == "Before this\n{{name}}\nAfter $x  + y$"
     src = note+"\n\n>\t|é|\n>\t|---|\n>\t|x|extra|\n\n# Title ### {#h}"
     assert [src[n["start"]:n["end"]] for n in inlines(src)] == ["é", "é", "x", "Title"]
     assert rewrite(src, {"text":lambda n:n["source"].upper()}) == src.replace("é","É").replace("|x|","|X|").replace("Title","TITLE")
@@ -798,11 +814,9 @@ def test_markdown_container_in_raw_table():
     assert "**raw**" in str(md2mdhtml(src))                                   # non-inheriting: cells stay raw
     src = '<table>\n<tr><td>plain</td>\n<td markdown="1">\n**bold** cell\n\n- a\n</td></tr>\n</table>\n'
     out = str(md2mdhtml(src))
-    assert "<strong>bold</strong>" in out and "<li>a</li>" in out
-    assert "markdown" not in out and "<td>plain</td>" in out
+    assert "**bold** cell" in out and "- a" in out and "<td>plain</td>" in out
     r = md2mdhtml('<table>\n<tr><td markdown="1">\nx\n')
-    assert r.warnings == ["line 2: unclosed markdown container (expected '</td>')",
-        "line 2: unclosed raw HTML block (expected '</table>')"]
+    assert r.warnings == ["line 1: unclosed raw HTML block (expected '</table>')"]
 
 
 def test_details_lowering_and_auto_ids():
@@ -826,7 +840,7 @@ def test_table_width_lowering():
     assert '<table style="width:50%">' in mdhtml2html(md2mdhtml(tbl + "{: width=50%}\n"))
     assert '<table style="width:300px">' in mdhtml2html(md2mdhtml(tbl + "{: width=300}\n"))  # bare number = px
     assert '<table width="wide">' in mdhtml2html(md2mdhtml(tbl + "{: width=wide}\n"))  # invalid stays visible
-    h = mdhtml2html(md2mdhtml(tbl + '{: width=30rem colwidths="1fr 2fr"}\n'))
+    h = mdhtml2html(md2mdhtml(tbl + '{: width=30rem colwidths="1fr"}\n'))
     assert 'style="table-layout:fixed;width:100%;width:30rem"' in h  # merged last: beats colwidths
     h = mdhtml2html(md2mdhtml("| a |\n|---|\n| 1 |\n: Cap {#t1 width=20em}\n"))
     assert '<table id="t1" data-id="t1" style="width:20em">' in h  # caption-line attrs reach the table
@@ -835,6 +849,8 @@ def test_table_width_lowering():
 def test_page_cli(tmp_path):
     from fastpylight import component_js
     source = '---\ntitle: Contract Alpha\n---\n\n# Terms\n\n```python\nx = 1\n```\n\n```mermaid\ngraph TD\n  A-->B\n```\n'
+    (tmp_path/'chart.svg').write_text('<svg/>')
+    source += '\n![Chart](chart.svg) [source](chart.svg)\n\n~~~{=html}\n<img src="chart.svg">\n~~~\n'
     path, dest = tmp_path/'contract.md', tmp_path/'contract.html'
     path.write_text(source)
     run_cli(['md2html', str(path), '--frontmatter', '--out', str(dest)])
@@ -845,12 +861,14 @@ def test_page_cli(tmp_path):
     assert run_cli(['md2html', '--frontmatter'], text=source).stdout == html
     plain = run_cli(['md2html', '--hl=off'], text=source).stdout
     assert 'pre code .hl-number' not in plain and '<code class="language-python">x = 1' in plain
-    path.write_text(source.replace('Contract Alpha', 'Contract/Alpha'))
+    path.write_text(source.replace('Contract Alpha', 'Contract/Alpha') + '\n# Terms -- Overview\n')
     run_cli(['viewmd', path, '--hl=api'], env=dict(os.environ, HOME=str(tmp_path), BROWSER='/usr/bin/true'))
     preview, = (tmp_path/'.cache/md2html').glob('*.html')
     viewed = preview.read_text()
     assert '<title>Contract/Alpha</title>' in viewed and 'data-lang="python"' in viewed
+    assert '<a href="#terms-overview">Terms – Overview</a>' in viewed
     assert '<hl-code toks=' in viewed and '::highlight(' in viewed and component_js() in viewed
+    assert 'src="data:image/svg+xml;base64,' in viewed and 'href="chart.svg"' in viewed and '<img src="chart.svg">' in viewed
 
 
 def test_view_notebook_frontmatter(tmp_path):

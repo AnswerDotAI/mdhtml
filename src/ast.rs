@@ -23,6 +23,8 @@ impl Attr {
     /// The value paired with `key`; ids and classes are fields of their own.
     pub fn pair(&self, key: &str) -> Option<&str> { self.pairs.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_str()) }
 
+    pub fn pair_mut(&mut self, key: &str) -> Option<&mut String> { self.pairs.iter_mut().find(|(name, _)| name == key).map(|(_, value)| value) }
+
     /// Remove `key` and return its value.
     pub fn take_pair(&mut self, key: &str) -> Option<String> { self.pairs.iter().position(|(name, _)| name == key).map(|at| self.pairs.remove(at).1) }
 
@@ -31,7 +33,7 @@ impl Attr {
         let value = value.into();
         if key == "id" { self.id = Some(value); return; }
         if key == "class" { for class in value.split_whitespace() { self.push_class(class) } return; }
-        if let Some((_, current)) = self.pairs.iter_mut().find(|(name, _)| name == &key) { *current = value } else { self.pairs.push((key, value)) }
+        if let Some(current) = self.pair_mut(&key) { *current = value } else { self.pairs.push((key, value)) }
     }
 
     pub fn merge(&mut self, other: &Attr) {
@@ -69,30 +71,51 @@ pub struct Document {
     pub frontmatter: String,
 }
 
+pub(crate) enum NodeMut<'a> { Block(&'a mut Block), Inline(&'a mut Inline) }
+
 impl Document {
     pub fn meta(&self) -> Vec<(String, String)> { crate::frontmatter::meta(&self.frontmatter) }
 
     /// Rewrite nonempty link and image URLs in actual document content, not instruction operands.
     pub fn map_urls<E>(&mut self, rewrite: &mut impl FnMut(&str, bool) -> Result<Option<String>, E>) -> Result<(), E> {
-        self.transform_inlines(&mut |inline| {
-            let (url, image) = match inline { Inline::Link { url, .. } => (url, false), Inline::Image { url, .. } => (url, true), _ => return Ok(()) };
+        self.transform(&mut |node| {
+            let (url, image) = match node {
+                NodeMut::Inline(Inline::Link { url, .. }) => (url, false),
+                NodeMut::Inline(Inline::Image { url, .. }) => (url, true),
+                NodeMut::Block(Block::Element { tag, attrs, .. }) if tag == "a" => {
+                    let Some(url) = attrs.pair_mut("href") else { return Ok(()); };
+                    (url, false)
+                }
+                _ => return Ok(()),
+            };
             if !url.is_empty() && let Some(replacement) = rewrite(url, image)? { *url = replacement; }
             Ok(())
         })
     }
 
-    /// Transform visible inline content postorder; newly inserted content is not revisited.
-    pub(crate) fn transform_inlines<E>(&mut self, transform: &mut impl FnMut(&mut Inline) -> Result<(), E>) -> Result<(), E> {
-        fn inlines<E>(items: &mut [Inline], transform: &mut impl FnMut(&mut Inline) -> Result<(), E>) -> Result<(), E> {
+    /// Rewrite prose without changing code, math, image alt text or operation operands.
+    pub fn map_text<E>(&mut self, rewrite: &mut impl FnMut(&str) -> Result<Option<String>, E>) -> Result<(), E> {
+        self.transform(&mut |node| {
+            if let NodeMut::Inline(Inline::Text(text)) = node && let Some(new) = rewrite(text)? { *text = new; }
+            Ok(())
+        })
+    }
+
+    /// Transform visible content postorder; newly inserted content is not revisited.
+    pub(crate) fn transform<E>(&mut self, transform: &mut impl FnMut(NodeMut<'_>) -> Result<(), E>) -> Result<(), E> {
+        fn inlines<E>(items: &mut [Inline], transform: &mut impl FnMut(NodeMut<'_>) -> Result<(), E>) -> Result<(), E> {
             for inline in items {
                 if let Some(children) = inline.children_mut() { inlines(children, transform)?; }
-                transform(inline)?;
+                transform(NodeMut::Inline(inline))?;
             }
             Ok(())
         }
-        fn blocks<E>(items: &mut [Block], transform: &mut impl FnMut(&mut Inline) -> Result<(), E>) -> Result<(), E> {
-            for content in items.iter_mut().flat_map(Block::contents_mut) {
-                match content { Content::Inlines(items) => inlines(items, transform)?, Content::Blocks(items) => blocks(items, transform)? }
+        fn blocks<E>(items: &mut [Block], transform: &mut impl FnMut(NodeMut<'_>) -> Result<(), E>) -> Result<(), E> {
+            for block in items {
+                for content in block.contents_mut() {
+                    match content { Content::Inlines(items) => inlines(items, transform)?, Content::Blocks(items) => blocks(items, transform)? }
+                }
+                transform(NodeMut::Block(block))?;
             }
             Ok(())
         }
@@ -104,6 +127,12 @@ impl Document {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Footnote { pub label: String, pub blocks: Vec<Block> }
+
+pub(crate) fn define_footnote(labels: &mut std::collections::HashSet<String>, label: &str, diagnostics: &mut Vec<Diagnostic>) -> bool {
+    if labels.insert(label.into()) { return true; }
+    diagnostics.push(Diagnostic::warning("duplicate-footnote", format!("ignored duplicate footnote '{label}'")));
+    false
+}
 
 /// A semantic instruction carried by MDHTML, such as a MediaWiki template transclusion. Arguments retain their parsed inline structure.
 #[derive(Clone, Debug, PartialEq)]
@@ -217,13 +246,28 @@ pub type TableCell = TableCellData<Vec<Block>>;
 pub struct TableRowData<C> { pub attrs: Attr, pub cells: Vec<TableCellData<C>> }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct TableCellData<C> { pub attrs: Attr, pub align: Align, pub content: C }
+pub struct TableCellData<C> { pub attrs: Attr, pub align: Align, pub header: bool, pub content: C }
 
+impl TableCell {
+    pub(crate) fn new(mut attrs: Attr, content: Vec<Block>, header: bool, rows_left: usize) -> Self {
+        // Resolve zero and oversized rowspans before joining separate HTML row groups.
+        if let Some(value) = attrs.pair_mut("rowspan") && let Ok(span) = value.parse::<usize>() && (span == 0 || span > rows_left) {
+            *value = rows_left.to_string();
+        }
+        let align = match attrs.take_pair("align").as_deref() {
+            Some("left") => Align::Left, Some("center") => Align::Center, Some("right") => Align::Right, _ => Align::None
+        };
+        Self { attrs, align, header, content }
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum TableEntry { Row(TableRow), Operation(Operation) }
 
-pub fn table_columns(aligns: &[Align], head: &[TableEntry], rows: &[TableEntry], foot: &[TableEntry]) -> usize {
-    let mut max_cols = aligns.len().max(1);
+pub fn table_columns(head: &[TableEntry], rows: &[TableEntry], foot: &[TableEntry]) -> usize { table_layout(head, rows, foot, |_, _, _| {}) }
+
+/// Return the column count, visiting each authored cell with its zero-based column, colspan and rowspan.
+pub fn table_layout(head: &[TableEntry], rows: &[TableEntry], foot: &[TableEntry], mut place: impl FnMut(usize, usize, usize)) -> usize {
+    let mut max_cols = 1;
     let mut active: Vec<(usize, usize, usize)> = Vec::new();
     for entry in head.iter().chain(rows).chain(foot) {
         let TableEntry::Row(row) = entry else { continue; };
@@ -235,6 +279,7 @@ pub fn table_columns(aligns: &[Align], head: &[TableEntry], rows: &[TableEntry],
             let end = column.saturating_add(width);
             max_cols = max_cols.max(end);
             let height = span("rowspan");
+            place(column, width, height);
             if height > 1 { active.push((column, end, height)); }
             column = end;
         }
@@ -245,28 +290,15 @@ pub fn table_columns(aligns: &[Align], head: &[TableEntry], rows: &[TableEntry],
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
-    Panel(Panel),
-    Element { tag: String, attrs: Attr, children: Vec<Block> },
-    Operation(Operation),
-    Paragraph { attrs: Attr, children: Vec<Inline> },
-    Plain { children: Vec<Inline> },
-    Heading { level: u8, attrs: Attr, children: Vec<Inline>, number: Option<AssignedNumber> },
-    BlockQuote { attrs: Attr, children: Vec<Block> },
-    List { attrs: Attr, ordered: bool, start: usize, items: Vec<ListItem> },
-    DefinitionList { attrs: Attr, items: Vec<DefinitionItem> },
-    Bibliography { attrs: Attr, entries: Vec<BibliographyEntry> },
-    CodeBlock { attrs: Attr, lang: Option<String>, text: String },
-    Html { raw: String },
-    ThematicBreak { attrs: Attr },
-    Table {
-        attrs: Attr, aligns: Vec<Align>, head: Vec<TableEntry>, rows: Vec<TableEntry>, foot: Vec<TableEntry>, caption: Vec<Inline>,
-        number: Option<AssignedNumber>
-    },
-    Div { attrs: Attr, children: Vec<Block> },
-    Math { attrs: Attr, tex: String, number: Option<AssignedNumber> },
-    Figure { attrs: Attr, caption: Vec<Inline>, body: Vec<Block>, number: Option<AssignedNumber> },
-    Raw { format: String, text: String },
-    Script { lang: String, text: String },
+    Panel(Panel), Element { tag: String, attrs: Attr, children: Vec<Block> }, Operation(Operation), Paragraph { attrs: Attr, children: Vec<Inline> },
+    Plain { children: Vec<Inline> }, Heading { level: u8, attrs: Attr, children: Vec<Inline>, number: Option<AssignedNumber> },
+    BlockQuote { attrs: Attr, children: Vec<Block> }, List { attrs: Attr, ordered: bool, start: usize, items: Vec<ListItem> },
+    DefinitionList { attrs: Attr, items: Vec<DefinitionItem> }, Bibliography { attrs: Attr, entries: Vec<BibliographyEntry> },
+    CodeBlock { attrs: Attr, lang: Option<String>, text: String }, Html { raw: String }, ThematicBreak { attrs: Attr },
+    Table { attrs: Attr, head: Vec<TableEntry>, rows: Vec<TableEntry>, foot: Vec<TableEntry>, caption: Vec<Inline>, number: Option<AssignedNumber> },
+    Div { attrs: Attr, children: Vec<Block> }, Math { attrs: Attr, tex: String, number: Option<AssignedNumber> },
+    Figure { attrs: Attr, caption: Vec<Inline>, body: Vec<Block>, number: Option<AssignedNumber> }, Raw { format: String, text: String },
+    Script { lang: String, text: String }
 }
 
 /// One run of inlines or list of blocks held directly by a block.
@@ -292,7 +324,7 @@ macro_rules! block_accessors {
                 }
                 Self::Element { children, .. } | Self::BlockQuote { children, .. } | Self::Div { children, .. } => vec![Blocks(children)],
                 Self::Panel(panel) => panel.title.$iter().map(|title| Inlines(&$($mut)? title.children)).chain([Blocks(&$($mut)? panel.body)]).collect(),
-                Self::Figure { caption, body, .. } => vec![Inlines(caption), Blocks(body)],
+                Self::Figure { caption, body, .. } => vec![Blocks(body), Inlines(caption)],
                 Self::Table { caption, head, rows, foot, .. } => {
                     let entries = head.$iter().chain(rows.$iter()).chain(foot.$iter());
                     let cells = entries.filter_map(|entry| match entry { TableEntry::Row(row) => Some(row.cells.$iter()), _ => None }).flatten();

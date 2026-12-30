@@ -375,13 +375,15 @@ mod document {
         let width = raw_rows.first()?.1.len();
         if width == 0 || !raw_rows[0].0 || raw_rows.iter().any(|(_, cells)| cells.len() != width) { return None; }
         let caption = raw_caption.map(|text| inlines(text, notes)).unwrap_or_default();
-        let mut make_row = |cells: Vec<&str>| TableRowData { attrs: Attr::default(), cells: cells.into_iter()
-                .map(|cell| TableCellData { attrs: Attr::default(), align: Align::None, content: Block::prose(inlines(cell.trim(), notes)) }).collect() };
-        let mut rows_iter = raw_rows.into_iter();
-        let head = vec![TableEntry::Row(make_row(rows_iter.next().unwrap().1))];
-        let rows = rows_iter.map(|(_, cells)| TableEntry::Row(make_row(cells))).collect();
-        Some(Block::Table { attrs: if attrs.is_empty() { Attr::default() } else { Attr::with_class("wikitable") }, aligns: vec![Align::None; width], head, rows,
-            foot: Vec::new(), caption, number: None })
+        let mut rows = raw_rows.into_iter().map(|(header, cells)| {
+            TableEntry::Row(TableRowData { attrs: Attr::default(), cells: cells.into_iter()
+                    .map(|cell| TableCellData { header, attrs: Attr::default(), align: Align::None, content: Block::prose(inlines(cell.trim(), notes)) })
+                    .collect() })
+        });
+        let head = vec![rows.next().unwrap()];
+        let rows = rows.collect();
+        Some(Block::Table { attrs: if attrs.is_empty() { Attr::default() } else { Attr::with_class("wikitable") }, head, rows, foot: Vec::new(), caption,
+            number: None })
     }
 
     fn push_text(items: &mut Vec<Inline>, text: &str) {
@@ -576,6 +578,18 @@ mod document {
         out.push_str(rest);
         out.trim().to_string()
     }
+    // #tag:math expands nested operations, but its TeX is not wiki prose.
+    fn math_argument(mut src: &str, notes: &mut Vec<Footnote>) -> Vec<Inline> {
+        let mut out = Vec::new();
+        while let Some(at) = src.find("{{") {
+            if at > 0 { out.push(Inline::Text(src[..at].into())); }
+            src = &src[at..];
+            let Some(len) = construct(src, &mut out, notes) else { break };
+            src = &src[len..];
+        }
+        if !src.is_empty() { out.push(Inline::Text(src.into())); }
+        out
+    }
     fn operation(kind: &str, body: &str, source: &str, notes: &mut Vec<Footnote>) -> Inline {
         let parts = split_top(body, "|");
         let head = strip_comments(parts[0]);
@@ -587,9 +601,13 @@ mod document {
             let (name, first) = rest.split_once(':').unwrap_or((rest, ""));
             ("function", name.trim(), (!first.is_empty()).then_some(first))
         } else { ("transclude", head, None) };
-        let args = first.into_iter().chain(parts[1..].iter().copied()).map(|arg| {
-            let (name, value) = named_arg(arg);
-            OperationArg { name: name.map(str::to_string), content: vec![paragraph(inlines(value.trim(), notes))] }
+        let tag = action == "function" && name.eq_ignore_ascii_case("tag");
+        let math = tag && first.is_some_and(|s| s.trim().eq_ignore_ascii_case("math"));
+        let args = first.into_iter().chain(parts[1..].iter().copied()).enumerate().map(|(i, arg)| {
+            let (name, value) = if tag && i < 2 { (None, arg) } else { named_arg(arg) };
+            let value = value.trim();
+            let children = if math && i == 1 { math_argument(value, notes) } else { inlines(value, notes) };
+            OperationArg { name: name.map(str::to_string), content: vec![paragraph(children)] }
         }).collect();
         Inline::Operation(Operation { syntax: "mediawiki".into(), action: action.into(), name: name.into(), args, content: None })
     }

@@ -1,4 +1,4 @@
-import re
+import json, re
 
 import pytest
 
@@ -61,7 +61,8 @@ def test_agreement_exports():
     doc = md2mdhtml(AGREEMENT, implicit_figures=True)
     dom = mdhtml2dom(doc)
     before = dom.to_html()
-    html = mdhtml2html(doc, toc=True)
+    tables = []
+    html = mdhtml2html(doc, toc=True, callbacks={'table': lambda node, default: tables.append(default)})
     assert mdhtml2html(dom, number_headings='legal', toc=True) == html
     assert mdhtml2html(dom, number_headings=import_mdhtml(doc).prepare()[1].number_headings, toc=True) == html
     assert dom.to_html() == before
@@ -75,17 +76,19 @@ def test_agreement_exports():
     assert '<a href="#def-term">Term</a>' in html and '<a href="#d-ap">Agreement Period</a>' in html
     assert 'Figure 1' in html and 'Table 1' in html and '<colgroup>' in html
     assert 'Figure <a href="#fig-e">2</a>' in html and '<a href="#tbl-s">1</a>' in html
-    assert html.count('<col ') == 2 and 'calc' in html and 'colwidths' not in html
+    table, = tables
+    assert table.index('<caption>') < table.index('<colgroup>') < table.index('<thead>')
+    assert table.count('<col ') == 2 and 'calc((100% - 10em) * 1)' in table and 'colwidths' not in table
     assert 'Scope' not in html.split('</nav>')[0] and '<em>note</em>' in html
     assert not html.warnings
     assert '<span class="heading-number">1.1.</span> Late fees' in mdhtml2html(doc, number_headings='decimal')
     assert '<span class="heading-number">1.1.</span> Late fees' in mdhtml2html(str(doc))
 
     typst = mdhtml2typst(doc)
-    assert '#ref(<sec-pay>, supplement: [Section])' in typst
+    assert '#mdhtml-heading-ref(<sec-pay>, "Section ")' in typst
     assert '#link(<def-term>)[Term]' in typst and '#link(<d-ap>)[Agreement Period]' in typst
     assert 'caption: [A diagram]' in typst and 'columns: (10em, 1fr)' in typst
-    assert 'image("diagram.png")' in typst and 'align: (left, right)' in typst
+    assert 'image("diagram.png")' in typst and 'align: right)[100]' in typst
     assert '#ref(<fig-d>,' in typst and '#ref(<tbl-s>,' in typst and '#metadata(none) <d-period>' in typst
     assert '#strong[Scope]' in typst and '#footnote[The #emph[note].]' in typst
     assert 'Again#footnote(<fn-n>)' in typst and 'form: "page"' in typst and '#set page(numbering: "1")' in typst
@@ -118,6 +121,15 @@ def test_agreement_exports():
     with pytest.raises(ValueError): mdhtml2html(md2mdhtml(numeric), number_headings=False)
     with pytest.raises(ValueError): mdhtml2typst(md2mdhtml(numeric), number_headings=False)
     with pytest.raises(ValueError): md2gfm(numeric, number_headings=False)
+    with pytest.raises(ValueError, match='sec-title'): mdhtml2typst(parse_md('# Title {#sec-title}\n\nSee [@sec-title]{ref=leaf}.'))
+
+
+def test_column_widths():
+    for widths in ('', '1fr', '1fr 2fr 1fr', '0fr 0fr', '1fr -0.5fr', '1e308fr 1e308fr'):
+        table = f'<table colwidths="{widths}"><tr><td>A</td><td>B</td></tr></table>'
+        for render in (mdhtml2html, mdhtml2typst):
+            with pytest.raises(ValueError, match='colwidths'): render(table)
+    assert '<colgroup>' in mdhtml2html('<table colwidths="1em 2em"><tr><td colspan="2">A</td></tr></table>')
 
 
 def test_fragment_namespaces():
@@ -130,9 +142,16 @@ def test_fragment_namespaces():
     assert 'md-part-sec-pay' not in html
     assert 'caption-label' not in html
     assert '<span class="heading-number">(a)</span> Late fees' in html
-    links = mdhtml2html(md2mdhtml('# Named {#named}\n\n## Auto Heading\n\n[inside](#named) [outside](#other)'), id_prefix='md-')
-    assert 'href="#md-named"' in links and 'href="#other"' in links
-    assert 'id="md-auto-heading"' in links and 'data-id="auto-heading"' not in links
+    doc = parse_md('[inside](#named) [outside](#other)\n\n# Draft\n\n![chart](p.pdf){#named}').map_text(lambda text: text.replace('Draft', 'Named'))
+    def media(node, html): return f'<a id="{node["attrs"]["id"]}" href="p.pdf">PDF</a>'
+    toc, body = mdhtml2html(doc, id_prefix='md-', toc=True, callbacks={
+        'image': media, 'text': lambda n, h: h.replace('Named', 'Shown')}).split('</nav>')
+    assert '<a href="#md-named-1">Named</a>' in toc and '<h1 id="md-named-1">Shown</h1>' in body
+    assert 'href="#md-named"' in body and 'href="#other"' in body and '<a id="md-named" href="p.pdf">' in body
+    jump = parse_md('<a href="guide.ipynb">\n<h2>Jump</h2>\n</a>\n<h2 id="x">X</h2>')
+    html = mdhtml2html(jump.map_urls(lambda url, image: '#x'), id_prefix='md-')
+    assert 'href="#md-x"' in html and 'id="md-x"' in html
+    assert '<a href="guide.md">\n\n## Jump\n\n</a>' in mdhtml2gfm(jump, link={'guide.ipynb':'guide.md'}.get)
 
 
 def test_raw_html():
@@ -148,12 +167,14 @@ def test_raw_html():
 
 
 def test_hl_modes():
-    mdh = md2mdhtml('``` python {.numberLines}\nx = 1\n```')
+    mdh = md2mdhtml('``` python {.numberLines}\nx = "💡" * 2\n```')
     h = mdhtml2html(mdh)
     assert '<span class="hl-' in h and 'numberLines' in h
     assert '<span class="hl-' not in mdhtml2html(mdh, hl=None)
     api = mdhtml2html(mdh, hl='api')
-    assert '<hl-code toks=' in api and 'x = 1' in api
+    assert '<hl-code toks=' in api and 'numberLines' in api and 'x = "💡" * 2' in api
+    ranges = json.loads(mdhtml2dom(api).children[0].attrs['toks'])
+    assert ranges[-1][:2] == [11, 12]  # The 2 follows a two-unit character in UTF-16.
 
 
 def ids(md, **kw): return re.findall(r'<h[1-6][^>]*\bid="([^"]*)"', mdhtml2html(md2mdhtml(md), **kw))
@@ -177,7 +198,7 @@ def test_gh_ids():
     assert ids('# --page-file-dir', gh_ids=True) == ['--page-file-dir']
     assert ids('# Using custom.css', gh_ids=True) == ['using-customcss']
     assert ids('# Minutes\n*', gh_ids=True) == ['minutes']          # a newline is dropped, not hyphenated
-    assert ids('# ![](i.png) Wiki', gh_ids=True) == ['-wiki']       # not trimmed: the image leaves a leading space
+    assert ids('# ![logo](i.png) Wiki', gh_ids=True) == ['-wiki']       # not trimmed: the image leaves a leading space
     assert ids('# A  B', gh_ids=True) == ['a--b']                   # not collapsed
     # Emoji go, but ZWJ and variation selector inside a sequence stay, as GitHub's list omits them.
     assert ids('# \U0001f477\u200d\u2640\ufe0f Projects', gh_ids=True) == ['\u200d\ufe0f-projects']
@@ -192,9 +213,17 @@ def test_gh_ids_dedup():
     assert ids('# Hello', gh_ids=True, auto_ids=False) == []        # gh_ids mints nothing alone
 
 
+def test_footnote_heading_order():
+    notes = parse_md("See [^b] [^a].\n\n[^a]: - A\n    ## Alpha\n\n[^b]: > B\n    ## Beta\n\n[^c]: C\n    ## Gamma")
+    assert notes.footnotes['a'][0]['type'] == 'list' and notes.footnotes['b'][0]['type'] == 'block_quote'
+    toc, body = mdhtml2html(notes, toc=True, number_headings='decimal').split('</nav>')
+    expected = [('1.', 'Beta'), ('2.', 'Alpha'), ('3.', 'Gamma')]
+    assert re.findall(r'>(\d+\.) (\w+)</a>', toc) == expected
+    assert re.findall(r'>(\d+\.)</span> (\w+)</h2>', body) == expected
+
 def test_unlisted_headings():
-    src = '## Hidden {.unlisted}\n\n## Authored {#keep .unlisted}\n\n::: {.output .unlisted}\n### Install\n\n```{=html}\n<div><h4>Deep</h4></div>\n```\n:::\n\n## Install\n'
-    html = mdhtml2html(md2mdhtml(src), toc=True)
+    src = '## Hidden {.unlisted}\n\n## Authored {#keep .unlisted}\n\n::: {.panel-tabset}\n### Install\n\n```{=html}\n<div><h4>Deep</h4></div>\n```\n:::\n\n## Install\n'
+    html = mdhtml2html(parse_md(src), toc=True, unlisted_divs=('panel-tabset',))
     toc, body = html.split('</nav>', 1)
     assert '<a href="#install">Install</a>' in toc and all(x not in toc for x in ('Hidden', 'Authored', 'Deep'))
     assert '<h2 class="unlisted">Hidden</h2>' in body and 'id="keep"' in body
@@ -439,6 +468,15 @@ def test_mdhtml2gfm_inline_content_and_custom_blocks():
     out = mdhtml2gfm(note + '<section class="footnotes"><ol><li id="fn-n">Details</li></ol></section>')
     assert '<td colspan="2">\n\n$x$[^n]\n\n</td>' in out and '[^n]: Details' in out
 
+    grouped = import_mdhtml('<table><thead><tr><th>Name</th><td>Title</td></tr></thead>'
+        '<tbody><tr><th rowspan="0">A</th><td>X</td></tr><tr><td>Y</td></tr>'
+        '<template data-op="mustache:value" data-name="extra"></template><tr><td>C</td><td>W</td></tr></tbody>'
+        '<tbody><tr><td rowspan="9">B</td><td>Z</td></tr></tbody><tfoot><tr><td>End</td></tr></tfoot></table>')
+    table = grouped.blocks[0]
+    assert table['columns'] == 2 and table['rows'][1]['cells'][0]['column'] == 1 and table['foot'][0]['cells'][0]['column'] == 0
+    for rendered in (mdhtml2html(grouped), mdhtml2gfm(grouped)):
+        assert '<th rowspan="2">' in rendered and rendered.count('<th>') == 1
+
 
 def test_md2gfm_imgdir(tmp_path):
     png_b64 = PNG_B64
@@ -599,18 +637,20 @@ def test_import_lone_refs_raw_html_guard_and_checkbox():
 
 
 def test_callbacks_see_urls_before_output_escaping():
-    doc = parse_md('[go](café.png)\n\n<p><img src="a b.pdf"></p>\n\n<!-- note -->')
+    doc = parse_md('[**![go](thumb.png)**](café.png)\n\n<p><img src="a b.pdf"></p>\n\n<!-- note -->')
     urls = []
-    def collect(node, html): urls.append(node['url'])
+    def collect(node, html): urls.append((node['url'], node['in_link']))
     html = mdhtml2html(doc, callbacks=dict(link=collect, image=collect))
-    assert urls == ['café.png', 'a b.pdf']
+    assert urls == [('thumb.png', True), ('café.png', False), ('a b.pdf', False)]
     assert 'href="caf%C3%A9.png"' in html and 'src="a%20b.pdf"' in html
 
 
 def test_mdhtml2html_direct_callbacks():
     src = r'''## H {#sec-a}
 
-See [@sec-a], #_deadbeef, {{val}}, and ![p](doc.pdf).
+See [@sec-a], #_deadbeef and {{val}}.
+
+![p](doc.pdf)
 
 ```{=html}
 <b>ok</b>
@@ -623,7 +663,7 @@ x^2
 '''
     seen = {}
     cbs = dict(operation=mustache_pill, raw_block=lambda n, h: h,
-        image=lambda n, h: '<details><summary>PDF</summary><embed src="doc.pdf" type="application/pdf"></details>',
+        image_block=lambda n, h: '<details><summary>PDF</summary><embed src="doc.pdf" type="application/pdf"></details>',
         text=lambda n, h: h.replace('#_deadbeef', '<a href="#_deadbeef">#_deadbeef</a>') if '#_deadbeef' in h else None,
         math_block=lambda n, h: seen.update(num=n['number']['display'], default=h) or f'<math display="block">{n["tex"]}</math>\n')
     out = mdhtml2html(parse_md(src, templates=MUSTACHE), hl=None, callbacks=cbs)

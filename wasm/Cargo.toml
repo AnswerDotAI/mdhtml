@@ -15,5 +15,5 @@ crate-type = ["cdylib"]
 doctest = false
 test = false
 
-[dependencies]
+[target.wasm32-unknown-unknown.dependencies]
 mdhtml-crate = { path = "..", default-features = false }

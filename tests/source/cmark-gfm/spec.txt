@@ -2374,7 +2374,7 @@ In type 7 blocks, the [tag name] can be anything:
 </ins>
 *bar*
 .
-<p>
+<p>&lt;/ins&gt;
 <em>bar</em></p>
 ````````````````````````````````
 
@@ -2409,7 +2409,7 @@ line).  So the contents get interpreted as CommonMark:
 .
 <p><del></del></p>
 <p><em>foo</em></p>
-<p></p>
+<p>&lt;/del&gt;</p>
 ````````````````````````````````
 
 
@@ -9469,7 +9469,7 @@ or a [CDATA section].
 
 Here are some simple open tags:
 
-Dialect deviation: phrasing tags are inline-only - a phrasing-tag line is a paragraph, with any HTML repair visible in the output.
+Dialect deviation: phrasing tags are inline-only - a phrasing-tag line is a paragraph. Inline tags close at the paragraph boundary. A self-closing inline tag has no children.
 
 ```````````````````````````````` example
 <a><bab><c2c>
@@ -9483,7 +9483,7 @@ Empty elements:
 ```````````````````````````````` example
 <a/><b2/>
 .
-<p><a>&lt;b2/&gt;</a></p>
+<p><a></a>&lt;b2/&gt;</p>
 ````````````````````````````````
 
 
@@ -9493,8 +9493,8 @@ Empty elements:
 <a  /><b2
 data="foo" >
 .
-<p><a>&lt;b2
-data="foo" &gt;</a></p>
+<p><a></a>&lt;b2
+data="foo" &gt;</p>
 ````````````````````````````````
 
 
@@ -9570,12 +9570,12 @@ Missing [whitespace]:
 
 Closing tags:
 
-Dialect deviation: raw HTML subset - elements outside the subset render as visible literal text.
+Dialect deviation: raw HTML subset - unmatched closing tags and elements outside the subset render as visible literal text.
 
 ```````````````````````````````` example
 </a></foo >
 .
-<p>&lt;/foo &gt;</p>
+<p>&lt;/a&gt;&lt;/foo &gt;</p>
 ````````````````````````````````
 
 
@@ -9694,11 +9694,10 @@ Dialect deviation: raw-text elements (`<title>`, `<style>`, `<xmp>`) are outside
   <xmp> is disallowed.  <XMP> is also disallowed.
 </blockquote>
 .
-<p><strong> &lt;title&gt; &lt;style&gt; <em></em></strong></p><strong><em>
+<p><strong> &lt;title&gt; &lt;style&gt; <em></em></strong></p>
 <blockquote>
 <p>&lt;xmp&gt; is disallowed.  &lt;XMP&gt; is also disallowed.</p>
 </blockquote>
-</em></strong>
 ````````````````````````````````
 
 </div>

@@ -26,14 +26,40 @@ Subject to approval by `{{company_common_name}}`'s Board of Directors, you will 
 
 Your option will be granted in tranches, `{{total_shares}}` shares in all:
 
+<table colwidths="12fr 8fr">
+<thead>
+<tr><th>
+
+Grant date
+
+</th><th>
+
+Shares
+
+</th></tr>
+</thead>
+<tbody>
+<tr><td colspan="2">
+
 `{{#grants}}`
 
-| Grant date | Shares |
-|--- |--- |
-| `{{date}}` | `{{shares}}` |
+</td></tr>
+<tr><td>
+
+`{{date}}`
+
+</td><td>
+
+`{{shares}}`
+
+</td></tr>
+<tr><td colspan="2">
 
 `{{/grants}}`
 
+</td></tr>
+</tbody>
+</table>
 
 `{{/equity.options}}`
 
@@ -63,17 +89,51 @@ To accept, sign below by `{{offer_expiration_date}}`.
 
 <table class="sig-block" custom-style="Borderless Table">
 <tbody>
-<tr><td><strong><code>{{company_common_name}}</code></strong></td><td><strong>Accepted and agreed:</strong></td></tr>
-<tr><td><br />
-<br />
-<br />
-</td><td><br />
-<br />
-<br />
+<tr><td>
+
+**`{{company_common_name}}`**
+
+</td><td>
+
+**Accepted and agreed:**
+
 </td></tr>
-<tr><td>Signature: _________________________</td><td>Signature: _________________________</td></tr>
-<tr><td><code>{{#manager}}</code>Name: <code>{{name}}</code> (<code>{{title}}</code>)<code>{{/manager}}</code></td><td>Name: <code>{{candidate_name}}</code></td></tr>
-<tr><td>Date: <code>{{offer_date}}</code></td><td>Date: <code>{{signature_date}}</code></td></tr>
+<tr><td>
+
+<br><br><br>
+
+</td><td>
+
+<br><br><br>
+
+</td></tr>
+<tr><td>
+
+Signature: \_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_
+
+</td><td>
+
+Signature: \_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_
+
+</td></tr>
+<tr><td>
+
+`{{#manager}}`Name: `{{name}}` (`{{title}}`)`{{/manager}}`
+
+</td><td>
+
+Name: `{{candidate_name}}`
+
+</td></tr>
+<tr><td>
+
+Date: `{{offer_date}}`
+
+</td><td>
+
+Date: `{{signature_date}}`
+
+</td></tr>
 </tbody>
 </table>
 

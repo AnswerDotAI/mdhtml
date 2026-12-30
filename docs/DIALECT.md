@@ -23,7 +23,7 @@ Dropped rules. Each was rarely intended, surprising when triggered, and its remo
 - **One thematic-break spelling.** A thematic break is exactly `---`. CommonMark's `***`, `___`, longer runs, spaced runs, and whitespace-padded variants are not alternate spellings for `hr`; ordinary surrounding `md` rules handle them instead.
 - **No decorative numbers.** CommonMark ignores every ordered-list number after the first. Here numbers mean what they say: a numbered list opens only at 1, and each number repeats or increments the last. A stray `1998.` or `3.` at the start of a line stays text. An interrupted list can resume, rendering with `start`. The lists section gives the rules.
 
-Additions, each specified in its section below: pipe tables, footnotes, definition lists, fenced divs (`:::`) and bracketed spans, attribute lists, task lists, math, template delimiters, frontmatter, captions and cross-references, and raw passthrough blocks. Complex tables (spans, block cell content) are written as raw HTML table soup, which is in the HTML subset.
+Additions, each specified in its section below: [pipe tables with spans and list-tables](#tables), footnotes, definition lists, fenced divs (`:::`) and bracketed spans, attribute lists, task lists, math, template delimiters, frontmatter, captions and cross-references, and raw passthrough blocks.
 
 Deliberately kept from CommonMark: indented code blocks, lists interrupting paragraphs, `*`/`**` emphasis exactly as specified, and entity references (which require the terminating `;`).
 
@@ -37,25 +37,27 @@ Two further deviations tighten raw HTML handling, specified in the raw HTML sect
 
 MDHTML is the subset of HTML that `md` can produce, represented as an HTML `body` fragment. The dialect's structure and vocabulary are distinct from an importer's error recovery: accepting and repairing malformed input does not make that input valid `md` or MDHTML.
 
-Python `parse_md` uses Rust's `import::parse_md`. When `md` contains embedded HTML, it encodes the provisional document and imports the complete HTML5 body fragment. This step escapes URL attributes as HTML without percent-encoding their values. Frontmatter and source diagnostics stay outside that body. Rust's direct `parse` leaves embedded HTML opaque. `export_document` does not repeat semantic import. Rust `render` encodes a `Document` without HTML5 repair. Python `md2mdhtml` normalizes the complete callback output as a body fragment. `md2dom` parses that MDHTML for explicit DOM editing.
+Rust’s `parse` interprets inline HTML and [Markdown-enabled containers](#markdown-inside-an-html-container) without an HTML parser. It leaves raw HTML blocks opaque. Python’s `parse_md` uses Rust’s `import::parse_md`, which additionally imports raw HTML blocks and inline `template` elements as separate HTML5 fragments. Both paths preserve URL values, frontmatter and source diagnostics. Call `import_mdhtml` in Python or `import::from_mdhtml` in Rust to import a complete MDHTML fragment.
 
-This delegates entities, implied elements, misnested markup, void elements, foreign SVG/MathML content, and name normalization to fast5ever's engine, Servo's [html5ever](https://github.com/servo/html5ever), implementing the [WHATWG HTML parsing rules](https://html.spec.whatwg.org/multipage/parsing.html). Parse errors are repaired by those rules and are not separately reported. Python consumers call `mdhtml2dom(source)` to apply the same recipe to existing MDHTML. Consumers in other languages may use any conforming WHATWG HTML parser in `body` fragment context.
+Rust's `render` and Python's `Document.mdhtml()` write MDHTML directly. The finished HTML exporter also renders the semantic document without parsing its output. To edit a DOM, use `md2dom` for Markdown or `mdhtml2dom` for MDHTML.
 
-The `md` parser limits embedded HTML to the subset specified below. It escapes unsupported tags, incomplete opening tags, CDATA, declarations and bogus comment openers (`</` before a non-letter, `<?` or `<!` other than `<!--`). Otherwise HTML error recovery could silently consume author text. The parser closes an unterminated comment with `-->` at the end of its block and reports the opening line. The HTML parser handles nesting and unclosed phrasing tags.
+HTML import and DOM construction use fast5ever's [html5ever](https://github.com/servo/html5ever) parser for entities, implied elements, misnested markup, void elements, SVG/MathML and name normalization. It repairs errors according to the [WHATWG HTML parsing rules](https://html.spec.whatwg.org/multipage/parsing.html) without reporting them separately. Other consumers can use any conforming HTML parser in `body` fragment context.
 
-The shared semantic Document defines exporter behavior. MDHTML is an encoding and import boundary, and a mutable DOM is available for source-specific cleanup. Equivalent HTML spellings, alias formatting tags and original attribute whitespace are not preserved. Complete HTML5 fragment repair occurs before semantic import; exporters do not rediscover those HTML conventions.
+The `md` parser limits embedded HTML to the subset specified below. It escapes unsupported tags, incomplete opening tags, CDATA, declarations and bogus comment openers (`</` before a non-letter, `<?` or `<!` other than `<!--`). Otherwise HTML error recovery could silently consume author text. The parser closes an unterminated comment with `-->` at the end of its block and reports the opening line.
+
+Exporters use the semantic `Document`. Equivalent spellings, alias formatting tags and original attribute whitespace need not survive parsing.
 
 HTML import groups consecutive phrasing content into implicit paragraphs in the document body, block quotes, panels and figures. In list items, footnotes, table cells, definition descriptions and containers such as `div` and `section`, bare phrasing stays `Plain` and renders without a `p`. Explicit `p` elements remain paragraphs, including empty ones created by HTML repair. Markdown paragraphs in fenced `:::` divs also keep their wrappers.
 
 Whitespace-only body text is inert. Custom elements and phrasing containers with block descendants remain blocks at block boundaries. Inside an authored paragraph, custom elements remain inline. Runs of raw data or template instructions alone become blocks except in table cells, where bare instructions are inline. Whole-row instructions retain their position among the rows.
 
-For example, the provisional fragment
+For example, `mdhtml2dom` parses the fragment
 
 ```html
 <p>Before <div>replacement</div> after.</p>
 ```
 
-is returned as
+as
 
 ```html
 <p>Before </p><div>replacement</div> after.<p></p>
@@ -67,13 +69,13 @@ and
 <table><tr><td>A</td></tr></table>
 ```
 
-is returned as
+as
 
 ```html
 <table><tbody><tr><td>A</td></tr></tbody></table>
 ```
 
-MDHTML adds no XML compatibility rules. In particular, `<x-note/>after` becomes `<x-note>after</x-note>` because custom HTML elements do not self-close. MDHTML is not sanitized HTML: raw scripts, event attributes, and unsafe URLs remain unsafe unless the caller filters or sanitizes them.
+On explicit HTML import, `<x-note/>after` becomes `<x-note>after</x-note>` because custom HTML elements do not self-close. MDHTML is not sanitized HTML: raw scripts, event attributes, and unsafe URLs remain unsafe unless the caller filters or sanitizes them.
 
 ## Blocks and inline formatting
 
@@ -210,7 +212,13 @@ Fenced and indented code use `pre > code`. A language becomes a `language-*` cla
 
 ## Tables
 
-`md`:
+Use a [pipe table](#pipe-tables) for inline Markdown, a [list-table](#list-tables) for whole blocks or a table without a header, and an [HTML table](#html-tables) for a footer. All three support row and column spans.
+
+### Pipe tables
+
+Write a header row, a separator row and one line per data row. Each cell can contain inline Markdown such as emphasis, links and code. A leading `|` marks the table edge regardless of indentation. Use `\|` for a literal pipe in a cell.
+
+The separator sets the column count. The header must cover the same number of columns, counting spans. Put a colon at the left, both ends or the right of the dashes to align a column left, center or right:
 
 ```markdown
 | Feature | Status | Notes |
@@ -224,11 +232,76 @@ MDHTML:
 <table><thead><tr><th align="left">Feature</th><th align="center">Status</th><th align="right">Notes</th></tr></thead><tbody><tr><td align="left">Tables</td><td align="center">ready</td><td align="right">yes</td></tr></tbody></table>
 ```
 
-Pipe tables require a header. The first `|` at the start of a row marks the edge of the table regardless of indentation. To leave the first cell empty, use `||`. Cells use `align` for alignment.
+### Row and column spans
 
-For row and column spans, block content, headerless tables or footers, use HTML tables with ordinary `rowspan` and `colspan` attributes. GFM export retains the HTML structure of complex tables. It puts Markdown inside the cells, with blank lines separating the content from the tags.
+To span columns, leave out the space between consecutive pipes. To span rows, put a caret between the pipes directly below the cell.
 
-A table may carry mixed fixed and proportional widths as a `colwidths` attribute (`colwidths="1.2in 1fr 2fr"`, on a pipe table via its caption or IAL, or directly on a raw `<table>`). Lengths fix columns; `fr` tracks share the remaining width. The HTML exporter lowers the attribute to a `colgroup`; the Typst exporter uses the tracks directly.
+```markdown
+| Company | Name | Role |
+|---|---|---|
+| Acme | Ada | CEO |
+|^| Ben | CTO |
+| **Total** || 2 |
+```
+
+`Acme` spans two rows. `Total` spans two columns. Spaces **inside the markers** matter:
+
+- `||` extends the cell on its left by one column. `| **Total** |||` spans three. Write `| |` with a space for an ordinary empty cell.
+- `| {: colspan=2} **Total** | 2 |` means the same as `| **Total** || 2 |`. Put the attribute before the cell text and omit the columns it covers. A span that would displace another cell or run past the edge stays literal text.
+- `|^|` extends the cell above by one row. `| ^ |` with spaces displays a caret. To continue a two-column cell, put `|^|^|` below it. The continuation must cover the whole width of the cell. A partial continuation or a caret with no body cell above it displays as text.
+
+Column spans work in the header and the body. Row spans stay in the body. A span takes its alignment from the first column it covers.
+
+### List-tables
+
+Use a `::: list-table` div for a headerless table or for cells containing paragraphs, lists or other blocks. Each outer bullet starts a row. Each inner bullet starts a cell. Put cell attributes after its bullet and omit positions covered by a span.
+
+```markdown
+::: list-table {.sig-block custom-style="Borderless Table"}
+* - {: colspan=2} **Agreement**
+* - {: rowspan=2} Company
+
+    Signatories:
+
+    - Director
+    - Witness
+  - Signature
+* - Date
+:::
+```
+
+Use an empty inner bullet for an empty cell. A column span must fit in consecutive free columns. If a row span occupies the second column, put an empty cell in the first before spanning the third and fourth.
+
+The div's other attributes apply to the table. Row attributes go on the outer bullet. A list inside a cell stays a list. Blank lines may separate rows or cells. You can put [section markers](#filling-sections) on separate lines around one or more rows. Apart from these markers, the two outer levels must be ordinary bullet lists or the div stays a div.
+
+### HTML tables
+
+Use an HTML table to add a footer or mix header and data cells in a row. Write HTML inside the cells. For example, use `<strong>Total</strong>` for bold text. Markdown such as `**Total**` displays with its asterisks. Template fields between tags work when enabled.
+
+This table puts the two-column total in a footer:
+
+```html
+<table>
+<thead><tr><th>Company</th><th>Name</th><th>Role</th></tr></thead>
+<tbody>
+<tr><td rowspan="2">Acme</td><td>Ada</td><td>CEO</td></tr>
+<tr><td>Ben</td><td>CTO</td></tr>
+</tbody>
+<tfoot><tr><td colspan="2"><strong>Total</strong></td><td>2</td></tr></tfoot>
+</table>
+```
+
+A header cell (`th`) can appear in any row. Use `thead` for rows that should repeat on later pages. A row span stops before a whole-row template operation or at the end of its `thead`, `tbody` or `tfoot`, whichever comes first. Set `rowspan="0"` to extend to that boundary.
+
+GFM export uses HTML for spanned and headerless tables and for headers mixed with data cells. It puts blank lines between the cell tags and their Markdown content.
+
+### Column widths
+
+Give `colwidths` one width per column, counting all the columns a merged cell spans. Put the attribute in a table caption or attribute list, or on an HTML `table`. HTML, Typst and DOCX report a conversion error for too few or too many widths.
+
+For example, `colwidths="1.2in 1fr 2fr"` fixes the first column at 1.2 inches. The other two share the remaining width in the ratio 1:2. Use nonnegative `fr` weights with a positive, finite sum. Fixed widths alone need no weights. HTML uses a `colgroup` and Typst uses the tracks directly.
+
+For tables that go to HTML, PDF and Word, use `fr` weights and lengths in `in`, `cm`, `mm`, `pt` or `em`. Typst does not accept `px` or `rem`. Word does not accept `%` in `colwidths`.
 
 Unequal dash counts in a pipe table's separator row are shorthand for proportional `colwidths`: `-|---` sets `colwidths="1fr 3fr"`. Only dashes count; alignment colons and surrounding whitespace do not affect widths. Equal dash counts leave sizing automatic. Use an explicit attribute such as `{: colwidths="1fr 1fr"}` to request equal widths. Explicit `colwidths` overrides inferred widths. Inference applies regardless of source line length or cell content.
 
@@ -350,7 +423,7 @@ MDHTML:
 <p>Inline math: <span class="math inline">a^2+b^2=c^2</span>.</p><div class="math display">E=mc^2</div>
 ```
 
-The text is the source math notation, not MathML. A callback may instead return MathML; the final parse then applies the standard HTML foreign-content rules.
+The text is the source math notation, not MathML. A callback may instead return MathML, which browsers parse under HTML's foreign-content rules.
 
 The carriers are the whole contract: each converter decides how to render the notation. The HTML exporter leaves them in place for client-side rendering, and `math_js(fn=None, **opts)` returns the matching renderer as a string - a guarded per-node KaTeX pass over the carriers (`fn=` names the function instead of invoking it immediately; keyword options merge into the `katex.render` call).
 
@@ -374,9 +447,9 @@ MDHTML:
 <p>The HTML standard has a note.<sup id="fnref-n"><a href="#fn-n" class="footnote-ref" role="doc-noteref">1</a></sup></p><section class="footnotes" role="doc-endnotes"><ol><li id="fn-n">Footnote <em>body</em>. <a href="#fnref-n" class="footnote-backref" role="doc-backlink">↩</a></li></ol></section>
 ```
 
-Text beside `[^n]:` has no `p` wrapper. As in a list item, indent continuation blocks under the note, even after a blank line. A paragraph that begins on its own line keeps its `p`.
+Text beside `[^n]:` has no `p` wrapper. A list or quote can also start there, as in `[^n]: - first` or `[^n]: > quote`. Indent continuation blocks four spaces under the note, even after a blank line. A paragraph that begins on its own line keeps its `p`.
 
-Inline footnotes use the same structure and numbering. Repeated references get distinct `fnref-*` ids and one backlink per reference. There is no abbreviation-definition syntax. Write abbreviations as raw `<abbr title="...">`.
+Inline footnotes use the same structure and numbering. Each reference gets its own `fnref-*` id. Backlinks follow the whole note body, outside any closing paragraph. There is no abbreviation-definition syntax. Write abbreviations as raw `<abbr title="...">`.
 
 ## Captions and cross-references
 
@@ -452,7 +525,7 @@ Rust preparation assigns numbers, lowers bibliography layout to ordinary blocks,
 
 ## Raw HTML and md in HTML
 
-Raw HTML participates in the final whole-fragment HTML5 parse. There is no separate balance operation.
+Raw HTML blocks contain HTML, not Markdown. With `parse_md` each block is an independent HTML fragment. An opening tag in one block cannot affect a later block.
 
 ```markdown
 <section class="raw-panel">
@@ -474,19 +547,24 @@ Before <span data-kind="note">some <em>HTML</em></span> after.
 <p>Before <span data-kind="note">some <em>HTML</em></span> after.</p>
 ```
 
-The markup passes through structurally, not byte-for-byte. The final fast5ever parse decodes entities, normalizes names, repairs nesting, and applies the usual HTML content rules. A block element written in inline position may therefore split its surrounding paragraph.
+Inline HTML can contain Markdown. For example, `Press <kbd>**Ctrl**</kbd>` puts `strong` inside `kbd`. The contents of `<code>` and math elements are literal to Markdown: `<code>__init__</code>` keeps the underscores and `<span class="math">x^2+y^2</span>` keeps both carets. The parser closes any remaining open tags at the end of the paragraph, heading or cell. A closing tag that doesn't match the innermost open tag appears as literal text. A self-closing inline tag has no children: `<x-note/>after` leaves `after` outside the element. Explicit HTML import follows HTML5 instead.
 
-Use `import_mdhtml` to read symbolic MDHTML. When writing `md`, use the following subset for embedded HTML:
+An inline `<template>` holds inert HTML. Markdown inside it does not introduce prose, references or footnotes. `parse_md` imports the element in isolation and recognizes an MDHTML operation when its contents and `data-op` are valid.
 
-- **Emitted elements** — the HTML `md` itself can emit: `a`, `blockquote`, `br`, `caption`, `code`, `dd`, `del`, `div`, `dl`, `dt`, `em`, `figcaption`, `figure`, `h1`–`h6`, `hr`, `img`, `input`, `li`, `mark`, `ol`, `p`, `pre`, `section`, `span`, `strong`, `sub`, `sup`, `table`, `tbody`, `td`, `template`, `tfoot`, `th`, `thead`, `tr`, `ul`.
-- **Phrasing exceptions**: `u`, `kbd`, `b`, `i`, `ins`, `s`, `abbr` — conventional Markdown-adjacent tags with no counterpart syntax. Inline only: a lone complete-tag line (`<b>hi</b>`) is a paragraph containing inline HTML, not an HTML block, and an unclosed phrasing tag is closed by HTML repair at the fragment parse — visible in rendering, so no warning.
-- **Custom elements**: any tag name containing `-`. The hyphen is the whitelist: there is no list to maintain, and no parsing behavior to specify.
-- **Balanced containers** (`div`, `section`, `table`, custom elements, and the other container tags): a line-opening tag starts a raw HTML block that spans blank lines and closes when its tag balance returns to zero — not at the first blank line, as CommonMark would have it. An unclosed container gets its closer injected at the end of input plus a line-numbered warning.
-- **Comments**: accepted inline and between blocks. Readers ignore the comment itself but keep the line breaks around it. HTML and GFM retain the comment. See the HTML processing model for unterminated comments.
+Use `import_mdhtml` to read symbolic MDHTML. When writing `md`, use this subset for embedded HTML:
 
-A tag outside the subset renders as literal escaped text in every position, even well formed. That covers the raw-text elements — `style`, `script`, `textarea`, `title`, `xmp` — so no tokenizer modes remain in the parser and pasted content can never restyle or script the page that renders it (CSS is document-global: one well-formed `<style>` rule in a pasted snippet would restyle the whole application displaying it); CDATA sections, declarations, processing instructions, and bogus-comment openers, each of which an HTML parser would turn into a comment that silently swallows text; and form, media, head, and frame elements. Attribute sanitization (event handlers, `style=` attributes, `javascript:` URLs) is deliberately out of scope for the dialect and its exporters: plain CommonMark links can carry `javascript:` too, and policing content is the embedding application's concern.
+- **Emitted elements:** `a`, `blockquote`, `br`, `caption`, `code`, `dd`, `del`, `div`, `dl`, `dt`, `em`, `figcaption`, `figure`, `h1` through `h6`, `hr`, `img`, `input`, `li`, `mark`, `ol`, `p`, `pre`, `section`, `span`, `strong`, `sub`, `sup`, `table`, `tbody`, `td`, `template`, `tfoot`, `th`, `thead`, `tr`, `ul`.
+- **Other phrasing tags:** `u`, `kbd`, `b`, `i`, `ins`, `s` and `abbr`. A line containing only `<b>hi</b>` is a paragraph.
+- **Custom elements:** tag names containing a hyphen.
+- **Balanced containers:** an opening tag such as `div`, `section`, `table` or a custom element at the start of a line opens a raw HTML block. The block spans blank lines until all nested uses of that tag close. An unclosed container gets a closing tag and a warning.
+- **Block links:** to link a raw heading or another HTML block, start the line with the opening `a` tag. Put the block’s opening tag immediately after it or on the next line. The whole link through `</a>` is one HTML block. A link around inline Markdown stays inline.
+- **Comments:** readers ignore `<!-- ... -->` but keep the surrounding line breaks. HTML and GFM retain the comment. Block markers must be in their usual positions. For example, `<!-- draft --> # Title` displays `# Title` as text. Put the comment on a separate line above the heading.
 
-For `md` parsed inside a container, use a fenced div (`:::`) or a container with `markdown="1"` (below); for arbitrary full-fidelity HTML, use a `{=html}` raw block (see below).
+Tags outside the subset, including `style`, `script`, `textarea`, `title`, `xmp`, forms, media and frames, appear as literal text. The parser does not sanitize attributes or URLs.
+
+Use a fenced div (`:::`) or a [Markdown-enabled container](#markdown-inside-an-html-container) for block Markdown.
+
+An explicit `{=html}` fence bypasses the HTML parser. The HTML exporter inserts its contents verbatim. Close your tags where you want their effect to end. An unclosed `<div>` can enclose the rest of the page, including later messages.
 
 ```markdown
 Literal: <video src="x.mp4"></video>. Accepted: <u>underline</u> and
@@ -500,30 +578,22 @@ Literal: <video src="x.mp4"></video>. Accepted: <u>underline</u> and
 
 The closed vocabulary is the export contract. An exporter faces only the subset: custom elements without a native rendering are transparent wrappers (render children, drop the tag), the task-list checkbox `input` maps to a checked or empty box, and other `input`s degrade the same wrapper way. Because rejected markup became text at parse time, no exporter can silently drop author content, and a new phrasing or container element can be admitted to the subset without changes to any exporter's error handling. Each converter documents its treatment of elements it does not render natively.
 
-### md inside raw HTML: `markdown="1"`
+### Markdown inside an HTML container
 
-A subset container open tag carrying `markdown="1"` (double-quoted, single-quoted, or unquoted; the value must be exactly `1`), alone on its line and not closed on it, opens an `md` container: the attribute is consumed, the tag itself survives as raw HTML, and the interior parses as ordinary `md` until a line holding exactly `</tag>`. The convention is python-markdown's, and like it the attribute is per-element and non-inheriting: nested raw HTML inside a container stays raw unless it carries its own `markdown="1"`, so `<table markdown="1">` does not make its cells `md` — each `<td markdown="1">` opts in individually. Inside a balanced raw HTML block, a line ending with such an open tag (`<tr><td markdown="1">`) suspends the raw block for the cell's `md`, and the closing line may carry trailing raw content (`</td></tr>`) which resumes it — this is how hand-written or generated table soup takes `md` cell content. A tag closed on its own line (`<div markdown="1">x</div>`) is not recognized and stays part of an ordinary raw block, and any other `markdown` value is ignored. Deviations from PHP Markdown Extra, stated: no `markdown="span"`/`markdown="block"` modes, no blank-line requirements (the bareline rule replaces them), and indented interior content is indented code exactly as in a fenced div. An unclosed container warns, as does the raw block it suspended.
+To parse blocks of Markdown inside a `div`, `section`, `blockquote` or custom container, put its opening tag with `markdown="1"` on a line of its own. Put the closing tag on its own line too. The parser consumes the attribute and keeps the container and its children together. The value can also be single-quoted or unquoted. Other values do not enable Markdown.
 
 ```markdown
-<table>
-<tr><td markdown="1">
-Cell with **bold** and
+<section markdown="1" class="notes">
+**Review** the figures.
 
-- a list
-</td></tr>
-</table>
+- Check totals
+- Attach receipts
+</section>
 ```
 
-```html
-<table>
-<tr><td>
-<p>Cell with <strong>bold</strong> and</p>
-<ul>
-<li>a list</li>
-</ul>
-</td></tr>
-</table>
-```
+Indentation works as in a fenced div. Four spaces can start a code block. An unclosed container produces a warning.
+
+Inside a raw HTML block, `markdown="1"` has no effect. For Markdown in table cells, use a [pipe table](#pipe-tables) or a [list-table](#list-tables).
 
 ## Template tokens
 
@@ -557,13 +627,36 @@ preserves `${make({"x": "}"})}` with body `make({"x": "}"})`.
 
 The default `form="auto"` makes a token a body-level carrier when it is the only non-whitespace content on its source line; otherwise it is inline. `form="inline"` always produces an inline carrier, including on a line by itself. `form="block"` recognizes only whole-line tokens, leaving an embedded opener literal. No form attribute is serialized: a carrier in body position is block, while one inside phrasing content is inline, subject to the body-run rule above.
 
-A delimiter may register sigil spellings, `sigils=(open, inverted, close)`; Mustache registers `("#", "^", "/")`. A bare name or `.` becomes `syntax:value`; the markers become `syntax:section`, `syntax:inverted`, and `syntax:end`; anything else becomes `syntax:unknown`. `data-name` holds the normalized operand without its sigil. Range markers are sibling elements around ordinary flow content, without a wrapper. `<template>` is valid between table rows; a marker-only line inside a pipe table is an ordered row instruction, not a data row. Without sigils every body is a value name.
+A delimiter may register sigil spellings, `sigils=(open, inverted, close)`. Mustache registers `("#", "^", "/")`. A bare name or `.` becomes `syntax:value`; the markers become `syntax:section`, `syntax:inverted`, and `syntax:end`; anything else becomes `syntax:unknown`. `data-name` holds the normalized operand without its sigil. Without sigils every body is a value name.
 
-An `operation` callback receives semantic values and placement form (`inline`, `block`, or `row`), not delimiter spelling or offsets. Document table projections and HTML row callbacks include the enclosing table's `columns` count for full-width preview rows. Markdown callbacks do not receive that HTML placement context. Source `blocks()` and `inlines()` still report `template_token` records with source spans, delimiters and scanner classification; `tokens()` adds extents and placement for source filling.
+A section marker on its own line between rows of a pipe table or list-table is a row instruction. MDHTML puts its `template` element between the rows with the column count in `data-columns`. An `operation` callback receives the semantic values and the placement (`inline`, `block` or `row`). Document table projections and HTML row callbacks include the table's `columns` count for full-width preview rows. Markdown callbacks omit that HTML layout information. Use `tokens()` for the original spelling and source positions.
 
-Recognition occurs in `md` text positions, and in the text between tags inside raw HTML blocks. A configured opener takes precedence over other inline syntax. Code spans, fenced and indented code blocks, raw converter payloads, tag internals (including attribute values), comments, CDATA sections, and the content of raw-text elements (`script`, `style`, `textarea`, ...) remain opaque. `md` text between inline HTML tags remains a text position and can contain tokens; a token inside a raw HTML block always yields an inline carrier in place. Delimiter changes made by a template language are not supported. The parser validates no section pairing and carries no legality policy: `mdhtml.fill` judges pairing and tree placement against the parsed DOM (a range is legal exactly when its markers are siblings), and it does not promise source reconstruction after conversion.
+A configured opener takes precedence over other inline syntax in Markdown prose. Code spans, fenced and indented code blocks, math and raw converter payloads stay literal. That includes `<code>` and `<span class="math">` in a Markdown paragraph.
 
-HTML uses the `operation` encoder callback. GFM, Typst/PDF and DOCX use `tmpl(node)`. The fields are `syntax`, `action`, `name`, `args`, `content` and `form`. Each argument holds blocks. `content` selects one argument by index. GFM calls the renderer once per operation. Without a renderer, it shows the MDHTML `template` element and its arguments as code. It does not reconstruct the source delimiters. Ambiguous marked and unmarked template content remains opaque HTML. `mdhtml.fill` applies Mustache data to the original `md` source.
+In a raw HTML block, fields can occur in the text between tags, even inside a `pre` or `code` element. Comments and the insides of recognized tags stay literal. In `<div title="a > {{x}}">{{y}}</div>`, only `y` is a field. Unsupported tags are ordinary text. Template languages cannot change their delimiters within the source.
+
+HTML uses the `operation` encoder callback. GFM, Typst/PDF and DOCX use `tmpl(node)`. The fields are `syntax`, `action`, `name`, `args`, `content` and `form`. Each argument holds blocks. `content` selects one argument by index. GFM calls the renderer once per operation. Without a renderer, it shows the operation's MDHTML `template` element as code. It does not reconstruct the source delimiters. Ambiguous marked and unmarked template content remains opaque HTML.
+
+### Filling sections
+
+Python's `fill_md` and JavaScript's `fillMd` expand the Markdown source before rendering. For example, put the markers around a whole list item to repeat it:
+
+```markdown
+{{#grants}}
+- {{client.name}}: {{amount}} shares
+{{/grants}}
+{{^grants}}
+No grants.
+{{/grants}}
+```
+
+A nonempty list repeats the section once per item. A nonempty dictionary or other true value includes it once. Use `{{.}}` for the current item or value. Look up field names from the innermost section outwards. In `{{client.name}}`, once the filler finds `client`, it looks up `name` there. A false value, zero, an empty string or an empty collection selects the inverted section instead.
+
+Open and close a section by name in the same Markdown source scope. An inline section can contain emphasis, links or inline HTML, but it cannot start inside one of them and end outside it. The same rule applies to paragraphs, list items and table cells. Standalone markers can surround whole blocks in the same container or whole rows in a pipe table or list-table. Each raw HTML block counts as one scope. Tags inside it do not constrain pairing, so keep the HTML balanced when repeating or omitting a section.
+
+A variable replaces the token itself. For example, `> {{name}}` retains the quote prefix. A standalone section marker occupies its whole line, including the newline. Omitting a section or a `{python}` block with no output preserves blank lines on either side.
+
+Missing or null fields leave their markers in place for later filling. Known fields inside an unresolved section can still expand. The filler interprets tokens inside a substituted value in the current scope. A section cannot start in one value and end in another.
 
 ### MediaWiki instructions
 
@@ -622,25 +715,13 @@ A fenced code block whose entire (trimmed) info string is one braced ASCII-alpha
 
 ## Callbacks
 
-A callback receives its node data and that node's default provisional markup, before the final whole-fragment parse. It may return `None` to keep the default or a replacement markup string. Replacements are concatenated with the rest of the provisional fragment before the one final fast5ever fragment parse, so their surrounding HTML context determines the resulting tree.
+A callback receives the semantic node and its default markup. Return `None` to keep the default or a string to replace it. Both `md2mdhtml` and `mdhtml2html` insert replacements verbatim. The exporter does not repair nesting, prefix ids, highlight code or add headings to the table of contents inside a replacement. To keep the node's prepared attributes and formatting, wrap the default markup.
 
 Child callbacks finish before their enclosing node callback. Operation operands remain inert. Callbacks do not traverse plain image-alt or attribute text. An `image` callback receives textual `alt`, `url` and `title`, and replaces only the image. A block image is an `image_block`: its `attrs` are those of its `p`, and its one child is the image. The `image_block` callback runs after the image's own callback and replaces the `p` too. The `paragraph` callback does not run for a block image. Callback data uses the same semantic projection as Document inspection; source spelling and offsets belong to the separate source APIs.
 
 With `implicit_figures=True`, an implicit Figure owns a structured caption and block body independently of its image. The Figure callback receives those semantic values and the rendered Figure as its default HTML. Image callbacks receive the original textual alt and can replace the image without deleting the caption. No image-source snapshot, `caption_html`, or `content_html` fields are added to the Figure. MDHTML encoding retains the image alt.
 
-For example, replacing the inline code in ``Before `x` after.`` with `<div>replacement</div>` creates the provisional fragment
-
-```html
-<p>Before <div>replacement</div> after.</p>
-```
-
-and `md2mdhtml` returns
-
-```html
-<p>Before </p><div>replacement</div> after.<p></p>
-```
-
-Callbacks are not separately parsed or restricted to the source node's inline/block category. In this example the block replacement splits the paragraph, the body-level text ` after.` becomes an implicit paragraph when converted, and the repaired empty `p` remains a blank paragraph in paginated output.
+Return markup that fits the enclosing element. For example, an `image` callback can replace an inline PDF thumbnail with a link. To display a PDF viewer in a `details` element, replace the whole paragraph with `image_block`. Putting `details` inside the paragraph would split it when a browser reads the result.
 
 ## Converter obligations
 
@@ -650,7 +731,7 @@ These rules apply to `mdhtml2html`, `mdhtml2gfm`, `mdhtml2typst` and external co
 - **Raw data.** Decode and insert raw payloads for the destination format. GFM displays unselected formats as code. Other finished-document exporters omit payloads for unrelated formats.
 - **Custom elements** without a native rendering are transparent wrappers: render the children, drop the tag.
 - **Panels.** `div[data-panel]` carries the title/body structure and independent callout/disclosure properties defined above. Titles are labels, not headings. Formats without folding always render the complete body.
-- **Table widths.** `colwidths` and `width` on a table are layout requests the HTML exporter honors (`colgroup`, inline style width); formats that own their table layout (docx, typst) may ignore them.
+- **Table widths.** HTML, Typst and DOCX require one `colwidths` entry per [column](#column-widths). The HTML exporter also applies the table’s `width` attribute as an inline style.
 - **Range markers.** Template `section`/`inverted` and `end` operations are paired siblings around the content they control. Converters render unfilled range instructions visibly when appropriate; the content between markers remains normal flow content.
 - **Active-code carriers.** A `text/<lang>-block` script is template code, not content: dropped from final documents by default, echoable as code where an audit register wants it, and never executed by any converter (`instantiate` alone executes).
 
@@ -658,7 +739,11 @@ The class words with assigned converter behavior — `math` for math carriers, `
 
 ## Warnings
 
-`md2mdhtml(...).warnings` lists constructs whose explicit closer never arrived, each with a 1-based source line: unclosed fenced code, math blocks, fenced divs, raw HTML containers, `markdown="1"` containers, and comments. Constructs whose failure is visible in the rendering — a rejected tag shown as text, a `***` that never closes — warn nothing: the rendering is the diagnostic. Exporters attach their own `warnings` for export-time failures (an unresolvable reference in lenient mode, a malformed raw payload).
+`md2mdhtml(...).warnings` gives the 1-based source line for an unclosed code fence, math block, fenced div, raw HTML container, `markdown="1"` container or comment. A pipe table discards cells beyond its declared width and warns on each row that loses nonempty content.
+
+If two footnotes have the same label, mdhtml keeps the first definition and warns about the duplicate. Markdown definitions take precedence over definitions imported from raw HTML.
+
+Visible mistakes such as a rejected tag shown as text or an unmatched `***` produce no warning. Exporters report their own `warnings`, for example for an unresolvable reference in lenient mode or a malformed raw payload.
 
 
 ## Portable core

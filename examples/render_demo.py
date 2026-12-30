@@ -1,20 +1,25 @@
 "Build legal_demo.ipynb's siblings: source md, plus rendered md, html, docx, typst, and pdf."
 from pathlib import Path
 from fastcore.nbio import read_nb
-from mdhtml import md2gfm, mdhtml2html, mdhtml2pdf, mdhtml2typst, parse_md
-from mdhtml.mustache import MUSTACHE, mustache_code, mustache_text
+from letter import letter_pdf
+from mdhtml import mdhtml2gfm, mdhtml2html, parse_md
+from mdhtml.mustache import MUSTACHE, mustache_code, mustache_pill, mustache_text
 from mdhtml2docx import mdhtml2docx
 from mdhtml2docx.mdhtml2docx import mustache_fields
 
 d = Path(__file__).parent
 src = '\n\n'.join(c.source for c in read_nb(d/'legal_demo.ipynb').cells if c.cell_type in ('raw', 'markdown')) + '\n'
 (d/'legal_demo.md').write_text(src)
-(d/'legal_demo-render.md').write_text(md2gfm(src, number_headings='legal', templates=MUSTACHE, tmpl=mustache_code))
+doc = parse_md(src, templates=MUSTACHE)
+mdhtml2gfm(doc, dest=d/'legal_demo-render.md', number_headings='legal', tmpl=mustache_code)
+
 def _tok(n, h):
-    if n['action'] != 'value': return f'<code>{mustache_text(n)}</code>'
+    if n['form'] == 'row': return mustache_pill(n, h)
+    if n['action'] != 'value':
+        marker = f'<code>{mustache_text(n)}</code>'
+        return f'<div>{marker}</div>' if n['form'] == 'block' else marker
     return f'<input name="{n["name"]}" placeholder="{n["name"]}">'
 
-doc = parse_md(src, templates=MUSTACHE)
 mdhtml2html(doc, dest=d/'legal_demo.html', number_headings='legal', callbacks={'operation': _tok})
 mdhtml2docx(doc, d/'legal_demo.docx', tmpl=mustache_fields, number_headings='legal')
 
@@ -33,10 +38,5 @@ def _bound(node):
 mdhtml2docx(doc, d/'legal_demo-bound.docx', tmpl=_bound, number_headings='legal')
 
 
-def _tok_typst(node):
-    "PDF register: tokens render literally as monospace, ready for a later fill pass over the source"
-    return '#raw("' + mustache_text(node) + '")'
-
-sig = {'borderless table': 'stroke: none'}
-mdhtml2pdf(doc, d/'legal_demo.pdf', tmpl=_tok_typst, number_headings='legal', table_styles=sig)
-mdhtml2typst(doc, d/'legal_demo.typ', tmpl=_tok_typst, number_headings='legal', table_styles=sig)
+typ = letter_pdf(doc, d/'legal_demo.pdf')
+(d/'legal_demo.typ').write_text(typ)

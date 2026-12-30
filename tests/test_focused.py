@@ -37,10 +37,14 @@ def test_math_document():
     assert 'class="math' not in untouched and '\\(y\\)' in untouched and '\\[' in untouched
 
 
-def test_final_html5_parse_repairs_the_complete_callback_output():
-    def code(node, default_html): return "<div>replacement</div>"
-    html = md2mdhtml("Before `x` after.", callbacks={"code": code})
-    assert "<p>Before </p><div>replacement</div> after.<p></p>" in html
+def test_callback_markup_is_final():
+    src = "Before `x` after."
+    replacement = "<kbd id='x'>X</kbd>"
+    callbacks = dict(code=lambda node, default: replacement)
+    assert replacement in md2mdhtml(src, callbacks=callbacks)
+    assert replacement in mdhtml2html(parse_md(src), callbacks=callbacks, id_prefix='msg-')
+    note = '<p>Custom</p>\n'
+    assert note in md2mdhtml('See [^n].\n\n[^n]: Note', callbacks={'plain': lambda n, h: note})
 
 
 def test_long_nonascii_words_near_autolink_cap_do_not_error():
@@ -59,9 +63,12 @@ def test_bare_autolinks_in_brackets():
     # Bare URLs and emails stay text directly inside brackets that can become a link, image or span
     assert md2mdhtml("[http://x.org/a](http://x.org/a)") == f"<p>{link}</p>\n"
     assert md2mdhtml("[mail a@b.com or see www.x.org](/c)") == '<p><a href="/c">mail a@b.com or see www.x.org</a></p>\n'
-    assert md2mdhtml("![see http://x.org/a](i.png)") == '<p><img src="i.png" alt="see http://x.org/a"></p>\n'
+    assert_html(md2mdhtml("![see http://x.org/a](i.png)"), '<p><img src="i.png" alt="see http://x.org/a"></p>\n')
     assert md2mdhtml("[see http://x.org/a]{.c} [a@b.com]") == '<p><span class="c">see http://x.org/a</span> [a@b.com]</p>\n'
     assert [n["type"] for n in inlines("[http://x.org/a](/c) http://x.org/a")] == ["link", "text", "text", "autolink"]
+    html = md2mdhtml('[<a href="/x">go</a>]{.accent} [see [^n]]{.hint} [<https://x.org>](/outer)\n\n[^n]: note')
+    assert '<span class="accent"><a href="/x">go</a></span>' in html and '<span class="hint">see <sup' in html
+    assert '[<a href="https://x.org">https://x.org</a>](/outer)' in html
 
 def test_attr_gate_requires_marker():
     # Pandoc-style marker-first bodies attach
@@ -110,6 +117,27 @@ def test_table_ial_line_attaches():
     assert html.startswith('<table class="c">') and '<p>next</p>' in html
 
 
+def test_list_table():
+    src = r'''::: list-table {.sig custom-style="Borderless Table"}
+* - {: colspan=2} **Agreement**
+
+* - {: rowspan=2} Company
+
+    Signatories:
+
+    - Director
+    - Witness
+  - Signature
+* - Date
+:::'''
+    assert_html(md2mdhtml(src), r'''<table class="sig" custom-style="Borderless Table"><tbody>
+<tr><td colspan="2"><strong>Agreement</strong></td></tr>
+<tr><td rowspan="2">Company<p>Signatories:</p><ul><li>Director</li><li>Witness</li></ul></td><td>Signature</td></tr>
+<tr><td>Date</td></tr></tbody></table>''')
+    assert_html(md2mdhtml('::: list-table\n* - Keep\n* Not a row\n:::'),
+        '<div class="list-table"><ul><li><ul><li>Keep</li></ul></li><li>Not a row</li></ul></div>')
+
+
 def test_table_dash_widths():
     for sep, widths in (("|---|---------|", "3fr 9fr"), (" :--- | ---------: ", "3fr 9fr"), ("|:-:|---|", "1fr 3fr")):
         src = f"| A | B |\n{sep}\n| x | [link](https://example.com) |\n"
@@ -153,9 +181,9 @@ def test_ref_syntax():
     html = md2mdhtml('per [Clause @sec-pay].')
     assert '<a href="#sec-pay" data-ref="">Clause</a>' in html
     html = md2mdhtml('the terms in [@sec-a; @sec-b; @sec-c] survive')
-    assert ('<span data-refs=""><a href="#sec-a" data-ref=""></a>'
+    assert_html(html, '<p>the terms in <span data-refs=""><a href="#sec-a" data-ref=""></a>'
         '<a href="#sec-b" data-ref=""></a>'
-        '<a href="#sec-c" data-ref=""></a></span>') in html
+        '<a href="#sec-c" data-ref=""></a></span> survive</p>')
     html = md2mdhtml('see [-@sec-pay]{ref=page}')
     assert '<a href="#sec-pay" data-ref="bare page"></a>' in html
     for src in ('see [@sec-pay] here', 'per [Clause @sec-pay].', 'as [see @sec-pay, p. 3] shows'):
@@ -171,6 +199,7 @@ def test_ref_non_matches():
 def test_para_attrs_ial_only():
     assert md2mdhtml('text {.x}') == '<p>text {.x}</p>\n'            # same-line para attrs are gone
     assert_html(md2mdhtml('text\n{: .x}\nnext'), '<p class="x">text</p><p>next</p>')
+    assert 'Hello world' in md2mdhtml('text\n{: .lead} Hello world {.x}')
     assert md2mdhtml('{: .x}\ntext') == '<p class="x">text</p>\n'    # glued IAL above binds
     html = md2mdhtml('text\n\n{: .x}')                               # isolated IAL is literal
     assert '<p>{: .x}</p>' in html and 'class' not in html
@@ -194,13 +223,15 @@ def test_inline_notes():
     assert 'class="footnote-ref"' in html and '<em>note</em>' in html and 'class="footnotes"' in html
     html = md2mdhtml('A.^[one] B.[^x]\n\n[^x]: two')
     assert html.count('<li id=') == 2
+    html = md2mdhtml('[See [^x]](/one) [Read ^[note]](/two)\n\n[^x]: text')
+    assert html.count('class="footnote-ref"') == 2 and '](/one)' in html and '](/two)' in html
     assert 'id=' not in md2mdhtml('# Hello')
 
 def test_implicit_figures_are_opt_in():
     src = '![A cap](i.png){#fig-x .wide}'
     assert_html(md2mdhtml(src), '<p><img src="i.png" alt="A cap" id="fig-x" class="wide"></p>')
     html = md2mdhtml(src, implicit_figures=True)
-    assert '<figure id="fig-x" class="wide">' in html and ' alt="A cap">' in html and '<figcaption>A cap</figcaption>' in html
+    assert_html(html, '<figure id="fig-x" class="wide"><img src="i.png" alt="A cap"><figcaption>A cap</figcaption></figure>')
     assert '<p>text <img' in md2mdhtml('text ![A cap](i.png)')   # not alone: no figure
     assert blocks(src)[0]["type"] == "paragraph"
 
@@ -224,7 +255,7 @@ def test_lone_images_and_formulas_are_blocks():
     # Beside a list marker or footnote label, they are the item's text
     src = '- ![a](a.pdf)\n  more\n- $$x$$\n\n<div>q</div>\n\n1. ![b](b.pdf)\n\n2. t[^n]\n\n[^n]: ![c](c.pdf)\n'
     html = mdhtml2html(parse_md(src), callbacks={'image': image, 'image_block': lambda node, html: '<details></details>'})
-    assert '<li><a href="a.pdf">a</a> more</li>' in html and '<li>$$x$$</li>' in html and '<details>' not in html
+    assert '<li><a href="a.pdf">a</a>\nmore</li>' in html and '<li>$$x$$</li>' in html and '<details>' not in html
 
     source = '1. $$x$$\n2. $$\n   y\n   $$\n\n$$a$$ and $$b$$\n\n$$c$$'
     assert_html(md2mdhtml(source, math='dollars'), '<ol><li>$$x$$</li><li><div class="math display">y</div></li></ol>'

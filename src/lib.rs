@@ -6,7 +6,8 @@ mod block;
 pub mod chunk;
 pub mod diagnostic;
 mod entity;
-#[cfg(feature = "dom")] pub mod export_html;
+pub mod export_html;
+pub mod fill;
 pub mod frontmatter;
 mod highlight;
 #[cfg(feature = "dom")] pub mod import;
@@ -36,7 +37,7 @@ pub use entity::decode_entities;
 #[cfg(feature = "dom")] pub use fast5ever;
 pub use highlight::highlight_md;
 pub use inline::{InlineData, InlineNode};
-pub use inline_spans::{SourceNode, source_nodes};
+pub use inline_spans::{SourceNode, TemplateSpan, source_nodes, template_tokens};
 pub use render::{CODE_BLOCK_CLOSE, code_block_open, plain, render_block, render_inlines};
 pub use template::{TemplateToken, TokenKind};
 pub use wikitext::{parse as parse_wikitext, wiki2gfm, wiki2mdhtml};
@@ -121,8 +122,8 @@ pub fn block_spans(src: &str, options: &Options) -> Vec<BlockSpan> { block::pars
 /// Serialize a parsed [`Document`] to its MDHTML fragment.
 pub fn render(doc: &Document) -> String { render::render_document(doc) }
 
-/// Parse Markdown and serialize directly to an MDHTML fragment without collecting diagnostics.
-pub fn md2mdhtml(src: &str, options: &Options) -> String { render(&block::parse_document_without_diagnostics(src, options)) }
+/// Parse Markdown and serialize directly to an MDHTML fragment without returning diagnostics.
+pub fn md2mdhtml(src: &str, options: &Options) -> String { render(&parse(src, options)) }
 
 /// Resolve references in symbolic MDHTML and write GitHub Markdown.
 #[cfg(feature = "dom")]

@@ -14,7 +14,7 @@
 //! else renders plain.
 
 use crate::Options;
-use crate::block::{BlockData, SpanMode, SyntaxScope, TraceLevel, comment_end, parse_source};
+use crate::block::{BlockData, HtmlPart, SpanMode, SyntaxScope, TraceLevel, parse_source, scan_raw_html};
 use crate::inline::{InlineContext, InlineData, inline_nodes};
 use crate::inline_spans::{LineMap, UnitMap};
 use std::ops::Range;
@@ -51,17 +51,7 @@ pub fn highlight_md(src: &str, prefix: &str) -> String {
         for (s, e) in punct_runs(&map.lines[i][..n]) { spans.push((map.starts[i] + s, map.starts[i] + e, PUNCT)); }
     }
     let ctx = InlineContext::new(&options, &parsed.link_defs, &parsed.footnote_defs);
-    for unit in map.units(&parsed.trace) { scan_unit(&src, &unit, &ctx, &mut spans); }
-    for (s, e) in map.html_ranges(&parsed.trace) {
-        let slice = &src[s..e];
-        let mut at = 0;
-        while let Some(c) = slice[at..].find("<!--") {
-            let cs = at + c;
-            let ce = comment_end(&slice[cs..]).map_or(slice.len(), |n| cs + n);
-            spans.push((s + cs, s + ce, COMMENT));
-            at = ce;
-        }
-    }
+    for (unit, html) in map.units(&parsed.trace) { scan_unit(&src, &unit, html, &ctx, &mut spans); }
     for span in &parsed.trace.spans {
         match span.data {
             BlockData::Heading { .. } | BlockData::PanelTitle { .. } => {
@@ -91,12 +81,18 @@ fn punct_runs(prefix: &str) -> Vec<(usize, usize)> {
 }
 
 /// Scan one inline unit - `segments` joined with `\n`, exactly the text the parser parsed - and map each node back to source coordinates, splitting those that cross a segment boundary so syntax bytes stay outside.
-fn scan_unit(src: &str, segments: &[(usize, usize)], ctx: &InlineContext<'_>, spans: &mut Vec<(usize, usize, &'static str)>) {
+fn scan_unit(src: &str, segments: &[(usize, usize)], html: bool, ctx: &InlineContext<'_>, spans: &mut Vec<(usize, usize, &'static str)>) {
     use InlineData as D;
     if segments.is_empty() { return; }
     let (text, umap) = UnitMap::new(src, segments);
     let mut style = |range: Range<usize>, scope| spans.extend(umap.split_range(range.start, range.end).map(|range| (range.start, range.end, scope)));
-    for node in inline_nodes(&text, ctx) {
+    if html {
+        scan_raw_html(&text, &[], |range, part| {
+            if matches!(part, HtmlPart::Comment { .. }) { style(range, COMMENT); }
+        });
+        return;
+    }
+    for (node, _) in inline_nodes(&text, ctx) {
         match &node.data {
             D::Emph => style(node.range, EM),
             D::Strong => style(node.range, BOLD),

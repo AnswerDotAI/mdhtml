@@ -1,4 +1,5 @@
-#[cfg(feature = "dom")] use mdhtml::export_html::{HlMode, HtmlExportOptions, export_document, export_html};
+#[cfg(feature = "dom")] use mdhtml::export_html::export_html;
+use mdhtml::export_html::{HlMode, HtmlExportOptions, export_document};
 #[cfg(feature = "dom")] use mdhtml::import::from_mdhtml;
 use mdhtml::write_md::{GfmOptions, export_gfm};
 use mdhtml::{BlockData, Fence, Options, parse, render};
@@ -51,11 +52,31 @@ fn table_dash_widths() {
     assert!(html.contains(r#"colwidths="3fr 9fr""#));
 }
 
-#[cfg(feature = "dom")]
+#[test]
+fn pipe_spans_follow_the_separator_grid() {
+    let source = "| {: colspan=2} Names | Title |
+|---|---:|---|
+| Team || Sam |
+|^|^| Jo |
+|^|^| Max |
+| A || Last |
+|^| | ^ |
+| {: colspan=3} Heading |";
+    let doc = parse(source, &Options::default());
+    let prose = mdhtml::inlines(source, &Options::default()).into_iter().map(|node| &source[node.range]).collect::<Vec<_>>();
+    assert_eq!(prose, ["Names", "Title", "Team", "Sam", "Jo", "Max", "A", "Last", "^", "^", "Heading"]);
+    let html = render(&doc);
+    assert!(html.contains(r#"<th colspan="2">Names</th><th>Title</th>"#), "{html}");
+    assert!(html.contains(r#"<td colspan="2" rowspan="3">Team</td><td>Sam</td>"#));
+    assert!(html.contains("<tr><td>Jo</td></tr>") && html.contains(r#"<td colspan="3">Heading</td>"#));
+    assert!(html.contains(r#"<td>^</td><td align="right"></td><td>^</td>"#));
+    let gfm = mdhtml::render_gfm(&doc);
+    assert!(gfm.contains("<td>\n\nLast") && gfm.contains(r#"rowspan="3""#));
+}
 #[test]
 fn html_export_highlights_markdown_without_a_python_highlighter() {
-    let code = render(&parse("```python\nx = 1\n```\n\n```md\n# Title\n```", &Options::default()));
-    let (html, warnings) = export_html(&code, &HtmlExportOptions { hl: Some(HlMode::Spans), ..Default::default() }).unwrap();
+    let doc = parse("```python\nx = 1\n```\n\n```md\n# Title\n```", &Options::default());
+    let (html, warnings) = export_document(&doc, &HtmlExportOptions { hl: Some(HlMode::Spans), ..Default::default() }).unwrap();
     assert!(html.contains("<code class=\"language-python\">x = 1\n</code>") && html.contains("hl-markup-heading"));
     assert_eq!(warnings.len(), 1);
 }
@@ -67,6 +88,14 @@ fn diagnostics_are_structured_in_rust() {
     assert_eq!(diagnostic.code, "unclosed");
     assert_eq!(diagnostic.line, Some(1));
     assert_eq!(diagnostic.to_string(), "line 1: unclosed fenced div (expected ':::')");
+
+    let table = parse("| Title |\n| --- |\n| A | |\n| A | B |\n", &Options::default());
+    assert_eq!(table.diagnostics.len(), 1);
+    assert_eq!(table.diagnostics[0].line, Some(4));
+
+    let notes = parse("See[^n]\n\n[^n]: First\n\n    [^n]: Second\n\n[^n]: Third ^[ghost]", &Options::default());
+    assert!(render(&notes).contains("First") && notes.footnotes.len() == 1);
+    assert!(notes.diagnostics.iter().any(|d| d.code == "duplicate-footnote"));
 }
 
 #[test]
@@ -124,18 +153,16 @@ fn borrowed_block_matches_standalone_document() {
 
 #[test]
 fn selectable_blocks_keep_their_source_and_share_footnotes() {
-    let open = "<div markdown=\"1\">\r\n";
-    let data = "Café results[^data].\r\n";
+    let container = "<div markdown=\"1\" title=\"A &amp; B\">\r\nCafé results[^data].\r\n</div>\r\n";
     let replication = "A replication[^rep] used the same data[^data].\r\n";
-    let close = "</div>\r\n";
-    let source = format!("{open}{data}\r\n{replication}{close}\r\n[^rep]: Independent run.\r\n[^data]: Survey records.");
+    let source = format!("{container}\r\n{replication}\r\n[^rep]: Independent run.\r\n[^data]: Survey records.");
     let (doc, sources) = mdhtml::parse_spanned(&source, &Options::default());
-    assert_eq!(sources, [open, data, replication, close]);
+    assert_eq!(sources, [container, replication]);
 
     let (parts, endnotes) = mdhtml::render::encode_document_parts_with(&doc, &|_, _| Ok(None), true).unwrap();
     assert_eq!(parts.len(), sources.len());
-    assert!(parts[1].contains(">1</a>"));
-    assert!(parts[2].split_once(">2</a>").unwrap().1.contains(">1</a>"));
+    assert!(parts[0].starts_with("<div title=\"A &amp; B\">\n<p>Café") && parts[0].contains(">1</a>") && parts[0].ends_with("</div>\n"));
+    assert!(parts[1].split_once(">2</a>").unwrap().1.contains(">1</a>"));
     assert!(endnotes.split_once("Survey records.").unwrap().1.contains("Independent run."));
     assert!(endnotes.contains("href=\"#fnref-data-2\""));
     assert_eq!(parts.concat() + &endnotes, render(&doc));
@@ -280,6 +307,15 @@ fn raw_html_sanitizes_bypasses_and_preserves_trusted_mdhtml() {
             let (exported, _) = export_html(&render(&mdhtml::import::parse_md(src, &options)), &HtmlExportOptions::default()).unwrap();
             check_dom(src, &exported);
         }
+        let first = r#"<section class="footnotes"><ol><li id="fn-n">First</li></ol></section>"#;
+        let both = format!("{first}\n\n> {}", first.replace("First", "Second"));
+        assert!(render(&mdhtml::import::parse_md(&both, &options)).contains("First"));
+        let mixed = "first\nsecond[^n]\n\n> <div><b>Quoted</b></div>\n\n[^n]: <div><b>Note</b></div>\n\n<section class=\"footnotes\"><ol><li id=\"fn-n\">Duplicate</li></ol></section>";
+        let doc = mdhtml::import::parse_md(mixed, &options);
+        assert_eq!(doc.footnotes.len(), 1);
+        assert!(doc.diagnostics.iter().any(|d| d.code == "duplicate-footnote"));
+        let html = render(&doc);
+        assert!(html.contains("first\nsecond") && html.contains("<strong>Quoted</strong>") && html.contains("<strong>Note</strong>"), "{html}");
         let raw_md = "```{=html}\n<video src=\"x.mp4\"></video><iframe src=\"y\"></iframe>\n```\n";
         let (exported, _) = export_html(&render(&mdhtml::import::parse_md(raw_md, &options)), &HtmlExportOptions::default()).unwrap();
         assert!(exported.contains("<video src=\"x.mp4\"></video>") && exported.contains("<iframe src=\"y\"></iframe>"), "{exported}");
@@ -320,8 +356,8 @@ fn table_columns_frontmatter_deflist_and_fence_spans() {
     #[cfg(feature = "dom")]
     {
         let table = from_mdhtml(r#"<table><tr><td colspan="1000000000" rowspan="2">a</td></tr><tr><td>b</td></tr></table>"#);
-        let mdhtml::Block::Table { aligns, head, rows, foot, .. } = &table.blocks[0] else { panic!("expected table") };
-        assert_eq!(mdhtml::ast::table_columns(aligns, head, rows, foot), 1_000_000_001);
+        let mdhtml::Block::Table { head, rows, foot, .. } = &table.blocks[0] else { panic!("expected table") };
+        assert_eq!(mdhtml::ast::table_columns(head, rows, foot), 1_000_000_001);
     }
 
     assert_eq!(mdhtml::frontmatter::split("---\rtitle: CR\r---\rbody"), ("title: CR\r", "body"));
@@ -374,11 +410,20 @@ fn def_markers_container_blanks_and_gfm_spacing() {
     }
 }
 
-#[cfg(feature = "dom")]
 #[test]
-fn imported_html_references_resolve_at_export() {
-    let src = "<img src=\"a.pdf\"> <a data-ref href=\"#sec-x\"></a>\n\n## H {#sec-x}\n";
-    let doc = mdhtml::import::parse_md(src, &Default::default());
+fn markdown_html_keeps_inline_structure_without_dom() {
+    let src = r##"See <kbd title="a > b &amp; c"><i>**key**</i></kbd>, <a href="/go">https://fast.ai [inner](/nested)</a> and <a data-ref href="#sec-x"></a>.
+
+## H {#sec-x}
+
+<a href="/docs"><template><template>[@missing]</template>^[inert]</template>**Docs**</a>
+Before <b>open
+
+After"##;
+    let doc = parse(src, &Options::default());
     let (html, _) = export_document(&doc, &HtmlExportOptions::default()).unwrap();
-    assert!(html.contains("Section 1") && !html.contains("data-ref"), "{html}");
+    assert!(html.contains("<kbd title=\"a &gt; b &amp; c\"><em><strong>key</strong></em></kbd>"), "{html}");
+    assert!(html.contains("<a href=\"/go\">https://fast.ai [inner](/nested)</a>") && html.contains("Section 1") && !html.contains("data-ref"), "{html}");
+    assert!(html.contains("<strong>open</strong></p>\n<p>After</p>"), "{html}");
+    assert!(html.contains("<template>[@missing]</template>") && html.contains("<strong>Docs</strong></a>") && doc.footnotes.is_empty(), "{html}");
 }

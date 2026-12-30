@@ -44,6 +44,9 @@ Signed {{when}}.
 def test_list_and_tree_rules():
     lst = "{{#xs}}\n- Item {{.}}\n{{/xs}}\n"
     assert fill_md(lst, dict(xs=["a", "b"])) == "- Item a\n- Item b\n"
+    assert fill_md(lst + "\nDone", dict(xs=[])) == "\nDone"
+    partial = fill_md(lst, dict(xs=[None]), strict=False)
+    assert partial == "- Item {{.}}\n" and "fields not in values" in partial.warnings[0]
     cross = "One {{#a}}two.\n\nThree {{/a}} four.\n"
     part = fill_md(cross, dict(a=True), strict=False)
     assert part == cross and any("tree" in w for w in part.warnings)             # tree-crossing defers with warning
@@ -57,6 +60,27 @@ def test_list_and_tree_rules():
     with pytest.raises(ValueError): fill_md('Bad {{!note}}.', {})
 
 
+def test_source_scopes():
+    src = "[^n]: {{name}}\n\n{{#ok}}yes{{/ok}}\n\nSee [^n]."
+    assert fill_md(src, dict(name='Zoë', ok=True)) == "[^n]: Zoë\n\nyes\n\nSee [^n]."
+    html = '> <div>{{#ok}}\n> <span\n> title="a > {{x}}">{{y}}</span>\n> {{/ok}}</div>'
+    assert fill_md(html, dict(ok=True, y='Hello')) == '> <div>\n> <span\n> title="a > {{x}}">Hello</span>\n> </div>'
+    for src in ('**{{#ok}}A** and **B{{/ok}}**', 'A <strong>{{#ok}}B</strong> C{{/ok}} D'):
+        with pytest.raises(ValueError, match='tree'): fill_md(src, dict(ok=False))
+
+
+def test_explicit_blocks_and_rows():
+    from mdhtml import TemplateDelimiter
+    delimiters = [TemplateDelimiter('block', '[[', ']]', form='block', sigils=('#', '^', '/')), *MUSTACHE]
+    src = "::: note\nÉchéance\n> [[price]]\n:::\n\n{{#html}}\n| Cost |\n|---|\n[[#fees]]\n| {{.}} |\n[[/fees]]\n{{/html}}\n"
+    price, outer, start, amount, end, close = tokens(src, delimiters)
+    assert src[price['start']:price['end']] == '[[price]]' and src[slice(*price['extent'])] == '> [[price]]\n'
+    assert start['form'] == end['form'] == 'row' and start['group'] == end['group'] != amount['group']
+    assert outer['group'] == close['group'] != start['group']
+    out = fill_md(src, dict(price=50, html=True, fees=[4, 3]), templates=delimiters, filled=lambda name,n: f'€{n:.2f}')
+    assert '> €50.00\n' in out and out.endswith('| €4.00 |\n| €3.00 |\n')
+
+
 def test_block_token_source_and_warnings():
     assert tokens("{{/early}}\n")[0]["source"].strip() == "{{/early}}"
     orphan = fill_md("Café\n\n{{/early}}\n", {}, strict=False)
@@ -68,7 +92,7 @@ def test_block_token_source_and_warnings():
 
 def test_substitution_recursion():
     assert fill_md("{{a}}\n", dict(a="See {{b}}.", b="9")) == "See 9.\n"       # values are re-rendered
-    assert fill_md("{{a}}\r\n", dict(a="See {{b}}.\r\nNext.", b="9")) == "See 9.\r\nNext.\n"
+    assert fill_md("{{a}}\r\n", dict(a="See {{b}}.\r\nNext.", b="9")) == "See 9.\r\nNext.\r\n"
     with pytest.raises(ValueError, match="loop"): fill_md("{{loop}}\n", dict(loop="{{loop}}"))
     part = fill_md("{{a}}\n", dict(a="{{#x}} only open"), strict=False)
     assert "{{#x}}" in part                                                      # unbalanced marker stays local, deferred
@@ -98,7 +122,7 @@ def test_instantiate():
     assert "```{python}" in injected and "'boom'" in injected  # substituted code never executes, fence stays inert
     rich = instantiate("```{python}\nclass T:\n    def _repr_markdown_(self): return '**rich**'\nT()\n```", {})
     assert rich.strip() == '**rich**'
-    assert instantiate("```{python}\n'shown';\n```", {}).strip() == ''
+    assert instantiate("\nBefore\n\n```{python}\n'shown';\n```\n\nAfter", {}) == "\nBefore\n\n\nAfter"
 
 
 def test_fill_cli(tmp_path):
@@ -129,10 +153,13 @@ def test_instantiate_nb():
 
     stale = Message("'lawyer scratch'")
     stale.output = [dict(output_type='stream', name='stdout', text='stale output\n')]
+    prompt = Message('Question?', msg_type='prompt', output='Saved reply')
     res = instantiate_nb(dlg([Message('---\nformdata:\n  who: Alice\n---', msg_type=sraw),
-        Message('Hi {{who}}:', msg_type=snote), stale, Message('#| eval: true\n"fresh"')]))
+        Message('Hi {{who}}:', msg_type=snote), stale, prompt, Message('#| eval: true\n"fresh"')]))
     assert 'Hi Alice:' in res and 'fresh' in res
     assert 'stale output' not in res and 'lawyer scratch' not in res
+    assert 'Question?' in res and 'Saved reply' not in res
+    assert stale.output and prompt.ai_res == 'Saved reply'
     hidden = Message('hidden', msg_type=snote)
     hidden.pinned = True
     note = Message('kept', msg_type=snote)

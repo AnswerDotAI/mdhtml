@@ -61,3 +61,25 @@ def test_bibliography_pdf(tmp_path):
     dest = tmp_path/'paper.pdf'
     mdhtml2pdf(parse_md(PAPER), dest)
     assert dest.read_bytes().startswith(b'%PDF-')
+
+
+def test_bibtex_import(tmp_path):
+    from mdhtml.bibtex import bibtex2md
+    bib = tmp_path/'sources.bib'
+    bib.write_text(r'''@misc{paper_1, title={A study}, author={Ann Li and Joe Wu}, date={2023-07-05}}
+@misc{book, title={The book}, author={A Smith and B Lee and C Garcia}, year={in press}}''')
+    md = '''@Paper_1 report this (@Book). See [also @book, p. 2] and [aka @paper_1, with [video](https://example.org)].
+
+`@book` [@book](https://example.org/@book) @other
+
+```python
+@book
+```'''
+    converted = bibtex2md(md, bib)
+    assert converted.startswith('[@paper_1]{ref=text} report this [@book]. See [also @book, p. 2]')
+    assert md[md.index('`@book`'):] in converted
+    html = mdhtml2html(parse_md(converted))
+    assert 'Li and Wu' in html and '2023' in html and 'Smith et al., in press' in html
+    assert 'href="https://example.org">video</a>' in html and 'A study' in html
+    bib.write_text(bib.read_text() + '@misc{book:2024, title={Another book}}')
+    with pytest.raises(ValueError, match='book:2024'): bibtex2md('@book:2024', bib)

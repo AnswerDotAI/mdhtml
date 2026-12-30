@@ -1,48 +1,97 @@
-//! The browser's calls into `mdhtml`, through the plain C ABI, which `mdhtml.js` wraps. Strings cross as UTF-8 in the module's memory: JavaScript writes its argument into a buffer from `alloc`, and reads each result from the pointer and length it gets back, then frees it.
+//! The JS host keeps structured input values for one synchronous call. Only text crosses linear memory.
 
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
-use mdhtml::{Options, TemplateDelimiter, check_templates, md2mdhtml as render_md};
+use mdhtml::fill::{FillValue, fill_md};
+use mdhtml::{Options, TemplateDelimiter, check_templates, parse, render};
 use std::ptr::slice_from_raw_parts_mut;
 
-/// A buffer of `len` bytes for JavaScript to write into.
+/// A slot in the current call's JS values array. Slot zero holds the options and data.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+struct Value(i32);
+
+#[link(wasm_import_module = "env")]
+unsafe extern "C" {
+    fn member(obj: Value, key: *const u8, len: usize) -> i32;
+    fn array_len(obj: Value) -> i32;
+    fn item(obj: Value, i: i32) -> Value;
+    fn is_null(obj: Value) -> bool;
+    fn truthy(obj: Value) -> bool;
+    fn string(obj: Value, field: *const u8, len: usize) -> u64;
+    fn emit(ptr: *const u8, len: usize);
+}
+
+impl FillValue for Value {
+    type Error = String;
+    fn get(&self, key: &str) -> Result<Option<Self>, String> {
+        let index = unsafe { member(*self, key.as_ptr(), key.len()) };
+        Ok((index >= 0).then_some(Value(index)))
+    }
+    fn is_null(&self) -> bool { unsafe { is_null(*self) } }
+    fn is_truthy(&self) -> Result<bool, String> { Ok(unsafe { truthy(*self) }) }
+    fn items(&self) -> Option<impl Iterator<Item = Self>> {
+        let len = unsafe { array_len(*self) };
+        (len >= 0).then(|| (0..len).map(|i| unsafe { item(*self, i) }))
+    }
+    fn error(message: String) -> String { message }
+}
+
+impl Value {
+    fn text(self, field: &str) -> Result<String, String> {
+        let buffer = unsafe { string(self, field.as_ptr(), field.len()) };
+        if buffer == 0 { return Err(String::new()); } // JavaScript rethrows the callback exception.
+        Ok(unsafe { take((buffer >> 32) as *mut u8, buffer as usize) })
+    }
+    fn option(self, key: &str, default: &str) -> Result<String, String> { self.get(key)?.map_or_else(|| Ok(default.into()), |v| v.text("")) }
+    fn array<T>(self, key: &str, f: impl Fn(Value) -> Result<T, String>) -> Result<Vec<T>, String> {
+        let Some(v) = self.get(key)? else { return Ok(Vec::new()); };
+        v.items().ok_or_else(|| format!("{key} must be an array"))?.map(f).collect()
+    }
+    fn delimiter(self) -> Result<TemplateDelimiter, String> {
+        let parts = |key| self.array(key, |v| v.text(""));
+        TemplateDelimiter::new(
+            &self.option("syntax", "")?, &self.option("open", "")?, &self.option("close", "")?, &self.option("form", "auto")?, &parts("balance")?,
+            &parts("sigils")?)
+    }
+}
+
+fn send(text: &str) { unsafe { emit(text.as_ptr(), text.len()); } }
+
+fn process(src: &str, args: Value) -> Result<String, String> {
+    let templates = args.array("templates", Value::delimiter)?;
+    check_templates(&templates)?;
+    let options = Options { math: args.option("math", "brackets")?.parse()?, templates, ..Options::default() };
+    if let Some(data) = args.get("data")? {
+        let filled = fill_md(src, data, &options, |name, value| value.text(name))?;
+        for warning in filled.warnings { send(&warning); }
+        return Ok(filled.text);
+    }
+    let document = parse(src, &options);
+    for diagnostic in &document.diagnostics { send(&diagnostic.to_string()); }
+    Ok(render(&document))
+}
+
+/// Allocate a UTF-8 buffer for JavaScript.
 #[unsafe(no_mangle)]
 pub extern "C" fn alloc(len: usize) -> *mut u8 { Box::into_raw(vec![0u8; len].into_boxed_slice()).cast() }
 
-/// Free a result.
-///
-/// # Safety
-/// `ptr` and `len` must be a result's pointer and length, not yet freed.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn free(ptr: *mut u8, len: usize) { drop(unsafe { Box::from_raw(slice_from_raw_parts_mut(ptr, len)) }) }
-
-/// Take back a buffer that JavaScript filled with UTF-8.
 unsafe fn take(ptr: *mut u8, len: usize) -> String { unsafe { String::from_utf8_unchecked(Box::from_raw(slice_from_raw_parts_mut(ptr, len)).into_vec()) } }
 
-/// One template delimiter, from the six strings that `delimiterFields` in `mdhtml.js` makes. `balance` and `sigils` separate their parts with U+001F.
-fn delimiter([syntax, open, close, form, balance, sigils]: &[&str; 6]) -> Result<TemplateDelimiter, String> {
-    TemplateDelimiter::new(syntax, open, close, form, &parts(balance), &parts(sigils))
-}
+/// # Safety
+/// Takes ownership of a UTF-8 buffer from `alloc`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn can_mark_inline(ptr: *mut u8, len: usize) -> bool { mdhtml::fill::can_mark_inline(&unsafe { take(ptr, len) }) }
 
-fn parts(list: &str) -> Vec<&str> { if list.is_empty() { Vec::new() } else { list.split('\u{1f}').collect() } }
-
-/// The options that `math` and `templates` name, or why they don't make any.
-fn options(math: &str, templates: &str) -> Result<Options, String> {
-    let fields: Vec<&str> = templates.split('\0').collect();
-    let templates = fields.as_chunks().0.iter().map(delimiter).collect::<Result<Vec<_>, _>>()?;
-    check_templates(&templates)?;
-    Ok(Options { math: math.parse()?, templates, ..Options::default() })
-}
-
-/// Render Markdown to an MDHTML fragment. `math` is a mode's name, as in Python. `templates` holds each delimiter's fields, all separated by NULs. Returns the result's pointer in the high 32 bits and its length in the low 31 bits. Bit 31 is set when the result is an error message instead.
+/// Emit warnings followed by the result or error message. Returns true on error.
 ///
 /// # Safety
-/// `ptr` and `len`, `mptr` and `mlen`, and `tptr` and `tlen` must each be a buffer from `alloc` holding UTF-8, which this takes and frees.
+/// The source and all strings supplied by the host must use fresh UTF-8 buffers from `alloc`. The host reads emitted strings synchronously.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn md2mdhtml(ptr: *mut u8, len: usize, mptr: *mut u8, mlen: usize, tptr: *mut u8, tlen: usize) -> u64 {
-    let (src, math, templates) = unsafe { (take(ptr, len), take(mptr, mlen), take(tptr, tlen)) };
-    let (text, failed) = match options(&math, &templates) { Ok(options) => (render_md(&src, &options), false), Err(error) => (error, true) };
-    let text = text.into_bytes().into_boxed_slice();
-    let len = text.len() as u64;
-    ((Box::into_raw(text).cast::<u8>() as u64) << 32) | (u64::from(failed) << 31) | len
+pub unsafe extern "C" fn run(ptr: *mut u8, len: usize) -> bool {
+    let src = unsafe { take(ptr, len) };
+    let result = process(&src, Value(0));
+    let text = match &result { Ok(s) | Err(s) => s };
+    send(text);
+    result.is_err()
 }

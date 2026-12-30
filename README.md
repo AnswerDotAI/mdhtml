@@ -2,9 +2,9 @@
 
 `mdhtml` is a Rust markup parser with a Python API and document-conversion tools. It parses `md`, this project's Markdown dialect, into a semantic Document shared by importers and exporters. MDHTML is its browser-readable HTML encoding. The Rust crate provides the typed model, bounded scanners, diagnostics, numbering, reference analysis and serializers.
 
-The Python package is `mdhtml` on PyPI. The Rust package is `mdhtml-crate` on crates.io, where the name `mdhtml` belongs to an unrelated crate. Add `mdhtml-crate = "0.2"` as the Rust dependency. Its library name is `mdhtml`, used in code as `use mdhtml::`.
+The Python package is `mdhtml` on PyPI. The Rust package is `mdhtml-crate` on crates.io, where the name `mdhtml` belongs to an unrelated crate. Add `mdhtml-crate = "0.3"` as the Rust dependency. Its library name is `mdhtml`, used in code as `use mdhtml::`.
 
-The default Rust `dom` feature enables fast5ever-backed HTML import and finished-HTML processing. Use `mdhtml-crate = { version = "0.2", default-features = false }` for direct md/wikitext parsing, source inspection, reference baking and GFM and MDHTML output without fast5ever. Embedded HTML stays opaque on that direct path.
+For Markdown or wikitext without fast5ever, use `mdhtml-crate = { version = "0.3", default-features = false }`. Call `parse` for Markdown and pass the resulting `Document` to `export_html::export_document` for finished HTML. Source inspection, reference baking, GFM and MDHTML output also work without fast5ever. Keep the default `dom` feature to import HTML, including raw HTML blocks in Markdown.
 
 The parser preserves document structure and attributes in a tree. It does not preserve the original source text for round-tripping. The `md` dialect draws on CommonMark and GFM. Where extensions disagree, it generally follows Pandoc. The exceptions are explained below. [docs/DIALECT.md](docs/DIALECT.md) specifies the authoring rules, output format, and converter requirements. We use *Markdown* for the general family of formats, and specific names (`md`, CommonMark, GFM) for particular dialects; familiar parameter and attribute names such as `markdown=` remain unchanged.
 
@@ -16,12 +16,12 @@ The dialect deviates from CommonMark for three reasons:
 
 - **Text should render the way it reads.** CommonMark lazy continuation includes an unprefixed line in the preceding quote or list. Setext syntax turns a paragraph followed by `---` into a heading. Two invisible trailing spaces produce a hard break, although editors often strip them. The `md` dialect omits all three rules. Use `\` at line end for a hard break.
 - **Pasting must be safe.** Raw HTML is limited to elements that `md` can emit, conventional phrasing tags, and custom elements. Other tags render as literal text, including well-formed `<style>` and `<script>` tags. CSS affects the whole document. A pasted style rule could otherwise restyle the application displaying the `md`. Scripts could execute in that application. Use an explicit `{=html}` fence when you intend to include unrestricted HTML.
-- **Rarely used syntax has a maintenance cost.** HTML error recovery can consume text after malformed markup. A bogus comment can consume text up to the next `>`, and an unclosed `<!--` can consume the rest of the document. Here, malformed input remains visible as literal text or receives a closing delimiter and a warning. The dialect also omits setext headings, abbreviation and attribute-list definitions, and grid tables. Use the supported alternatives: `:::` divs, ATX headings, raw `<abbr>`, and HTML tables.
+- **Rarely used syntax has a maintenance cost.** HTML error recovery can consume text after malformed markup. A bogus comment can consume text up to the next `>`, and an unclosed `<!--` can consume the rest of the document. Here, invalid openers appear as text. Unclosed inline tags end with the paragraph, and unclosed comments get a closing delimiter and a warning. The dialect also omits setext headings, abbreviation and attribute-list definitions, and grid tables. Use ATX headings, raw `<abbr>`, attributes on the element itself, and pipe tables or list-tables.
 
 ## Implemented syntax
 
 - Core block syntax: paragraphs, ATX headings, thematic breaks, block quotes, ordered/unordered lists, indented code, raw HTML, link reference definitions. An image alone on a line is also a block, and needs no blank lines around it.
-- Tables: GFM/PHP Extra pipe tables with alignment. Prefer explicit widths such as `{: colwidths="1fr 3fr"}`. Unequal separator dash counts provide shorthand (`-|---` requests a 25% / 75% split); equal counts leave sizing automatic. Explicit `colwidths` overrides dash widths. Use raw HTML for tables with row spans, column spans, or block content in cells. Table elements are included in the HTML subset.
+- [Tables](docs/DIALECT.md#tables): `||` extends the cell on the left, `|^|` extends the cell above, and `| |` leaves a cell empty. Use `::: list-table` for headerless tables or cells containing paragraphs and lists. Set widths with `{: colwidths="1fr 3fr"}`. Unequal separator lengths such as `-|---` request proportional widths unless you supply `colwidths`.
 - GFM: task lists, `~~x~~` strikethrough, angle autolinks, and bare autolinks. Bare URL and email autolinking is on by default. Disable it with `bare_autolinks=False`. Explicit CommonMark angle autolinks remain enabled.
 - Code: backtick/tilde fenced code blocks, info strings, and Pandoc-style code attributes.
 - HTML-in-md: elements that `md` can emit, conventional phrasing tags (`u`, `kbd`, `b`, `i`, `ins`, `s`), and custom elements. Other tags render as literal text. `{=html}` raw blocks pass arbitrary HTML through.
@@ -74,11 +74,47 @@ const added = renderInto(document.querySelector('#reply'), html)
 
 `math` and `templates` have the same values and defaults as in Python. For invalid options JavaScript throws a `RangeError` with the same message as Python's `ValueError`. Pass each template delimiter as an object, such as `{syntax: 'mustache', open: '{{', close: '}}', sigils: ['#', '^', '/']}`.
 
-Convert the whole text and call `renderInto` again as more arrives. It keeps the elements at the start that come out the same as in the last call for that element, with any text selected in them. It replaces everything from the first difference and returns the new elements, for you to highlight or typeset. You can change what's inside the elements, but leave them in place.
+Pass `onWarning: console.warn` to `md2mdhtml` to log each Markdown warning, such as an unclosed fence, while rendering the rest of the document.
+
+Call `renderInto` with the full HTML as more text arrives. It keeps the unchanged elements at the start, including selected text, and replaces everything from the first difference. It returns the new elements for highlighting or typesetting. You can edit their contents or replace each top-level element with one element in the same position.
 
 The output isn't sanitized. If you don't trust the source, filter the HTML before it goes on the page, for example with DOMPurify: `renderInto(el, DOMPurify.sanitize(md2mdhtml(source)))`.
 
 For client-side previews of streaming LLM output, [mdhtml-lite](lite/README.md) provides a small JavaScript parser without WASM. Its [preview dialect](lite/dialect-mini.md) covers basic `md`; applications replace the preview with full mdhtml output when streaming finishes.
+
+### Recalculating a note
+
+Call `fillMd(source, fields)` before rendering. It returns `{text, warnings}` and uses the same [section rules](docs/DIALECT.md#filling-sections) as Python. Pass a nested object, keeping dates and formatted numbers as strings. The browser needs neither a YAML loader nor fast5ever. It never executes template code.
+
+For a page with `<input id="name" value="Sam">`, `<button id="recalc">Recalc</button>` and `<article id="note"></article>`:
+
+```js
+import init, {fillMd, MUSTACHE, md2mdhtml, mustachePills, renderInto} from '@answerdotai/mdhtml'
+
+await init()
+const source = 'For {{client.name}}:\n\n{{#grants}}\n- {{amount}} shares\n{{/grants}}\n\nSigned {{date}}'
+const note = document.querySelector('#note')
+const filled = (name, value) => name === 'amount' ? `<mark>${value}</mark>` : value
+
+function recalc() {
+    const fields = {client: {name: document.querySelector('#name').value}, grants: [{amount: '100'}, {amount: '50'}]}
+    const {text, warnings} = fillMd(source, fields, {filled})
+    renderInto(note, md2mdhtml(text, {templates: MUSTACHE})).forEach(mustachePills)
+    note.title = warnings.join('\n')
+}
+document.querySelector('#recalc').onclick = recalc
+recalc()
+```
+
+Each click fills the original note. The optional `filled(name, value)` callback formats substitutions as Markdown. Here it highlights the amounts. `{{date}}` stays in `text`. Pass `templates: MUSTACHE` to recognize the remaining fields and section markers. `mustachePills` displays them in the newly rendered elements, including whole rows in a table. Style their `.tmpl-tok` class in your page's CSS.
+
+For fields that can contain blocks, check `canMarkInline(text)` (`can_mark_inline(text)` in Python) before adding a `<span>` or `<mark>`. It accepts single-line prose such as `**Sam**`. Return other values unchanged to preserve headings, lists and multiline Markdown.
+
+Warnings cover missing fields and malformed markers in this note. Other notes can use the remaining fields without producing unused-field warnings.
+
+Pass the same `math` and `templates` options to both calls when using other delimiters. Treat field values as Markdown input and filter the rendered HTML before insertion for untrusted input.
+
+### Python installation
 
 Install via pip to get both the Python API and the `md2mdhtml` CLI:
 
@@ -107,7 +143,9 @@ md2mdhtml --no-bare-autolinks input.md > out.html
 
 `md2html` converts `md` to a complete HTML page. It resolves reference text, numbers headings and captions, and displays mustache tokens as styled pills. It highlights fences labelled `md` or `markdown` itself and uses the optional fastpylight extra for other languages. Mermaid.js renders code fences marked `mermaid` as diagrams. The page includes the required assets: `dialect_css`, light and dark fastpylight themes, KaTeX, and `math_js`.
 
-Without `--out`, the command writes the page under `~/.cache/md2html/` and opens it in a browser. Local images are inlined to make the page independent of their paths. When piped, the command writes to stdout. Use `--out -` to select stdout at a terminal too. `--fragment` emits only the body. `--frontmatter` recognizes a leading metadata block, described below.
+Without `--out`, the command writes the page under `~/.cache/md2html/` and opens it in a browser. Both `md2html` and `viewmd` embed local images from the document when opening a cached page. Images in `{=html}` payloads or callback replacements keep their original URLs.
+
+When piped, `md2html` writes to stdout. Use `--out -` to select stdout at a terminal too. `--fragment` emits only the body. `--frontmatter` recognizes a leading metadata block, described below.
 
 Choose how to render references:
 
@@ -152,11 +190,11 @@ viewmd template.ipynb --fill
 
 ### Filling templates
 
-`fillmd` fills an `md` template from frontmatter `formdata:` and an optional YAML values file. YAML scalar values remain strings. The command executes the template's `{python}` blocks and writes the filled `md` to stdout or `--out`.
+`fillmd` fills an `md` template from frontmatter `formdata:` and an optional YAML values file. YAML scalars other than booleans stay strings. The command executes the template's `{python}` blocks and writes the filled `md` to stdout or `--out`.
 
 Use `--lenient` for staged fills. Unresolved tokens remain in the document and produce warnings instead of errors. Code execution requires `execnb`, installed by `pip install 'mdhtml[fill]'`. Other filling operations work without this dependency.
 
-A dialog or notebook `.ipynb` can also be a template. Its code cells are the executable blocks, except those marked `eval: false`. Rendered cell outputs replace the cell source in the filled document. Message selection follows aidialog's `export_filter`: use exported messages when any exist, otherwise use non-pinned messages. A leading frontmatter message supplies `formdata:` and is not included in the output.
+For a dialog or notebook `.ipynb`, enable execution with `eval: true` in the frontmatter or `#| eval: true` in a code cell. Use `#| eval: false` to skip a cell. Rendered outputs replace the code. Message selection follows aidialog's `export_filter`: use exported messages when any exist, otherwise use non-pinned messages. A leading frontmatter message supplies `formdata:` and stays out of the output.
 
 ```bash
 fillmd offer.md --data matter.yml --out offer-filled.md
@@ -205,7 +243,7 @@ html_with_inferred_structure = md2mdhtml(markdown, implicit_figures=True)
 html_without_bare_links = md2mdhtml(markdown, bare_autolinks=False)
 ```
 
-`wrap_md(markdown, width=None)` provides paragraph reflowing in Python. It preserves unrelated source text. Inline code, link targets, math, and other indivisible inline constructs are not split across lines.
+`wrap_md(markdown, width=None)` reflows paragraphs. Pass the same keyword options as for `parse_md`, such as `templates=MUSTACHE` to keep standalone fields on their own lines or `math='dollars'` to protect dollar formulas. The wrapper preserves spaces and tabs inside inline code, link targets and math. If one of these spans multiple lines, the paragraph stays as written.
 
 `md2mdhtml` returns a `str` subclass with a `warnings` list. Warnings identify unclosed `:::` divs, code fences, math blocks, raw HTML containers, and comments by their opening line number. The renderer closes these constructs at the end of input. A viewer can display the page and its warnings. Both `md2mdhtml` and `md2html` print warnings to stderr.
 
@@ -232,14 +270,17 @@ typst = mdhtml2typst(document)
 
 - Panels have `kind`, `disclosure`, optional `title`, and block `body`.
 - Images have `alt`, `url` and `title`. An image alone on a line is an `image_block`, a paragraph whose one child is the `image`.
-- Figures have block `body`, inline `caption`, and `caption_text`. Tables have ordered `head`/`rows`/`foot`, a shared `columns` count, and block-capable cells.
+- Figures have block `body`, inline `caption`, and `caption_text`.
+- Tables have `head`, `rows`, `foot` and a `columns` count. Each cell has block `content`, `align`, a zero-based `column` and numeric `colspan` and `rowspan`. A merged cell appears only where it starts. Use `column`, not the cell’s position in its row. A cell's `header` flag identifies a `th`, even in a body row.
 - Text beside a list marker or footnote label and bare prose in tables and definitions are `plain`. Separate paragraphs are `paragraph`.
 - `math_inline` and `math_block` both have `tex`. References have symbolic `items`, each with a target, tokens and optional authored prefix.
 - Operations have `syntax`, `action`, `name`, block-capable `args`, and an optional selected `content` argument index. Their operands are inert unless a renderer explicitly uses them.
 
 `document.bake(...)` returns a new Document with assigned numbers and reference text computed in Rust. It accepts `reftypes`, `number_headings`, `refs`, `links` and `cite_style`. `document.index(...)` supplies target information. `document.prepare(...)` returns `(document, index)` with citation text and bibliography layout prepared, retaining symbolic cross-references. Typst and DOCX render the index's shared plan of ordinary inline content and native `reference_field` instructions. Section and page fields remain live.
 
-`document.mdhtml(callbacks=...)` encodes MDHTML. For GitHub Markdown, use `mdhtml2gfm(document)` or call `document.bake(links=False).gfm()` directly. `document.map_urls(callback)` returns a rewritten Document and leaves operation operands inert. Complete YAML, derived `meta` and `warnings` remain attached.
+`document.mdhtml(callbacks=...)` encodes MDHTML. For GitHub Markdown, use `mdhtml2gfm(document)` or call `document.bake(links=False).gfm()` directly.
+
+`document.map_text(fn)` replaces each run of prose with `fn(text)` before numbering, heading ids and navigation. It leaves code, math and image alt text alone. `document.map_urls(fn)` rewrites links and images with `fn(url, is_image)`. Return `None` to keep the original value. Both methods return a new Document with its frontmatter, metadata and warnings. Neither method enters operation operands.
 
 `Document.from_mdhtml(...)` and `import_mdhtml(...)` import symbolic MDHTML. Finished numbered output is not symbolic interchange input. Import normalizes a complete HTML5 fragment, not individual tag strings. Source positions and spellings remain available separately through `blocks`, `inlines`, and `rewrite`.
 
@@ -339,33 +380,32 @@ Set `sigils=("#", "^", "/")` to recognize mustache section markers. Values and s
 
 For previews, `mustache_pill` renders tokens as spans with CSS classes. Inside tables, it uses full-width marker rows. `dialect_css()` supplies the styles. This displays the template without executing it and is the default in `viewmd`. For `md2gfm`, use `mustache_code` to wrap tokens in code spans.
 
-`mdhtml.fill` fills templates using mustache's data rules. `fill_md(src, data)` substitutes variables and resolves section ranges according to each value's type:
-
-- A falsy value removes the section.
-- A dictionary includes the section once, using that dictionary as its scope.
-- A list repeats the section for each item.
-- `{{^}}` inverts the section condition.
-
-A section is valid only when its markers are siblings in the parsed DOM. Missing fields remain byte-identical for a later fill. Use `strict` to raise on missing fields instead.
-
-`instantiate(src, data)` also gathers data from frontmatter `formdata:` and YAML files. YAML scalars remain strings. It executes `` ```{python} `` blocks through `execnb` and includes each block's result in the document. Template code runs only during instantiation.
-
-`tokens(src)` returns every token in document order, including its spans, classification, and placement. Use the `fillmd` CLI for file-to-file template filling.
+`fill_md(src, data)` returns Markdown. It uses Mustache delimiters by default. Pass `templates=` for other delimiters and the same `math=` as the renderer to keep tokens inside formulas literal.
 
 ```python
-from mdhtml import md2mdhtml, mdhtml2html, fill_md, instantiate
+from mdhtml import fill_md, mdhtml2html, parse_md
 from mdhtml.mustache import MUSTACHE, mustache_pill
 
-src = "Pay {{amt}} to {{name}}.\n\n{{#grants}}\nGrant {{d}}: {{n}} shares.\n{{/grants}}\n"
-preview = mdhtml2html(md2mdhtml(src, templates=MUSTACHE, callbacks={"operation": mustache_pill}))
-signed = fill_md(src, dict(amt="$1", name="Sam", grants=[dict(d="Jan", n="100"), dict(d="Jul", n="50")]))
+src = "Dear {{client.name}},\n\n{{#grants}}\n- {{date}}: {{shares}} shares\n{{/grants}}\n\nSigned {{when}}."
+data = dict(client=dict(name="Sam"), grants=[dict(date="Jan", shares=100), dict(date="Jul", shares=50)])
+draft = fill_md(src, data, strict=False)
+preview = mdhtml2html(parse_md(draft, templates=MUSTACHE), callbacks={"operation": mustache_pill})
+signed = fill_md(draft, dict(when="today"))
 ```
 
-The result remains `md` that can contain unresolved template tokens. A partially filled document is still a valid template. For example, fill the grant details now and the signing dates in a later call.
+Here `draft` contains one list with two items. The missing `{{when}}` stays in the source and appears as a pill in the preview. `draft.warnings` lists the missing field. With the default `strict=True`, missing fields, unused top-level keys and malformed sections raise `ValueError`.
+
+You can fill `{{when}}` later because it belongs to the document. For a missing share count, update `data['grants']` and fill `src` again. Once the list has expanded, a leftover `{{shares}}` no longer identifies the grant it came from.
+
+Pass `filled(name, value)` to format each substitution. It receives the original Python value and returns Markdown. For example, `filled=lambda name, v: f"{v:,}" if name == "shares" else str(v)` adds thousands separators to share counts. Values can themselves contain template tokens.
+
+`tokens(src)` lists tokens in source order. `start` and `end` are character offsets after normalizing line endings to LF. `extent` includes the whole line for standalone markers. `form` is `inline`, `block` or `row`. Compare `group` within one call to tell whether markers share a [source scope](docs/DIALECT.md#filling-sections).
+
+`instantiate(src, data)` merges `data` over frontmatter `formdata:`, executes `{python}` blocks in order and fills the resulting Markdown. `instantiate_nb` runs participating notebook cells instead. Use [`fillmd`](#filling-templates) to read a YAML values file or write the result to disk.
 
 ### Mutable MDHTML DOM
 
-`md2dom` converts user-authored `md` to a mutable [fast5ever](https://github.com/AnswerDotAI/fast5ever) DOM. This forgiving import path normalizes provisional HTML, including malformed nesting; that recovery behavior is not the definition of valid `md`. fast5ever uses html5ever's WHATWG parsing and serialization with an arena tree:
+`md2dom` converts user-authored `md` to a mutable [fast5ever](https://github.com/AnswerDotAI/fast5ever) DOM. The DOM parser repairs malformed nesting, including in callback replacements. fast5ever uses html5ever's WHATWG parsing and serialization with an arena tree:
 
 ```python
 from mdhtml import mdhtml2dom, md2dom, ops
@@ -459,7 +499,9 @@ Inline callbacks are confined to inline-capable prose regions. Code, raw HTML, b
 
 ### Callbacks
 
-Render callbacks receive the same semantic dictionaries as `Document.blocks`, plus the node's default MDHTML. Return `None` to keep the default or return replacement MDHTML. Callbacks are keyed by `type`, including `panel`, `reference`, `element`, `element_inline`, and `operation` alongside the ordinary block and inline types.
+Render callbacks receive a semantic dictionary like those in `Document.blocks`, plus the node's default markup. Return `None` to keep it. Key callbacks by `type`, including `panel`, `reference`, `element`, `element_inline` and `operation` alongside the ordinary block and inline types.
+
+`md2mdhtml` and `mdhtml2html` insert replacement strings verbatim. Return markup that fits the enclosing element. In `mdhtml2html`, `node["in_link"]` is true when an ancestor is a link. Check it before turning text or an inline image into a link. To display a `details` viewer, replace the entire image paragraph. During finished HTML export, wrap the default HTML to retain highlighting and ids. The exporter does not prefix ids or add headings to the table of contents from replacement strings.
 
 Child callbacks run before their enclosing node. Operation operands remain inert. Image callbacks receive textual `alt`, `url` and `title`; callbacks do not run inside attributes. An `image` callback replaces the image alone, wherever it is. An `image_block` callback replaces the whole block, paragraph tags included. A Figure has structured `body` and `caption` fields independent of its images. Figure callbacks receive the rendered Figure as their default HTML, without source-image snapshots or separately rendered child fields.
 
@@ -467,7 +509,7 @@ Operation callbacks receive `syntax`, `action`, `name`, `args`, `content`, and `
 
 A `text` callback receives each plain-text run in `node["text"]`. It never receives code, math, raw payloads, or alt/attribute text. Use it for typographic rewriting. `replacements(*pairs)` builds the callback from regex/replacement pairs and handles MDHTML escaping.
 
-`DASHES` supplies Pandoc-style replacements: `--` for an en dash, `---` for an em dash, and `...` for an ellipsis. Apply them with `md2mdhtml(src, callbacks={"text": replacements(*DASHES)})`.
+`dashes(text)` replaces `--` with an en dash, `---` with an em dash and `...` with an ellipsis. Use `document.map_text(dashes)` before export to apply those changes to headings, generated ids and the table of contents too. To change only the displayed prose, use `callbacks={"text": replacements(*DASHES)}`.
 
 ```python
 from fastpylight import highlight
@@ -548,12 +590,12 @@ links = [(n["url"], n["start"]) for n in inlines(src) if n["type"] == "link"]
 
 `md2mdhtml` leaves document features unresolved in its output. Cross-reference anchors are empty. Captions and headings have no numbers. Raw payloads are stored in inert script elements. Code blocks use plain `pre > code` elements.
 
-`mdhtml2html` converts this representation to HTML for display in a browser:
+`mdhtml2html` renders a `Document` directly. When starting from Markdown, pass the result of `parse_md`:
 
 ```python
-from mdhtml import mdhtml2html, md2mdhtml
+from mdhtml import mdhtml2html, parse_md
 
-html = mdhtml2html(md2mdhtml(markdown), number_headings='legal')
+html = mdhtml2html(parse_md(markdown), number_headings='legal')
 ```
 
 `mdhtml2html` accepts a `Document`, an MDHTML string, or a fast5ever node. It never mutates its input. Pass `callbacks=` to transform nodes during export (after reference baking) without round-tripping through MDHTML. The result is a body fragment in a `str` subclass with a `warnings` list. Pass `dest=` to also write a file.
@@ -569,7 +611,7 @@ Two other modes support previews and drafts:
 - `refs='ids'` displays each target id as a link, such as `<a href="#sec-pay" class="xref">sec-pay</a>`. Authored text remains as a prefix. Variants are ignored. This mode does not validate references. Headings are numbered when the argument or frontmatter supplies a scheme. It never numbers headings automatically. Captions remain as authored. Use it when targets can be outside the fragment being previewed, where numbering would otherwise restart for each fragment.
 - `refs='lenient'` resolves and numbers references as in `resolve` mode. An unresolved reference falls back to its `ids` link and adds a warning instead of raising.
 
-Use `id_prefix='md-'` to distinguish exported ids from those of the host page. Every element id receives the prefix. The original id remains in `data-id`, for uses such as CSS `attr()` markers. Reference hrefs and links to in-fragment ids receive the prefix too. Links to outside ids are unchanged.
+Use `id_prefix='md-'` to distinguish document ids from those of the host page. The exporter prefixes ids, reference targets and links to targets in the document. It keeps the original authored id in `data-id` for uses such as CSS `attr()` markers. Links to outside ids stay unchanged. The exporter does not rewrite raw HTML payloads or callback replacements.
 
 `fn_salt` adds another prefix to footnote ids only (`fn-*` and `fnref-*`). Use it to distinguish footnote pairs across fragments sharing one `id_prefix`.
 
@@ -597,16 +639,16 @@ The optional [fastpylight](https://github.com/AnswerDotAI/fastpylight) package h
 
 `hl_lang(text, lang)` can correct the language before highlighting, such as `sql` for a block starting with `%%sql`. With highlighting enabled, mdhtml highlights `md` and `markdown` itself. For other labelled blocks, supply `highlight(text, lang)` to return HTML for the contents of `<code>`. Return `None` to use fastpylight instead. Without either highlighter the block stays plain and the exporter issues a warning.
 
-Rust callers can supply `HtmlExportOptions.hl_fn`. This hook takes `(code, lang, mode)` and returns highlighted markup.
+Rust’s `HtmlExportOptions.hl_fn` receives `(code, lang, mode)`. Return `Highlighted::Html` for the contents of `<code>` or `Highlighted::Tokens` for the `toks` attribute of `<hl-code>`. The latter is a JSON array of `[start, end, name]` triples in UTF-16 code units. Return `None` to leave the code plain.
 
-`code_wrap(html, lang, text)` can replace the finished block. For example, `mdhtml.md2html.code_wrap` adds a copy button or renders a Mermaid diagram in place.
+`code_wrap(html, lang, text)` can replace the finished block. For example, `mdhtml.md2html.code_wrap` adds a copy button or renders a Mermaid diagram in place. If you also supply a `code_block` callback, its default HTML includes this replacement.
 
 #### Other export options
 
 - `{=html}` raw data is decoded and inserted in place. Raw data for other formats is removed. Malformed payloads are omitted with a warning.
 - `colwidths` becomes a `<colgroup>`. Values in `fr` units divide the width remaining after fixed lengths.
 - A table's `width` attribute becomes an inline style. Bare numbers use pixels. Invalid values remain visible. This style is merged last and overrides the `width:100%` supplied by `colwidths`.
-- `toc=True` prepends a `<nav class="toc">` containing the headings. Headings with class `unlisted` or inside an `.unlisted` ancestor are omitted.
+- `toc=True` prepends a `<nav class="toc">` containing the headings. Headings with class `unlisted` or inside an `.unlisted` ancestor are omitted. Pass `unlisted_divs=('panel-tabset',)` to add `unlisted` to each div with class `panel-tabset` during HTML export.
 - `auto_ids` generates Pandoc-style ids for listed headings without authored ids. It is on by default and deduplicates ids per export. Headings with class `unlisted` or inside an `.unlisted` ancestor receive no automatic id (authored ids are kept). Pass `auto_ids=False` for fragments sharing a page.
 - A `div[data-panel]` becomes a fixed panel or `<details>` according to `data-disclosure`. Its title `header` becomes `summary` for disclosures and keeps its id. Titles are excluded from the TOC and numbering; real body headings are not. Callout kinds receive bundled styling. See [panels](docs/DIALECT.md#panels-callouts-and-disclosures).
 
@@ -670,13 +712,13 @@ cat input.md | md2mdhtml --math=dollars
 `mdhtml2typst` converts MDHTML to [Typst](https://typst.app/) markup. `mdhtml2pdf` compiles that markup to PDF using the `typst` CLI. The CLI must be on PATH:
 
 ```python
-from mdhtml import mdhtml2pdf, mdhtml2typst
+from mdhtml import mdhtml2pdf, parse_md
 
-typ = mdhtml2typst(md2mdhtml(markdown), number_headings='legal')
-mdhtml2pdf(md2mdhtml(markdown), 'out.pdf')
+document = parse_md(markdown)
+typ = mdhtml2pdf(document, 'out.pdf', number_headings='legal')
 ```
 
-Typst resolves references at compile time. `[@sec-pay]` becomes `#ref(<sec-pay>, supplement: [Section])`. Reference numbers update when you edit and recompile the `.typ` file. This differs from exporters that resolve reference text during export.
+Typst resolves references when you compile the `.typ` file. Numeric heading links use the heading counter at the target. A heading numbered `1.` is cited as `Section 1`. Figures, tables, equations and page references use `#ref`. The numbers update when you edit the document and compile it again.
 
 Reference and numbering options have these effects:
 
@@ -685,7 +727,8 @@ Reference and numbering options have these effects:
 - Figures and tables use Typst's native numbering.
 - `{ref=page}` produces a page reference, such as `page 6`, and enables page numbering.
 - `{ref=text}` links the target's text.
-- The Word-only `leaf` and `rel` variants display the full number.
+- `{ref=leaf}` uses the target level’s number. With legal numbering, `[@sec-late]{ref=leaf}` displays “Section (a)” instead of “Section 2.(a)”. With decimal numbering, the level already includes its parents.
+- `{ref=rel}` displays the full number. Relative references are specific to Word.
 
 A missing target raises an error, as in mdhtml2docx.
 
@@ -713,19 +756,19 @@ The [examples/](examples/) folder contains a legal document written as a Solveit
 
 The parser follows the two phases in the [CommonMark parsing-strategy appendix](https://spec.commonmark.org/0.31.2/#appendix-a-parsing-strategy). First it builds the block tree and collects link reference definitions. Then it parses inline text using the completed reference table.
 
-Each line has visual-column and byte-offset positions. An arena-backed open-container stack builds the blocks. Its typed nodes cover block quotes, lists, paragraphs/setext candidates, fenced and indented code, raw HTML, table candidates, and grid tables. They also cover math, footnote definitions, definition lists, fenced divs, and md-in-HTML containers.
+The block parser tracks visual columns and byte offsets separately. It keeps a stack of open containers and records which parts of each line belong to prose. A Markdown-enabled HTML container occupies one block with its own children.
 
 Inline scanning produces atoms, bracket openers, and delimiter runs. Links, images, and spans resolve through the bracket stack. Emphasis, strong emphasis, and strikethrough resolve through the delimiter stack. Explicit limits apply to inline nesting, block/container nesting, link-label length, and link-parenthesis nesting.
 
 The link parser limits label length and parenthesis nesting. Callbacks receive semantic URLs. The renderer percent-encodes link and image URLs in the final `href` and `src` attributes. Inputs with no possible inline constructs use a plain-text fast path. These limits keep parsing time predictable for deeply nested brackets, long blockquote runs, repeated `![[]()`, and unclosed comments.
 
-The raw HTML subset is specified in [docs/DIALECT.md](docs/DIALECT.md). It contains elements `md` can emit, conventional phrasing tags such as `u` and `kbd`, and custom elements. Other tags render as literal text, including well-formed `script` and `style` tags. This prevents pasted markup from restyling or scripting the application and limits the vocabulary exporters must handle.
+The [HTML subset](docs/DIALECT.md#raw-html-and-md-in-html) includes conventional phrasing tags and custom elements. Inline tags nest with Markdown, as in `<kbd>**Ctrl**</kbd>`. An unclosed inline tag ends with the paragraph, and an unmatched closing tag appears as text. Unsupported tags, including `script` and `style`, also appear as text. This does not sanitize attributes or URLs.
 
 Container tags such as `div`, `section`, `table`, and custom elements remain open across blank lines until their matching closing tag. The parser counts nested uses of the same tag. Void and self-closing tags do not open `md` containers.
 
-Use a fenced div (`:::`) or a `markdown="1"` attribute to write `md` inside a container. The attribute follows python-markdown's syntax. `<div markdown="1">` opens an `md` container that ends at a `</div>` line. Each `<td markdown="1">` enables `md` in that table cell. The attribute applies only to its own element and is consumed during parsing. Other raw HTML content stays raw.
+To put Markdown inside a container, use a fenced div (`:::`) or write `<div markdown="1">` and `</div>` on lines of their own. Inside a raw HTML block, `markdown="1"` has no effect, including on table cells. For Markdown in cells, use a [pipe table](docs/DIALECT.md#pipe-tables) for inline formatting or a [list-table](docs/DIALECT.md#list-tables) for paragraphs and lists.
 
-In Rust, use `import::parse_md` with the `dom` feature to interpret embedded HTML. Python's `parse_md` uses this path too. HTML5 tree construction supplies implied elements and repairs nesting. The importer groups bare text into paragraphs and normalizes equivalent formatting tags. Custom elements at block boundaries remain blocks. Inside authored paragraphs they remain inline. `export_document` uses the document it receives. In particular, embedded HTML from Rust's direct `parse` remains opaque to callbacks and reference resolution. The final HTML parser processes callback replacements as part of the complete fragment.
+In Rust, `parse` handles inline tags and Markdown-enabled containers directly, as does the browser package. It leaves raw HTML blocks opaque to callbacks and reference resolution. Rust’s `import::parse_md` and Python’s `parse_md` also import each raw HTML block as a separate HTML5 fragment. HTML repair in one block cannot change an unrelated paragraph.
 
 ## Tests
 

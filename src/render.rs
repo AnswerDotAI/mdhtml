@@ -1,4 +1,7 @@
-use crate::ast::{Align, AssignedNumber, Attr, Block, DefinitionItem, Disclosure, Document, Footnote, Inline, ListItem, Operation, Panel, TableEntry, TableRow};
+use crate::ast::{
+    Align, AssignedNumber, Attr, Block, DefinitionItem, Disclosure, Document, Footnote, Inline, ListItem, Operation, Panel, TableCell, TableEntry, TableRow,
+};
+use crate::export_html::{Highlighted, HtmlExportOptions};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -6,7 +9,7 @@ use std::fmt::Write;
 pub enum EncodeNode<'a> { Block(&'a Block), Inline(&'a Inline), Operation(&'a Operation, &'static str, Option<usize>) }
 pub type EncodeHook<'a> = dyn Fn(EncodeNode<'_>, &str) -> Result<Option<String>, String> + 'a;
 
-pub(crate) fn keep(_: EncodeNode<'_>, _: &str) -> Result<Option<String>, String> { Ok(None) }
+fn keep(_: EncodeNode<'_>, _: &str) -> Result<Option<String>, String> { Ok(None) }
 
 pub(crate) fn render_document(doc: &Document) -> String { encode_document_with(doc, &keep, true).unwrap() }
 
@@ -15,23 +18,25 @@ pub fn render_block(block: &Block) -> String { encode_block_with(block, &keep, t
 
 pub fn render_inlines(items: &[Inline]) -> String { encode_inlines_with(items, &keep).unwrap() }
 
-/// Import preserves semantic URL values. Only actual output percent-encodes them.
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Output { Import, Mdhtml, Html }
+#[derive(Clone, Copy)]
+pub(crate) enum Output<'a> { Mdhtml(&'a EncodeHook<'a>), Html(&'a HtmlExportOptions<'a>) }
 /// Encode children before their enclosing nodes. Operation operands remain inert.
-pub fn encode_document_with(doc: &Document, hook: &EncodeHook<'_>, numbers: bool) -> Result<String, String> { encode_with(doc, hook, numbers, Output::Mdhtml) }
+pub fn encode_document_with(doc: &Document, hook: &EncodeHook<'_>, numbers: bool) -> Result<String, String> {
+    encode_with(doc, numbers, Output::Mdhtml(hook)).map(|(out, _)| out)
+}
 
-pub(crate) fn encode_with(doc: &Document, hook: &EncodeHook<'_>, numbers: bool, output: Output) -> Result<String, String> {
-    let mut renderer = Renderer { output, ..Renderer::new(doc, hook, numbers) };
+pub(crate) fn encode_with(doc: &Document, numbers: bool, output: Output<'_>) -> Result<(String, Vec<String>), String> {
+    let mut renderer = Renderer::new(doc, output, numbers);
+    if output.html().is_some() { renderer.warnings = doc.diagnostics.iter().map(ToString::to_string).collect(); }
     let mut out = String::new();
     renderer.blocks(&doc.blocks, &mut out)?;
     renderer.write_footnotes(&mut out)?;
-    Ok(out)
+    Ok((out, renderer.warnings))
 }
 
 /// Encode each top-level block separately with document-wide footnote numbering. The final string contains the endnotes.
 pub fn encode_document_parts_with(doc: &Document, hook: &EncodeHook<'_>, numbers: bool) -> Result<(Vec<String>, String), String> {
-    let mut renderer = Renderer::new(doc, hook, numbers);
+    let mut renderer = Renderer::new(doc, Output::Mdhtml(hook), numbers);
     let mut blocks = Vec::with_capacity(doc.blocks.len());
     for block in &doc.blocks {
         let mut html = String::new();
@@ -46,14 +51,14 @@ pub fn encode_document_parts_with(doc: &Document, hook: &EncodeHook<'_>, numbers
 pub fn encode_block_with(block: &Block, hook: &EncodeHook<'_>, numbers: bool) -> Result<String, String> {
     let doc = Document::default();
     let mut out = String::new();
-    Renderer::new(&doc, hook, numbers).block(block, &mut out)?;
+    Renderer::new(&doc, Output::Mdhtml(hook), numbers).block(block, &mut out)?;
     Ok(out)
 }
 
 pub fn encode_inlines_with(items: &[Inline], hook: &EncodeHook<'_>) -> Result<String, String> {
     let doc = Document::default();
     let mut out = String::new();
-    Renderer::new(&doc, hook, true).inlines(items, &mut out)?;
+    Renderer::new(&doc, Output::Mdhtml(hook), true).inlines(items, &mut out)?;
     Ok(out)
 }
 
@@ -63,36 +68,40 @@ pub fn numbered_tex(tex: &str, number: Option<&AssignedNumber>) -> String {
 }
 
 struct Renderer<'a> {
-    doc: &'a Document, hook: &'a EncodeHook<'a>, numbers: bool, output: Output, footnote_nums: HashMap<String, usize>,
+    doc: &'a Document, in_link: bool, numbers: bool, output: Output<'a>, warnings: Vec<String>, footnote_nums: HashMap<String, usize>,
     /// Each footnote's label and how many references to it have been written, in number order.
     footnotes: Vec<(String, usize)>,
 }
 
 impl<'a> Renderer<'a> {
-    fn new(doc: &'a Document, hook: &'a EncodeHook<'a>, numbers: bool) -> Self {
-        Self { doc, hook, numbers, output: Output::Mdhtml, footnote_nums: HashMap::new(), footnotes: Vec::new() }
+    fn new(doc: &'a Document, output: Output<'a>, numbers: bool) -> Self {
+        Self { doc, output, numbers, in_link: false, warnings: Vec::new(), footnote_nums: HashMap::new(), footnotes: Vec::new() }
     }
 
     fn blocks(&mut self, blocks: &[Block], out: &mut String) -> Result<(), String> { for block in blocks { self.block(block, out)?; } Ok(()) }
 
     /// Let the hook replace what `node` has written to `out` since `start`.
     fn overridden(&self, node: EncodeNode<'_>, start: usize, out: &mut String) -> Result<(), String> {
-        if let Some(replacement) = (self.hook)(node, &out[start..])? {
-            out.truncate(start);
-            out.push_str(&replacement);
-        }
+        let default = &out[start..];
+        let replacement = match self.output {
+            Output::Mdhtml(hook) => hook(node, default)?,
+            Output::Html(opts) => { if let Some(hook) = opts.encode_hook { hook(node, default, self.in_link)? } else { None } }
+        };
+        if let Some(html) = replacement { out.replace_range(start.., &html); }
         Ok(())
     }
 
     /// Raw data: inert in symbolic MDHTML. Finished HTML has only the `html` payloads, as they are.
     fn raw(&self, format: &str, text: &str, out: &mut String) {
-        if self.output != Output::Html {
+        if self.output.html().is_none() {
             data_script(&[("type", "application/vnd.mdhtml.raw"), ("data-format", format)], text, out);
         } else if format == "html" { out.push_str(text); }
     }
 
     fn block(&mut self, block: &Block, out: &mut String) -> Result<(), String> {
         let start = out.len();
+        let parent_link = self.in_link;
+        self.in_link |= matches!(block, Block::Element { tag, .. } if tag == "a");
         match block {
             Block::Operation(operation) => {
                 self.operation(operation, "block", None, out)?;
@@ -108,12 +117,12 @@ impl<'a> Renderer<'a> {
             Block::BlockQuote { attrs, children } => self.container("blockquote", attrs, children, out)?,
             Block::Div { attrs, children } => self.container("div", attrs, children, out)?,
             Block::Panel(panel) => {
-                let folds = self.output == Output::Html && panel.disclosure != Disclosure::Fixed;
+                let folds = self.output.html().is_some() && panel.disclosure != Disclosure::Fixed;
                 let (tag, title_tag) = if folds { ("details", "summary") } else { ("div", "header") };
                 let mut attrs = panel_attrs(panel);
                 if folds && panel.disclosure == Disclosure::Open { attrs.set_pair("open", ""); }
                 open_line(tag, &attrs, out);
-                let label = if self.output == Output::Html { panel.label() } else { String::new() };
+                let label = if self.output.html().is_some() { panel.label() } else { String::new() };
                 if let Some(title) = &panel.title { self.inline_line(title_tag, &title.attrs, &title.children, out)?; }
                 else if !label.is_empty() {
                     open_tag(title_tag, &Attr::default(), out);
@@ -142,14 +151,10 @@ impl<'a> Renderer<'a> {
                 self.definition_list(&Attr::default(), &crate::ast::bibliography_items(entries), out)?;
                 close_line("div", out);
             }
-            Block::CodeBlock { attrs, lang, text } => {
-                out.push_str(&code_block_open(attrs, lang.as_deref()));
-                escape_text(text, out);
-                out.push_str(CODE_BLOCK_CLOSE);
-            }
-            Block::Raw { format, text } => { self.raw(format, text, out); if self.output != Output::Html { out.push('\n'); } }
+            Block::CodeBlock { attrs, lang, text } => self.code_block(attrs, lang.as_deref(), text, out)?,
+            Block::Raw { format, text } => { self.raw(format, text, out); if self.output.html().is_none() { out.push('\n'); } }
             Block::Script { lang, text } => {
-                if self.output != Output::Html {
+                if self.output.html().is_none() {
                     data_script(&[("type", &format!("text/{lang}-block"))], text, out);
                     out.push('\n');
                 }
@@ -160,19 +165,21 @@ impl<'a> Renderer<'a> {
                 attrs_html(attrs, out);
                 out.push_str(" />\n");
             }
-            Block::Table { attrs, aligns, head, rows, foot, caption, number } => {
-                let mut columns = None;
-                open_line("table", attrs, out);
+            Block::Table { attrs, head, rows, foot, caption, number } => {
+                let columns = std::cell::LazyCell::new(|| crate::ast::table_columns(head, rows, foot));
+                let mut attrs = attrs.clone();
+                let widths = if self.output.html().is_some() { table_layout(&mut attrs) } else { None };
+                open_line("table", &attrs, out);
                 self.caption("caption", caption, number.as_ref(), out)?;
-                for (tag, entries, cell_tag) in [("thead", head, "th"), ("tbody", rows, "td"), ("tfoot", foot, "td")] {
+                if let Some(widths) = widths { colgroup(&widths, *columns, out)?; }
+                for (tag, entries) in [("thead", head), ("tbody", rows), ("tfoot", foot)] {
                     if entries.is_empty() { continue; }
                     open_line(tag, &Attr::default(), out);
                     for entry in entries {
                         match entry {
-                            TableEntry::Row(row) => self.table_row(row, aligns, cell_tag, out)?,
+                            TableEntry::Row(row) => self.table_row(row, out)?,
                             TableEntry::Operation(operation) => {
-                                let cols = *columns.get_or_insert_with(|| crate::ast::table_columns(aligns, head, rows, foot));
-                                self.operation(operation, "row", Some(cols), out)?;
+                                self.operation(operation, "row", Some(*columns), out)?;
                                 out.push('\n');
                             }
                         }
@@ -193,9 +200,37 @@ impl<'a> Renderer<'a> {
                 out.push('\n');
             }
         }
+        self.in_link = parent_link;
         self.overridden(EncodeNode::Block(block), start, out)
     }
 
+    fn code_block(&mut self, attrs: &Attr, original: Option<&str>, text: &str, out: &mut String) -> Result<(), String> {
+        const MISSING: &str = "highlighting requested but no highlighter provided: code blocks render plain (from Python, pip install 'mdhtml[hl]')";
+        let opts = self.output.html();
+        let corrected;
+        let lang = if let Some(hook) = opts.and_then(|o| o.hl_lang) { corrected = hook(text, original)?; corrected.as_deref() } else { original };
+        let highlighted = if let Some(opts) = opts && let Some(mode) = opts.hl && let Some(lang) = lang {
+            if matches!(lang, "markdown" | "md") { Some(Highlighted::Html(crate::highlight::highlight_md(text, "hl-"))) }
+            else if let Some(hook) = opts.hl_fn { hook(text, lang, mode)? } else {
+                if !self.warnings.iter().any(|w| w == MISSING) { self.warnings.push(MISSING.into()); }
+                None
+            }
+        } else { None };
+        let start = out.len();
+        if let Some(Highlighted::Tokens(toks)) = &highlighted {
+            out.push_str("<hl-code");
+            attribute("toks", toks, out);
+            out.push('>');
+        }
+        out.push_str(&code_block_open(attrs, lang.or(original)));
+        if let Some(Highlighted::Html(html)) = &highlighted { out.push_str(html); }
+        else { escape_text(text, out); }
+        out.push_str(CODE_BLOCK_CLOSE.trim_end());
+        if matches!(highlighted, Some(Highlighted::Tokens(_))) { out.push_str("</hl-code>"); }
+        if let Some(hook) = opts.and_then(|o| o.code_wrap) && let Some(wrapped) = hook(&out[start..], lang, text)? { out.replace_range(start.., &wrapped); }
+        out.push('\n');
+        Ok(())
+    }
     fn definition_list(&mut self, attrs: &Attr, items: &[DefinitionItem], out: &mut String) -> Result<(), String> {
         open_line("dl", attrs, out);
         for item in items {
@@ -248,13 +283,10 @@ impl<'a> Renderer<'a> {
         Ok(())
     }
 
-    fn table_row(&mut self, row: &TableRow, aligns: &[Align], cell_tag: &str, out: &mut String) -> Result<(), String> {
+    fn table_row(&mut self, row: &TableRow, out: &mut String) -> Result<(), String> {
         open_tag("tr", &row.attrs, out);
-        for (col, cell) in row.cells.iter().enumerate() {
-            let align = if cell.align == Align::None { aligns.get(col).copied().unwrap_or_default() } else { cell.align };
-            let mut attrs = cell.attrs.clone();
-            if align != Align::None { attrs.set_pair("align", align.as_str()); }
-            open_tag(cell_tag, &attrs, out);
+        for cell in &row.cells {
+            let cell_tag = open_cell(cell, out);
             self.blocks(&cell.content, out)?;
             write_close(cell_tag, out);
         }
@@ -276,6 +308,8 @@ impl<'a> Renderer<'a> {
 
     fn inline(&mut self, item: &Inline, out: &mut String) -> Result<(), String> {
         let start = out.len();
+        let parent_link = self.in_link;
+        self.in_link |= matches!(item, Inline::Link { .. }) || matches!(item, Inline::Element { tag, .. } if tag == "a");
         match item {
             Inline::Operation(operation) => return self.operation(operation, "inline", None, out),
             Inline::Element { tag, attrs, children } => self.inline_element(tag, attrs, children, out)?,
@@ -315,7 +349,7 @@ impl<'a> Renderer<'a> {
             }
             Inline::Link { attrs, children, url, title } => {
                 out.push_str("<a");
-                self.output.url("href", url, out);
+                url_attribute("href", url, out);
                 if let Some(title) = title { attribute("title", title, out); }
                 attrs_html(attrs, out);
                 out.push('>');
@@ -324,7 +358,7 @@ impl<'a> Renderer<'a> {
             }
             Inline::Image { attrs, alt, url, title } => {
                 out.push_str("<img");
-                self.output.url("src", url, out);
+                url_attribute("src", url, out);
                 attribute("alt", alt, out);
                 if let Some(title) = title { attribute("title", title, out); }
                 attrs_html(attrs, out);
@@ -335,6 +369,7 @@ impl<'a> Renderer<'a> {
             Inline::FootnoteRef { label } => self.footnote_ref(label, out),
             Inline::Raw { format, text } => self.raw(format, text, out),
         }
+        self.in_link = parent_link;
         self.overridden(EncodeNode::Inline(item), start, out)
     }
 
@@ -356,9 +391,9 @@ impl<'a> Renderer<'a> {
         out.push_str("<template");
         attribute("data-op", &format!("{}:{}", operation.syntax, operation.action), out);
         attribute("data-name", &operation.name, out);
+        if let Some(columns) = columns { attribute("data-columns", &columns.to_string(), out); }
         out.push('>');
-        let output = if self.output == Output::Import { Output::Import } else { Output::Mdhtml };
-        let mut inert = Renderer { output, ..Renderer::new(self.doc, &keep, false) };
+        let mut inert = Renderer::new(self.doc, Output::Mdhtml(&keep), false);
         for (i, arg) in operation.args.iter().enumerate() {
             out.push_str("<div data-arg");
             if let Some(name) = &arg.name { attribute("data-name", name, out); }
@@ -382,8 +417,8 @@ impl<'a> Renderer<'a> {
         let number = self.note_number(label);
         let count = &mut self.footnotes[number - 1].1;
         *count += 1;
-        let (reference, note) = (footnote_ref_id(label, *count), footnote_id(label));
-        write!(out, r##"<sup id="{reference}"><a href="#{note}" class="footnote-ref" role="doc-noteref">{number}</a></sup>"##).unwrap();
+        let (reference, note) = (self.output.note_attr("id", footnote_ref_id(label, *count)), self.output.note_attr("href", footnote_id(label)));
+        write!(out, r##"<sup{reference}><a{note} class="footnote-ref" role="doc-noteref">{number}</a></sup>"##).unwrap();
     }
 
     fn write_footnotes(&mut self, out: &mut String) -> Result<(), String> {
@@ -405,19 +440,79 @@ impl<'a> Renderer<'a> {
         out.push_str("<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol>\n");
         for (index, body) in bodies {
             let (label, count) = &self.footnotes[index];
-            let links = (1..=*count).map(|n| {
+            write!(out, "<li{}>\n{body}", self.output.note_attr("id", footnote_id(label))).unwrap();
+            for n in 1..=*count {
                 let nth = if n > 1 { format!("<sup>{n}</sup>") } else { String::new() };
-                format!(r##"<a href="#{}" class="footnote-backref" role="doc-backlink">↩{nth}</a>"##, footnote_ref_id(label, n))
-            }).collect::<Vec<_>>().join(" ");
-            writeln!(out, "<li id=\"{}\">", footnote_id(label)).unwrap();
-            if links.is_empty() { out.push_str(&body); }
-            else if let Some(text) = body.strip_suffix("</p>\n") { writeln!(out, "{text} {links}</p>").unwrap(); }
-            else { write!(out, "{body} {links}").unwrap(); }
+                let href = self.output.note_attr("href", footnote_ref_id(label, n));
+                write!(out, r##" <a{href} class="footnote-backref" role="doc-backlink">↩{nth}</a>"##).unwrap();
+            }
             close_line("li", out);
         }
         out.push_str("</ol>\n</section>\n");
         Ok(())
     }
+}
+
+pub(crate) fn open_cell(cell: &TableCell, out: &mut String) -> &'static str {
+    let tag = if cell.header { "th" } else { "td" };
+    if cell.align == Align::None { open_tag(tag, &cell.attrs, out); } else {
+        let mut attrs = cell.attrs.clone();
+        attrs.set_pair("align", cell.align.as_str());
+        open_tag(tag, &attrs, out);
+    }
+    tag
+}
+fn css_width(s: &str) -> Option<String> {
+    const UNITS: [&str; 13] = ["px", "em", "rem", "%", "ch", "vw", "vh", "pt", "pc", "cm", "mm", "in", "ex"];
+    let nonnegative = |n: &str| n.parse::<f64>().is_ok_and(|v| v >= 0.0);
+    if nonnegative(s) { return Some(format!("{s}px")); }
+    UNITS.iter().any(|u| s.strip_suffix(u).is_some_and(nonnegative)).then(|| s.to_string())
+}
+
+fn table_layout(attrs: &mut Attr) -> Option<String> {
+    fn add_style(attrs: &mut Attr, css: &str) {
+        let style = attrs.pair("style").map(|s| format!("{};", s.trim_end_matches([';', ' ']))).unwrap_or_default();
+        attrs.set_pair("style", format!("{style}{css}"));
+    }
+    let widths = attrs.take_pair("colwidths");
+    if widths.is_some() { add_style(attrs, "table-layout:fixed;width:100%"); }
+    if let Some(width) = attrs.pair("width").and_then(css_width) {
+        attrs.take_pair("width");
+        add_style(attrs, &format!("width:{width}"));
+    }
+    widths
+}
+
+type ColumnWidth<'a> = (&'a str, Option<f64>);
+
+/// Parse fixed lengths and fractional weights. For a table, require one width per logical column.
+pub fn parse_colwidths(widths: &str, columns: Option<usize>) -> Result<(Vec<ColumnWidth<'_>>, f64), String> {
+    let fraction = |width: &str| width.strip_suffix("fr").map(str::parse::<f64>).transpose().map_err(|_| format!("bad colwidths value {width:?}"));
+    let tracks = widths.split_whitespace().map(|width| Ok((width, fraction(width)?))).collect::<Result<Vec<_>, String>>()?;
+    if let Some(n) = columns && n != tracks.len() { return Err(format!("colwidths must have one entry per column: expected {n}, got {}", tracks.len())); }
+    let mut weights = tracks.iter().filter_map(|(_, fraction)| *fraction);
+    let total: f64 = weights.clone().sum();
+    if !total.is_finite() || weights.any(|v| v < 0.0 || total == 0.0) {
+        return Err(format!("colwidths weights must be nonnegative with a positive finite sum: {widths:?}"));
+    }
+    Ok((tracks, total))
+}
+
+fn colgroup(widths: &str, columns: usize, out: &mut String) -> Result<(), String> {
+    let (widths, total) = parse_colwidths(widths, Some(columns))?;
+    let fixed = widths.iter().filter(|(_, fraction)| fraction.is_none()).map(|(width, _)| *width).collect::<Vec<_>>().join(" - ");
+    out.push_str("<colgroup>");
+    for (width, fraction) in widths {
+        let style = match fraction {
+            Some(v) if fixed.is_empty() => format!("width:{}%", v / total * 100.0), Some(v) => format!("width:calc((100% - {fixed}) * {})", v / total),
+            None => format!("width:{width}")
+        };
+        out.push_str("<col");
+        attribute("style", &style, out);
+        out.push('>');
+    }
+    close_line("colgroup", out);
+    Ok(())
 }
 
 pub fn open_tag(tag: &str, attrs: &Attr, out: &mut String) {
@@ -457,12 +552,12 @@ pub fn checkbox(checked: bool) -> &'static str {
     if checked { r#"<input type="checkbox" disabled="disabled" checked="checked" />"# } else { r#"<input type="checkbox" disabled="disabled" />"# }
 }
 
-fn footnote_ref_id(label: &str, idx: usize) -> String {
+pub(crate) fn footnote_ref_id(label: &str, idx: usize) -> String {
     let label = escape_fragment(label);
     if idx == 1 { format!("fnref-{label}") } else { format!("fnref-{label}-{idx}") }
 }
 
-fn footnote_id(label: &str) -> String { format!("fn-{}", escape_fragment(label)) }
+pub(crate) fn footnote_id(label: &str) -> String { format!("fn-{}", escape_fragment(label)) }
 
 fn escape_fragment(s: &str) -> String {
     let mut out = String::new();
@@ -481,12 +576,18 @@ fn attribute(name: &str, value: &str, out: &mut String) {
     out.push('"');
 }
 
-impl Output {
-    fn url(self, name: &str, url: &str, out: &mut String) {
-        if self == Self::Import { return attribute(name, url, out); }
-        write!(out, " {name}=\"").unwrap();
-        escape_url_attr(url, out);
-        out.push('"');
+impl<'a> Output<'a> {
+    fn html(self) -> Option<&'a HtmlExportOptions<'a>> { if let Self::Html(opts) = self { Some(opts) } else { None } }
+
+    fn note_attr(self, name: &str, id: String) -> String {
+        let mut out = String::new();
+        let target = self.html().map(|opts| opts.prefixed(&id));
+        let value = target.as_ref().unwrap_or(&id);
+        if name == "href" { attribute(name, &format!("#{value}"), &mut out); } else {
+            attribute(name, value, &mut out);
+            if target.is_some() { attribute("data-id", &id, &mut out); }
+        }
+        out
     }
 }
 
@@ -530,9 +631,9 @@ pub fn code_block_open(attr: &Attr, lang: Option<&str>) -> String {
     out
 }
 
-pub fn plain(items: &[Inline]) -> String { plain_with(items, &|_| String::new()) }
+pub fn plain(items: &[Inline]) -> String { plain_with(items, true, &|_| String::new()) }
 
-pub(crate) fn plain_with(items: &[Inline], footnote: &dyn Fn(&str) -> String) -> String {
+pub(crate) fn plain_with(items: &[Inline], include_alt: bool, footnote: &dyn Fn(&str) -> String) -> String {
     let mut out = String::new();
     for item in items {
         match item {
@@ -544,9 +645,9 @@ pub(crate) fn plain_with(items: &[Inline], footnote: &dyn Fn(&str) -> String) ->
             }
             Inline::Text(text) | Inline::Code { text, .. } | Inline::Math { tex: text, .. } => out.push_str(text),
             Inline::SoftBreak | Inline::HardBreak => out.push(' '),
-            Inline::Image { alt, .. } => out.push_str(alt),
+            Inline::Image { alt, .. } if include_alt => out.push_str(alt),
             Inline::FootnoteRef { label } => out.push_str(&footnote(label)),
-            _ => { if let Some(children) = item.children() { out.push_str(&plain_with(children, footnote)); } }
+            _ => { if let Some(children) = item.children() { out.push_str(&plain_with(children, include_alt, footnote)); } }
         }
     }
     out
@@ -589,7 +690,8 @@ pub(crate) fn write_close(tag: &str, out: &mut String) {
     out.push('>');
 }
 
-fn escape_url_attr(s: &str, out: &mut String) {
+fn url_attribute(name: &str, s: &str, out: &mut String) {
+    write!(out, " {name}=\"").unwrap();
     for ch in s.chars() {
         match ch {
             ' ' => out.push_str("%20"), '\\' => out.push_str("%5C"), '"' => out.push_str("%22"), '<' => out.push_str("%3C"), '>' => out.push_str("%3E"),
@@ -597,6 +699,7 @@ fn escape_url_attr(s: &str, out: &mut String) {
             ch if !ch.is_ascii() => { percent_encode_char(ch, out); } '&' => out.push_str("&amp;"), _ => out.push(ch)
         }
     }
+    out.push('"');
 }
 
 fn percent_encode_char(ch: char, out: &mut String) {

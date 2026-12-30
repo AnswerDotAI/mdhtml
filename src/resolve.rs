@@ -1,13 +1,12 @@
 //! Shared reference grammar, numbering, raw-payload decoding, and target resolution.
 
-#[cfg(feature = "dom")] use fast5ever::{Dom, NodeId};
 use std::collections::HashMap;
 use std::mem;
 
 use base64::Engine;
 
 use crate::Diagnostic;
-use crate::ast::{AssignedNumber, Attr, BibliographyEntry, Block, Content, Document, Inline, Panel, Reference};
+use crate::ast::{AssignedNumber, Attr, BibliographyEntry, Block, Content, Document, Inline, NodeMut, Panel, Reference};
 
 /// Heading numbering disabled or specified as validated `(lvlText, numFmt)` pairs.
 #[derive(Clone, Debug)]
@@ -83,7 +82,6 @@ pub fn reftypes() -> Vec<(&'static str, (&'static str, &'static str))> {
 }
 
 pub(crate) const VARIANTS: [&str; 4] = ["page", "text", "leaf", "rel"];
-#[cfg(feature = "dom")] pub(crate) const HEADS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
 
 fn quoted_list<'a>(items: impl Iterator<Item = &'a str>) -> String {
     let mut items: Vec<_> = items.collect();
@@ -371,7 +369,7 @@ fn own_prefix(reference: &Reference) -> String { let prefix = normalized(&refere
 
 fn is_unnumbered(attrs: &Attr) -> bool { attrs.has_class("unnumbered") }
 
-struct Scan<'a> { index: ReferenceIndex, references: Vec<&'a Reference>, entries: u32, errors: Vec<String> }
+struct Scan<'a> { index: ReferenceIndex, references: Vec<&'a Reference>, note_order: HashMap<String, usize>, entries: u32, errors: Vec<String> }
 
 impl<'a> Scan<'a> {
     fn new(
@@ -385,9 +383,12 @@ impl<'a> Scan<'a> {
             Some(NumberHeadings::Scheme(scheme)) => Some(NumberHeadings::scheme(scheme)?), Some(option) => Some(option),
             None => meta_value(&meta, "number_headings").map(NumberHeadings::parse).transpose()?
         };
-        let mut scan = Self { index: ReferenceIndex::empty(reftypes, requested), references: Vec::new(), entries: 0, errors: Vec::new() };
+        let mut scan =
+            Self { index: ReferenceIndex::empty(reftypes, requested), references: Vec::new(), note_order: HashMap::new(), entries: 0, errors: Vec::new() };
         scan.index.cite_style = cite_style;
         scan.blocks(&document.blocks, false);
+        // First use in the body determines note order. Unused definitions follow, even if another note cites them.
+        for note in &document.footnotes { scan.note(&note.label); }
         for note in &document.footnotes { scan.blocks(&note.blocks, false); }
         if !scan.errors.is_empty() { return Err(scan.errors.join("; ")); }
         if auto && scan.index.number_headings.is_none() && scan.references.iter().any(|reference| {
@@ -450,9 +451,15 @@ impl<'a> Scan<'a> {
         self.insert_target(&entry.attrs, TargetKind::Citation, &author, number.as_ref(), entry.year.clone());
     }
 
+    fn note(&mut self, label: &str) {
+        let next = self.note_order.len();
+        self.note_order.entry(label.to_string()).or_insert(next);
+    }
+
     fn inlines(&mut self, inlines: &'a [Inline]) {
         for inline in inlines {
             if let Inline::Reference { items, .. } = inline { self.references.extend(items); }
+            if let Inline::FootnoteRef { label } = inline { self.note(label); }
             if let Inline::Span { attrs, children } = inline { self.target(attrs, TargetKind::Text, children, None); }
             if let Some(children) = inline.children() { self.inlines(children); }
         }
@@ -470,6 +477,8 @@ fn prepare_with(document: &mut Document, opts: &BakeOptions, citations_only: boo
     if opts.refs == RefsMode::Resolve { for reference in &scan.references { scan.index.checked(reference)?; } }
     let headings = match &scan.index.number_headings { Some(NumberHeadings::Scheme(scheme)) => Some(HeadingNums::new(scheme.clone())), _ => None };
     let mut baker = Baker { index: scan.index, opts, headings, counts: HashMap::new() };
+    let order = scan.note_order;
+    document.footnotes.sort_by_key(|note| order[&note.label]);
     baker.number_blocks(&mut document.blocks, false);
     for note in &mut document.footnotes { baker.number_blocks(&mut note.blocks, false); }
     resolve_references(document, &baker.index, opts, citations_only)?;
@@ -478,7 +487,8 @@ fn prepare_with(document: &mut Document, opts: &BakeOptions, citations_only: boo
 
 fn resolve_references(document: &mut Document, index: &ReferenceIndex, opts: &BakeOptions, citations_only: bool) -> Result<(), String> {
     let mut warnings = Vec::new();
-    document.transform_inlines(&mut |inline| {
+    document.transform(&mut |node| {
+        let NodeMut::Inline(inline) = node else { return Ok(()); };
         if let Inline::Reference { attrs, items } = inline {
             if citations_only && !items.iter().any(|r| index.targets.get(&r.target).is_some_and(|t| t.kind == TargetKind::Citation)) { return Ok(()); }
             let (mut children, messages) = index.resolve(items, opts.refs, opts.links)?;
@@ -568,14 +578,3 @@ pub fn dialect_css(preview: bool) -> String {
 const TMPL_CSS: &str = include_str!("tmpl.css");
 
 const PREVIEW_CSS: &str = include_str!("preview.css");
-
-#[cfg(feature = "dom")]
-pub(crate) fn elements(dom: &Dom) -> Vec<NodeId> {
-    fn walk(dom: &Dom, id: NodeId, out: &mut Vec<NodeId>) { out.push(id); for child in dom.element_children(id) { walk(dom, child, out); } }
-    let mut out = Vec::new();
-    for child in dom.element_children(fast5ever::DOCUMENT) { walk(dom, child, &mut out); }
-    out
-}
-
-#[cfg(feature = "dom")]
-pub(crate) fn norm_text(dom: &Dom, id: NodeId) -> String { dom.to_text(id).split_whitespace().collect::<Vec<_>>().join(" ") }

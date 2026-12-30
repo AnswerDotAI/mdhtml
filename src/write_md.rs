@@ -3,7 +3,7 @@ use crate::ast::{
     Align, AssignedNumber, Attr, Block, Disclosure, Document, Footnote, Inline, ListItem, Operation, Panel, TableCell, TableEntry, TableRow, bibliography_items,
 };
 use crate::inline::delimiters_pair;
-use crate::render::{EncodeNode, encode_inlines_with, numbered_tex, open_tag, write_close};
+use crate::render::{EncodeNode, encode_inlines_with, numbered_tex, open_cell, open_tag, write_close};
 use std::fmt::Write;
 use std::mem;
 use std::ops::Range;
@@ -61,6 +61,13 @@ impl Renderer<'_> {
     }
 
     fn block(&mut self, block: &Block) -> Result<(), String> {
+        if let Block::Element { tag, attrs, children } = block && tag == "a" {
+            open_tag(tag, attrs, &mut self.out);
+            self.out.push_str("\n\n");
+            self.blocks(children)?;
+            self.out.push_str("</a>\n\n");
+            return Ok(());
+        }
         if let Some(anchor) = block.attrs().and_then(anchor_text) { write!(self.out, "{anchor}\n\n").unwrap(); }
         match block {
             Block::Panel(panel) => self.panel(panel)?,
@@ -97,11 +104,11 @@ impl Renderer<'_> {
             Block::CodeBlock { lang, text, .. } => fenced_block(lang.as_deref().unwrap_or(""), text, &mut self.out),
             Block::Html { raw } => self.html(raw),
             Block::ThematicBreak { .. } => self.out.push_str("---\n\n"),
-            Block::Table { attrs, aligns, head, rows, foot, caption, number } => {
-                if let Some((header, aligns)) = pipe_table(head, rows, foot, aligns) {
-                    self.table(header, rows, &aligns)?;
+            Block::Table { attrs, head, rows, foot, caption, number } => {
+                if let Some(header) = pipe_table(head, rows, foot) {
+                    self.table(header, rows)?;
                     self.out.push('\n');
-                } else { self.html_table(attrs, aligns, head, rows, foot)?; }
+                } else { self.html_table(attrs, head, rows, foot)?; }
                 self.caption(caption, number)?;
             }
             Block::Figure { caption, body, number, .. } => {
@@ -179,28 +186,25 @@ impl Renderer<'_> {
     }
 
     /// Blank lines let GitHub read each cell as Markdown, including its maths and footnotes.
-    fn html_table(&mut self, attrs: &Attr, aligns: &[Align], head: &[TableEntry], rows: &[TableEntry], foot: &[TableEntry]) -> Result<(), String> {
+    fn html_table(&mut self, attrs: &Attr, head: &[TableEntry], rows: &[TableEntry], foot: &[TableEntry]) -> Result<(), String> {
         let mut columns = None;
         open_tag("table", attrs, &mut self.out);
         self.out.push('\n');
-        for (tag, entries, cell_tag) in [("thead", head, "th"), ("tbody", rows, "td"), ("tfoot", foot, "td")] {
+        for (tag, entries) in [("thead", head), ("tbody", rows), ("tfoot", foot)] {
             if entries.is_empty() { continue; }
             writeln!(self.out, "<{tag}>").unwrap();
             for entry in entries {
                 match entry {
                     TableEntry::Row(row) => {
                         open_tag("tr", &row.attrs, &mut self.out);
-                        for (i, cell) in row.cells.iter().enumerate() {
-                            let mut attrs = cell.attrs.clone();
-                            let align = cell_align(cell, i, aligns);
-                            if align != Align::None { attrs.set_pair("align", align.as_str()); }
-                            open_tag(cell_tag, &attrs, &mut self.out);
+                        for cell in &row.cells {
+                            let cell_tag = open_cell(cell, &mut self.out);
                             let body = self.capture_blocks(&cell.content)?;
                             write!(self.out, "\n\n{body}</{cell_tag}>").unwrap();
                         }
                     }
                     TableEntry::Operation(op) => {
-                        let cols = columns.get_or_insert_with(|| crate::ast::table_columns(aligns, head, rows, foot));
+                        let cols = columns.get_or_insert_with(|| crate::ast::table_columns(head, rows, foot));
                         write!(self.out, "<tr><td colspan=\"{cols}\">\n\n").unwrap();
                         self.operation(op, "row")?;
                         self.out.push_str("</td>");
@@ -213,11 +217,11 @@ impl Renderer<'_> {
         self.out.push_str("</table>\n\n");
         Ok(())
     }
-    fn table(&mut self, head: &TableRow, rows: &[TableEntry], aligns: &[Align]) -> Result<(), String> {
+    fn table(&mut self, head: &TableRow, rows: &[TableEntry]) -> Result<(), String> {
         self.table_row(head)?;
         self.out.push('|');
-        for align in aligns {
-            self.out.push_str(match align { Align::Left => ":--- |", Align::Center => ":---: |", Align::Right => "---: |", Align::None => "--- |" });
+        for cell in &head.cells {
+            self.out.push_str(match cell.align { Align::Left => ":--- |", Align::Center => ":---: |", Align::Right => "---: |", Align::None => "--- |" });
         }
         self.out.push('\n');
         for entry in rows {
@@ -296,7 +300,7 @@ impl Renderer<'_> {
         match item {
             Inline::Text(text) => self.text(text),
             Inline::SoftBreak => self.out.push(if self.one_line { ' ' } else { '\n' }),
-            Inline::HardBreak => self.out.push_str(if self.one_line { "<br>" } else { "\\\n" }),
+            Inline::HardBreak => self.out.push_str("<br>"),
             Inline::Emph { children, .. } => self.delimited("*", "em", children, after)?,
             Inline::Strong { children, .. } => self.delimited("**", "strong", children, after)?,
             Inline::Strike { children, .. } => self.delimited("~~", "del", children, after)?,
@@ -437,22 +441,17 @@ fn inline_body(blocks: &[Block]) -> Option<&[Inline]> {
     }
 }
 
-fn cell_align(cell: &TableCell, i: usize, defaults: &[Align]) -> Align {
-    if cell.align == Align::None { defaults.get(i).copied().unwrap_or_default() } else { cell.align }
-}
-
-/// The header row and column alignments of a table that a pipe table can hold.
-fn pipe_table<'a>(head: &'a [TableEntry], rows: &[TableEntry], foot: &[TableEntry], defaults: &[Align]) -> Option<(&'a TableRow, Vec<Align>)> {
+/// The header row of a table that a pipe table can hold.
+fn pipe_table<'a>(head: &'a [TableEntry], rows: &[TableEntry], foot: &[TableEntry]) -> Option<&'a TableRow> {
     let [TableEntry::Row(header)] = head else { return None; };
     if !foot.is_empty() || header.cells.is_empty() { return None; }
-    let align = |(i, cell): (usize, &TableCell)| cell_align(cell, i, defaults);
-    let aligns: Vec<_> = header.cells.iter().enumerate().map(align).collect();
-    for entry in head.iter().chain(rows) {
+    let align = |cell: &TableCell| cell.align;
+    for (i, entry) in head.iter().chain(rows).enumerate() {
         let TableEntry::Row(row) = entry else { return None; };
-        if !row.attrs.is_empty() || !row.cells.iter().enumerate().map(align).eq(aligns.iter().copied()) { return None; }
-        if row.cells.iter().any(|cell| !cell.attrs.is_empty() || inline_body(&cell.content).is_none()) { return None; }
+        if !row.attrs.is_empty() || !row.cells.iter().map(align).eq(header.cells.iter().map(align)) { return None; }
+        if row.cells.iter().any(|cell| cell.header != (i == 0) || !cell.attrs.is_empty() || inline_body(&cell.content).is_none()) { return None; }
     }
-    Some((header, aligns))
+    Some(header)
 }
 
 fn generated_html(text: &str) -> String {

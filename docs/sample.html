@@ -1,5 +1,11 @@
 <h1>mdhtml feature sample</h1>
-<p>This page is the DRY source of the feature tour: each section gives the Markdown source for one feature, fenced as <code>markdown</code>. <code>mdhtml.tools.sample_md()</code> expands every such fence by copying its body in unfenced immediately below, so the tour shows each feature's source and its rendering without either being written twice. The expanded document is checked in as <code>examples/sample-render.md</code>, and rendered as <code>docs/sample.html</code>. The document opens with a <code>key: value</code> frontmatter block, which <code>viewmd</code> strips from the content, shows as a metadata table, and uses for the page title.</p>
+<p>This page is the DRY source of the feature tour: each section gives the Markdown source
+for one feature, fenced as <code>markdown</code>. <code>mdhtml.tools.sample_md()</code> expands every such fence
+by copying its body in unfenced immediately below, so the tour shows each feature's source
+and its rendering without either being written twice. The expanded document is checked in
+as <code>examples/sample-render.md</code>, and rendered as <code>docs/sample.html</code>. The document opens
+with a <code>key: value</code> frontmatter block, which <code>viewmd</code> strips from the content, shows as a
+metadata table, and uses for the page title.</p>
 <h2>Headings, paragraphs, and inline formatting</h2>
 <pre><code class="language-markdown">### Project notes {#project-notes .section-title}
 
@@ -7,7 +13,8 @@ This paragraph uses *emphasis*, **strong emphasis**, `inline code`,
 ~~deleted text~~, ==highlighted text==, E=mc^2^, and H~2~O.
 </code></pre>
 <h3 id="project-notes" class="section-title">Project notes</h3>
-<p>This paragraph uses <em>emphasis</em>, <strong>strong emphasis</strong>, <code>inline code</code>, <del>deleted text</del>, <mark>highlighted text</mark>, E=mc<sup>2</sup>, and H<sub>2</sub>O.</p>
+<p>This paragraph uses <em>emphasis</em>, <strong>strong emphasis</strong>, <code>inline code</code>,
+<del>deleted text</del>, <mark>highlighted text</mark>, E=mc<sup>2</sup>, and H<sub>2</sub>O.</p>
 <p>All six heading levels are available; deeper levels suit finely nested material:</p>
 <pre><code class="language-markdown">#### Milestones
 
@@ -27,10 +34,12 @@ Angle links work too: &lt;https://example.com/spec&gt;.
 
 ![A small thumbnail](puppy.jpg){.thumbnail width="96" height="48"}
 </code></pre>
-<p><a href="https://www.fast.ai/" class="external" rel="nofollow">fast.ai</a> is a normal link with attributes.</p>
-<p>Bare links such as <a href="https://example.org/docs">https://example.org/docs</a> are linked automatically. Angle links work too: <a href="https://example.com/spec">https://example.com/spec</a>.</p>
+<p><a href="https://www.fast.ai/" class="external" rel="nofollow">fast.ai</a> is a normal link
+with attributes.</p>
+<p>Bare links such as <a href="https://example.org/docs">https://example.org/docs</a> are linked automatically.
+Angle links work too: <a href="https://example.com/spec">https://example.com/spec</a>.</p>
 <figure class="thumbnail">
-<img src="puppy.jpg" alt="A small thumbnail" width="96" height="48">
+<img src="puppy.jpg" alt="A small thumbnail" width="96" height="48" />
 <figcaption>A small thumbnail</figcaption>
 </figure>
 <h2>Lists and tasks</h2>
@@ -61,9 +70,9 @@ Angle links work too: &lt;https://example.com/spec&gt;.
 <li>Add a stylesheet</li>
 </ol>
 <ul class="task-list">
-<li><input type="checkbox" disabled="disabled" checked="checked"> Tables</li>
-<li><input type="checkbox" disabled="disabled" checked="checked"> Footnotes</li>
-<li><input type="checkbox" disabled="disabled"> Final polish</li>
+<li><input type="checkbox" disabled="disabled" checked="checked" /> Tables</li>
+<li><input type="checkbox" disabled="disabled" checked="checked" /> Footnotes</li>
+<li><input type="checkbox" disabled="disabled" /> Final polish</li>
 </ul>
 <h2>Block quotes and rules</h2>
 <pre><code class="language-markdown">&gt; A block quote can contain normal inline Markdown.
@@ -96,18 +105,45 @@ Angle links work too: &lt;https://example.com/spec&gt;.
 <tr><td align="left">HTML</td><td align="center">ready</td><td align="right">raw or markdown-enabled</td></tr>
 </tbody>
 </table>
-<p>Complex tables — row and column spans, block content, a <code>colwidths</code> attribute with fixed and fractional tracks — are written as raw HTML table soup:</p>
-<pre><code class="language-markdown">&lt;table colwidths="1.2in 1fr 2fr"&gt;
-&lt;tr&gt;&lt;th&gt;Property&lt;/th&gt;&lt;th&gt;&lt;/th&gt;&lt;th&gt;Earth&lt;/th&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td rowspan="2"&gt;Temperature 1961-1990&lt;/td&gt;&lt;td&gt;min&lt;/td&gt;&lt;td&gt;-89.2 °C&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;mean&lt;/td&gt;&lt;td&gt;14 °C&lt;/td&gt;&lt;/tr&gt;
-&lt;/table&gt;
+<p>In a pipe table, <code>||</code> extends the cell on its left, <code>|^|</code> extends the cell above, and <code>| |</code> is empty.</p>
+<pre><code class="language-markdown">| Property || Earth |
+|---|---|---:|
+| Temperature 1961-1990 | min | -89.2 °C |
+|^| mean | 14 °C |
+{: colwidths="1.2in 1fr 2fr"}
 </code></pre>
 <table colwidths="1.2in 1fr 2fr">
+<thead>
+<tr><th colspan="2">Property</th><th align="right">Earth</th></tr>
+</thead>
 <tbody>
-<tr><td>Property</td><td></td><td>Earth</td></tr>
-<tr><td rowspan="2">Temperature 1961-1990</td><td>min</td><td>-89.2 °C</td></tr>
-<tr><td>mean</td><td>14 °C</td></tr>
+<tr><td rowspan="2">Temperature 1961-1990</td><td>min</td><td align="right">-89.2 °C</td></tr>
+<tr><td>mean</td><td align="right">14 °C</td></tr>
+</tbody>
+</table>
+<p>For several blocks in a cell, use a list-table. Each outer bullet starts a row and each inner bullet starts a cell.</p>
+<pre><code class="language-markdown">::: list-table {.sig-block custom-style="Borderless Table"}
+* - {: colspan=2} **Accepted and agreed**
+* - {: rowspan=2} **Company**
+
+    Signatories:
+
+    - Director
+    - Witness
+  - Signature: __________________
+* - Date: __________________
+:::
+</code></pre>
+<table class="sig-block" custom-style="Borderless Table">
+<tbody>
+<tr><td colspan="2"><strong>Accepted and agreed</strong></td></tr>
+<tr><td rowspan="2"><strong>Company</strong><p>Signatories:</p>
+<ul>
+<li>Director</li>
+<li>Witness</li>
+</ul>
+</td><td>Signature: __________________</td></tr>
+<tr><td>Date: __________________</td></tr>
 </tbody>
 </table>
 <h2>Code</h2>
@@ -122,14 +158,15 @@ fn main() {
     let indented_code = true;
 </code></pre>
 <p>Inline code uses backticks, as in <code>Options::default()</code>.</p>
-<pre id="example-code" class="rust numberLines" startfrom="10"><code class="language-rust">fn main() {
+<pre id="example-code" class="rust numberLines" startFrom="10"><code class="language-rust">fn main() {
     println!("hello from mdhtml");
 }
 </code></pre>
 <pre><code>let indented_code = true;
 </code></pre>
 <h2>Mermaid diagrams</h2>
-<p>A <code>mermaid</code> code fence is an ordinary code block to the dialect; <code>md2html</code> and <code>viewmd</code> emit it as a <code>&lt;pre class="mermaid"&gt;</code> carrier and load mermaid.js to draw it in place:</p>
+<p>A <code>mermaid</code> code fence is an ordinary code block to the dialect; <code>md2html</code> and <code>viewmd</code>
+emit it as a <code>&lt;pre class="mermaid"&gt;</code> carrier and load mermaid.js to draw it in place:</p>
 <pre><code class="language-markdown">```mermaid
 graph LR
   md[Markdown] --&gt; mdhtml[MDHTML] --&gt; html[HTML]
@@ -166,7 +203,8 @@ Bracketed spans work too: [small but important]{.small .important}.
 Code spans can have attributes: `render()`{.api-call}.
 </code></pre>
 <p id="important-note" class="lead" data-kind="sample">This paragraph gets attributes from the following block IAL.</p>
-<p>Bracketed spans work too: <span class="small important">small but important</span>. Code spans can have attributes: <code class="api-call">render()</code>.</p>
+<p>Bracketed spans work too: <span class="small important">small but important</span>.
+Code spans can have attributes: <code class="api-call">render()</code>.</p>
 <h2>Definition lists</h2>
 <pre><code class="language-markdown">mdhtml
 : A Markdown parser that renders MDHTML fragments.
@@ -211,10 +249,12 @@ They can contain normal **md**. This is an ordinary div, not a callout.
 </code></pre>
 <div id="card-box" class="card">
 <h3>A fenced div</h3>
-<p>Fenced divs are useful for notes, cards, columns, and other styled sections. They can contain normal <strong>md</strong>. This is an ordinary div, not a callout.</p>
+<p>Fenced divs are useful for notes, cards, columns, and other styled sections.
+They can contain normal <strong>md</strong>. This is an ordinary div, not a callout.</p>
 </div>
 <h2>Callouts and disclosure panels</h2>
-<p>The first heading labels the panel; it is not a document heading. Headings later in the body retain their normal meaning. Print exports always include the body.</p>
+<p>The first heading labels the panel; it is not a document heading. Headings later
+in the body retain their normal meaning. Print exports always include the body.</p>
 <pre><code class="language-markdown">::: {.callout-tip #tip-box}
 ### A useful tip
 
@@ -266,16 +306,31 @@ A disclosure panel does not have to be a callout.
 <h3>Raw HTML section</h3>
 <p>Raw HTML can stay open across blank lines until its matching close tag.</p>
 </section>
+<p>Put the opening and closing tags on their own lines to parse Markdown inside a container:</p>
+<pre><code class="language-markdown">&lt;section markdown="1" class="notes"&gt;
+Press &lt;kbd&gt;**Ctrl**&lt;/kbd&gt; to select more than one item.
+&lt;/section&gt;
+</code></pre>
+<section class="notes">
+<p>Press <kbd><strong>Ctrl</strong></kbd> to select more than one item.</p>
+</section>
 <h2>The HTML subset</h2>
-<p>Raw HTML is a defined subset: the elements Markdown itself can produce, the conventional phrasing tags like <code>&lt;u&gt;</code> and <code>&lt;kbd&gt;</code>, and custom elements. Anything else — scripts, styles, frames, and the rest — renders as visible text instead of being parsed, so pasted markup can never restyle the page or swallow the document:</p>
+<p>Raw HTML is a defined subset: the elements Markdown itself can produce, the
+conventional phrasing tags like <code>&lt;u&gt;</code> and <code>&lt;kbd&gt;</code>, and custom elements.
+Anything else — scripts, styles, frames, and the rest — renders as visible
+text instead of being parsed, so pasted markup can never restyle the page or
+swallow the document:</p>
 <pre><code class="language-markdown">Literal, not markup: &lt;blink&gt;old tags&lt;/blink&gt; and &lt;script&gt;alert(1)&lt;/script&gt;.
 
 Accepted: &lt;u&gt;underline&lt;/u&gt;, &lt;kbd&gt;Ctrl&lt;/kbd&gt;, and
 &lt;custom-card kind="note"&gt;custom elements&lt;/custom-card&gt;.
 </code></pre>
 <p>Literal, not markup: &lt;blink&gt;old tags&lt;/blink&gt; and &lt;script&gt;alert(1)&lt;/script&gt;.</p>
-<p>Accepted: <u>underline</u>, <kbd>Ctrl</kbd>, and <custom-card kind="note">custom elements</custom-card>.</p>
-<p>For full-fidelity HTML anywhere, use a raw block: a fenced code block whose info string is <code>{=html}</code> passes its body through untouched (and inline, <code>`&lt;wbr&gt;`{=html}</code>):</p>
+<p>Accepted: <u>underline</u>, <kbd>Ctrl</kbd>, and
+<custom-card kind="note">custom elements</custom-card>.</p>
+<p>For full-fidelity HTML anywhere, use a raw block: a fenced code block whose
+info string is <code>{=html}</code> passes its body through untouched (and inline,
+<code>`&lt;wbr&gt;`{=html}</code>):</p>
 <pre><code class="language-markdown">```{=html}
 &lt;details&gt;&lt;summary&gt;Raw HTML block&lt;/summary&gt;Any markup at all.&lt;/details&gt;
 ```
@@ -283,7 +338,9 @@ Accepted: &lt;u&gt;underline&lt;/u&gt;, &lt;kbd&gt;Ctrl&lt;/kbd&gt;, and
 <script type="application/vnd.mdhtml.raw" data-format="html"><details><summary>Raw HTML block</summary>Any markup at all.</details>
 </script>
 <h2>Captions and figures</h2>
-<p>A paragraph that is exactly one image becomes a figure when <code>implicit_figures=True</code>, with the alt text as its caption. A <code>: caption</code> line glued directly under a table captions the table, and its trailing attribute list applies to the table:</p>
+<p>A paragraph that is exactly one image becomes a figure when <code>implicit_figures=True</code>,
+with the alt text as its caption. A <code>: caption</code> line glued directly under a table captions the table, and
+its trailing attribute list applies to the table:</p>
 <pre><code class="language-markdown">![A cute puppy](puppy.jpg){#fig-diagram width="180"}
 
 | Stage | Days |
@@ -293,7 +350,7 @@ Accepted: &lt;u&gt;underline&lt;/u&gt;, &lt;kbd&gt;Ctrl&lt;/kbd&gt;, and
 : Delivery stages {#tbl-stages}
 </code></pre>
 <figure id="fig-diagram">
-<img src="puppy.jpg" alt="A cute puppy" width="180">
+<img src="puppy.jpg" alt="A cute puppy" width="180" />
 <figcaption>A cute puppy</figcaption>
 </figure>
 <table id="tbl-stages">
@@ -307,7 +364,8 @@ Accepted: &lt;u&gt;underline&lt;/u&gt;, &lt;kbd&gt;Ctrl&lt;/kbd&gt;, and
 </tbody>
 </table>
 <h2>Cross-references</h2>
-<p>Bracketed <code>@</code> references point at ids and render per backend (the docx exporter makes live REF fields). Sections here get ids automatically from their text:</p>
+<p>Bracketed <code>@</code> references point at ids and render per backend (the docx exporter
+makes live REF fields). Sections here get ids automatically from their text:</p>
 <pre><code class="language-markdown">### Payment terms {#sec-payment}
 
 #### Late fees {#sec-late}
@@ -321,7 +379,12 @@ page [-@sec-late]{ref=page}, paragraph [-@sec-late]{ref=leaf} of
 </code></pre>
 <h3 id="sec-payment">Payment terms</h3>
 <h4 id="sec-late">Late fees</h4>
-<p>Interest accrues per <a href="#sec-late" data-ref=""></a>, within <a href="#sec-payment" data-ref="bare"></a>, as set out in <a href="#sec-late" data-ref="">Clause</a>. The terms in <span data-refs=""><a href="#sec-payment" data-ref=""></a><a href="#sec-late" data-ref=""></a></span> survive termination. See also <a href="#fig-diagram" data-ref=""></a> and <a href="#tbl-stages" data-ref="bare"></a>, or the mixed pair <span data-refs=""><a href="#fig-diagram" data-ref=""></a><a href="#tbl-stages" data-ref=""></a></span>. Variants: the <a href="#sec-late" data-ref="bare text"></a> clause, on page <a href="#sec-late" data-ref="bare page"></a>, paragraph <a href="#sec-late" data-ref="bare leaf"></a> of <a href="#sec-late" data-ref="bare rel"></a>.</p>
+<p>Interest accrues per <a href="#sec-late" data-ref=""></a>, within <a href="#sec-payment" data-ref="bare"></a>, as set out in
+<a href="#sec-late" data-ref="">Clause</a>. The terms in <span data-refs><a href="#sec-payment" data-ref=""></a><a href="#sec-late" data-ref=""></a></span> survive termination.
+See also <a href="#fig-diagram" data-ref=""></a> and <a href="#tbl-stages" data-ref="bare"></a>, or the mixed pair
+<span data-refs><a href="#fig-diagram" data-ref=""></a><a href="#tbl-stages" data-ref=""></a></span>. Variants: the <a href="#sec-late" data-ref="bare text"></a> clause, on
+page <a href="#sec-late" data-ref="bare page"></a>, paragraph <a href="#sec-late" data-ref="bare leaf"></a> of
+<a href="#sec-late" data-ref="bare rel"></a>.</p>
 <h2>Citations and bibliographies</h2>
 <p>Bibliography terms contain explicit citation-author text, keys and optional year text. Their definitions are formatted entries. Use <code>cite_style: numeric</code> in frontmatter for numbered citations in bibliography order.</p>
 <pre><code class="language-markdown">The method builds on [@howard2018]. [@howard2018]{ref=text} report the results. See [see @merity2017, p. 3], or suppress the author with [-@howard2018].
@@ -346,7 +409,9 @@ Merity et al. {#merity2017 year=forthcoming}
 </dl>
 </div>
 <h2>Raw passthrough</h2>
-<p>A fenced block whose info string is <code>{=name}</code>, or inline code followed by <code>{=name}</code>, passes through for the converter that understands that format; everyone else drops it:</p>
+<p>A fenced block whose info string is <code>{=name}</code>, or inline code followed by
+<code>{=name}</code>, passes through for the converter that understands that format;
+everyone else drops it:</p>
 <pre><code class="language-markdown">```{=docx}
 &lt;w:p&gt;&lt;w:r&gt;&lt;w:br w:type="page"/&gt;&lt;/w:r&gt;&lt;/w:p&gt;
 ```
@@ -426,7 +491,8 @@ Standard processing applies.
 <section class="footnotes" role="doc-endnotes">
 <ol>
 <li id="fn-sample-note">
-Footnotes can contain <em>inline Markdown</em> and links such as <a href="https://example.org/">https://example.org/</a>. <a href="#fnref-sample-note" class="footnote-backref" role="doc-backlink">↩</a></li>
+Footnotes can contain <em>inline Markdown</em> and links such as
+<a href="https://example.org/">https://example.org/</a>. <a href="#fnref-sample-note" class="footnote-backref" role="doc-backlink">↩</a></li>
 <li id="fn-__note1">
 Inline footnotes hold arbitrary <em>inline</em> Markdown. <a href="#fnref-__note1" class="footnote-backref" role="doc-backlink">↩</a></li>
 </ol>

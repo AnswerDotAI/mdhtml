@@ -11,7 +11,7 @@ from fastcore.meta import delegates
 from fastcore.script import call_parse
 from fastcore.xtras import to_data_url
 
-from . import dialect_css, math_js, meta_table, mdhtml2dom, mdhtml2html, parse_md
+from . import dialect_css, math_js, meta_table, mdhtml2html, parse_md
 from .export import _fastpylight, image_source
 from .mustache import MUSTACHE, mustache_pill
 from ._cli import parse_args, read_src
@@ -22,7 +22,7 @@ RefsMode = str_enum('RefsMode', 'ids', 'lenient', 'resolve')
 HlMode = str_enum('HlMode', 'spans', 'api', 'off')
 NumMode = str_enum('NumMode', 'legal', 'decimal', 'false')
 KATEX = "https://cdn.jsdelivr.net/npm/katex@0.16.22/dist"
-MERMAID = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs"
+MERMAID = "https://cdn.jsdelivr.net/npm/mermaid@13/dist/mermaid.esm.min.mjs"
 ANSWERUI_CSS = "https://cdn.jsdelivr.net/npm/@answerdotai/answerui@0/answerui/assets/styles.css"
 CACHE = Path.home() / ".cache" / "md2html"
 
@@ -35,29 +35,24 @@ def _browse(title, html):
     webbrowser.open(dest.as_uri())
 
 
-def _imgs(el):
-    for c in el.element_children:
-        if c.name == "img": yield c
-        yield from _imgs(c)
-
-
 @delegates(mdhtml2html)
 def _render(file, src, hl, *, inline, stream=None, warnings=(), **kwargs):
     "Render the body with metadata. Embed local images when the page will open from the cache."
+    if inline:
+        base = Path(file).resolve().parent if file else Path.cwd()
+        def embed(url, image):
+            if not image: return
+            path,_ = image_source(url)
+            if not path or not (p := base/path).is_file(): return
+            try: return to_data_url(p)
+            except ValueError: return to_data_url(p, "application/octet-stream")
+        src = src.map_urls(embed)
     html = mdhtml2html(src, hl=None if hl == HlMode.off else hl, **kwargs)
     for w in (*warnings, *html.warnings): print(w, file=stream)
     meta = src.meta
     title = meta.get("title") or (Path(file).stem if file else "mdhtml")
     if meta: html = meta_table(meta) + html
-    if not inline: return title,html
-    base = Path(file).resolve().parent if file else Path.cwd()
-    frag = mdhtml2dom(html)
-    for img in _imgs(frag):
-        path,_ = image_source(img.attrs.get("src", ""))
-        if not path or not (p := base/path).is_file(): continue
-        try: img.attrs["src"] = to_data_url(p)
-        except ValueError: img.attrs["src"] = to_data_url(p, "application/octet-stream")
-    return title,frag.to_html()
+    return title,html
 
 
 def _code_wrap(html, lang, text):
@@ -100,7 +95,7 @@ def page(
     katex = (f'<link rel="stylesheet" href="{KATEX}/katex.min.css">\n'
         f'<script type="module">import katex from "{KATEX}/katex.mjs";\n{math_js()}</script>') if math else ""
     mermaid = (f'<script type="module">import mermaid from "{MERMAID}";\n'
-        "mermaid.initialize({startOnLoad: true, theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'default'});"
+        "mermaid.initialize({theme: 'auto'});"
         "</script>") if 'class="mermaid"' in body else ""
     return f"""<!doctype html>
 <html>
