@@ -1,4 +1,4 @@
-use mdhtml::{wiki2md, wiki2mdhtml};
+use mdhtml::{wiki2gfm, wiki2mdhtml};
 
 #[test]
 fn lowers_core_wikitext_structure() {
@@ -60,15 +60,15 @@ fn simple_tables_lower_and_structural_expansion_falls_back() {
 | b
 | 2
 |}"#;
-    let markdown = wiki2md(source);
+    let markdown = wiki2gfm(source);
     assert!(markdown.contains("| Name | Value |"), "{markdown}");
-    assert!(markdown.contains(r"| a | \(x-y\) |"), "{markdown}");
+    assert!(markdown.contains("| a | $x-y$ |"), "{markdown}");
     let html = wiki2mdhtml(source);
     assert!(html.contains("<table class=\"wikitable\">"), "{html}");
     assert!(html.contains("<th>Name</th><th>Value</th>"), "{html}");
     assert!(html.contains("<td>a</td><td><span class=\"math inline\">x-y</span></td>"), "{html}");
 
-    let cited = wiki2md(&source.replace("| 2", "| 2<ref>{{cite web|url=x}}</ref>"));
+    let cited = wiki2gfm(&source.replace("| 2", "| 2<ref>{{cite web|url=x}}</ref>"));
     assert!(cited.contains("| b | 2[^__note1] |"), "{cited}");
 
     let raw = wiki2mdhtml("{|\n! a {{!}} b\n|}");
@@ -88,11 +88,11 @@ fn media_is_a_structured_image() {
 }
 
 #[test]
-fn math_uses_bracket_delimiters() {
-    let markdown = wiki2md("Inline <math>x-y</math>.\n\n<math display=\"block\">z^2</math>\n\n:<math>q</math>.");
-    assert!(markdown.contains(r"Inline \(x-y\)."), "{markdown}");
-    assert!(markdown.contains("\\[\nz^2\n\\]"), "{markdown}");
-    assert!(markdown.contains("\\[\nq.\n\\]"), "{markdown}");
+fn math_uses_dollars_in_gfm() {
+    let markdown = wiki2gfm("Inline <math>x-y</math>.\n\n<math display=\"block\">z^2</math>\n\n:<math>q</math>.");
+    assert!(markdown.contains("Inline $x-y$."), "{markdown}");
+    assert!(markdown.contains("$$\nz^2\n$$"), "{markdown}");
+    assert!(markdown.contains("$$\nq.\n$$"), "{markdown}");
     let html = wiki2mdhtml("Inline <math>x-y</math>.\n\n<math display=\"block\">z^2</math>");
     assert!(html.contains("<span class=\"math inline\">x-y</span>"), "{html}");
     assert!(html.contains("<div class=\"math display\">z^2</div>"), "{html}");
@@ -129,7 +129,7 @@ fn standalone_html_list_items_do_not_open_raw_blocks() {
 fn multiline_templates_and_references_reach_the_inline_scanner_whole() {
     let source = "Before<ref>{{cite web\n|url=x}}</ref>.\n\n{{Infobox\n|name=Example\n|nested={{small|yes}}\n|link=[[d|e]]\n}}\n\nAfter";
     let document = mdhtml::parse_wikitext(source);
-    let markdown = mdhtml::render_md(&document);
+    let markdown = mdhtml::render_gfm(&document);
     assert!(!markdown.contains("<ref"), "{markdown}");
     let label = &document.footnotes[0].label;
     assert!(markdown.contains(&format!("Before[^{label}]")) && markdown.contains(&format!("[^{label}]:")), "{markdown}");

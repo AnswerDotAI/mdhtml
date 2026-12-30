@@ -6,7 +6,7 @@ pub fn parse(src: &str) -> Document { document::parse(src) }
 
 pub fn wiki2mdhtml(src: &str) -> String { crate::render(&parse(src)) }
 
-pub fn wiki2md(src: &str) -> String { crate::render_md(&parse(src)) }
+pub fn wiki2gfm(src: &str) -> String { crate::render_gfm(&parse(src)) }
 
 fn html_list_item(line: &str) -> Option<&str> {
     let line = line.trim();
@@ -183,11 +183,11 @@ mod document {
                 flush_para(&mut blocks, &mut para, &mut notes);
                 let (mut items, mut next) = (Vec::new(), Some(first));
                 while let Some(body) = next {
-                    items.push(ListItem { attrs: Attr::default(), checked: None, blocks: vec![paragraph(inlines(body, &mut notes))] });
+                    items.push(ListItem { attrs: Attr::default(), checked: None, blocks: Block::prose(inlines(body, &mut notes)) });
                     at += 1;
                     next = lines.get(at).and_then(|l| html_list_item(l));
                 }
-                blocks.push(Block::List { attrs: Attr::default(), ordered: false, start: 1, tight: true, items });
+                blocks.push(Block::List { attrs: Attr::default(), ordered: false, start: 1, items });
             } else if line.starts_with(' ') {
                 flush_para(&mut blocks, &mut para, &mut notes);
                 let start = at;
@@ -268,12 +268,19 @@ mod document {
 
     fn flush_para(blocks: &mut Vec<Block>, lines: &mut Vec<&str>, notes: &mut Vec<Footnote>) {
         if !lines.is_empty() {
-            let mut children = inlines(&lines.join("\n"), notes);
-            if matches!(children.as_slice(), [Inline::Math { display: true, .. }]) && let Some(Inline::Math { attrs, tex, .. }) = children.pop() {
-                blocks.push(Block::Math { attrs, tex, number: None });
-            } else { blocks.push(paragraph(children)); }
+            let text = lines.join("\n");
+            blocks.push(match tagged_span(&text, "math") {
+                Some((header, Some(tex), end)) if displayed(header) && text[end..].trim().is_empty() => {
+                    Block::Math { attrs: Attr::default(), tex: tex.into(), number: None }
+                }
+                _ => paragraph(inlines(&text, notes)),
+            });
             lines.clear();
         }
+    }
+
+    fn displayed(header: &str) -> bool {
+        header.split_whitespace().any(|part| matches!(part.to_ascii_lowercase().as_str(), "display=block" | "display='block'" | "display=\"block\""))
     }
 
     fn list_prefix(line: &str) -> Option<&str> {
@@ -297,7 +304,10 @@ mod document {
         let marker = items.peek().unwrap().markers[depth];
         let mut run = Vec::new();
         while items.peek().is_some_and(|item| item.markers.get(depth) == Some(&marker)) {
-            let text = items.next_if(|item| item.markers.len() == depth + 1).map(|item| paragraph(inlines(item.body, notes)));
+            let text = items.next_if(|item| item.markers.len() == depth + 1).map(|item| {
+                let children = inlines(item.body, notes);
+                if marker == b':' { Block::Paragraph { attrs: Attr::default(), children } } else { Block::Plain { children } }
+            });
             run.push(text.into_iter().chain(list_level(items, depth + 1, notes)).collect());
         }
         run
@@ -320,7 +330,7 @@ mod document {
                 },
                 _ => {
                     let items = list_items(items, depth, notes).into_iter().map(|blocks| ListItem { attrs: attrs(), checked: None, blocks }).collect();
-                    Block::List { attrs: attrs(), ordered: marker == b'#', start: 1, tight: true, items }
+                    Block::List { attrs: attrs(), ordered: marker == b'#', start: 1, items }
                 }
             });
         }
@@ -365,13 +375,15 @@ mod document {
         let width = raw_rows.first()?.1.len();
         if width == 0 || !raw_rows[0].0 || raw_rows.iter().any(|(_, cells)| cells.len() != width) { return None; }
         let caption = raw_caption.map(|text| inlines(text, notes)).unwrap_or_default();
-        let mut make_row = |cells: Vec<&str>| TableRowData { attrs: Attr::default(), cells: cells.into_iter()
-                .map(|cell| TableCellData { attrs: Attr::default(), align: Align::None, content: Block::prose(inlines(cell.trim(), notes)) }).collect() };
-        let mut rows_iter = raw_rows.into_iter();
-        let head = vec![TableEntry::Row(make_row(rows_iter.next().unwrap().1))];
-        let rows = rows_iter.map(|(_, cells)| TableEntry::Row(make_row(cells))).collect();
-        Some(Block::Table { attrs: if attrs.is_empty() { Attr::default() } else { Attr::with_class("wikitable") }, aligns: vec![Align::None; width], head, rows,
-            foot: Vec::new(), caption, number: None })
+        let mut rows = raw_rows.into_iter().map(|(header, cells)| {
+            TableEntry::Row(TableRowData { attrs: Attr::default(), cells: cells.into_iter()
+                    .map(|cell| TableCellData { header, attrs: Attr::default(), align: Align::None, content: Block::prose(inlines(cell.trim(), notes)) })
+                    .collect() })
+        });
+        let head = vec![rows.next().unwrap()];
+        let rows = rows.collect();
+        Some(Block::Table { attrs: if attrs.is_empty() { Attr::default() } else { Attr::with_class("wikitable") }, head, rows, foot: Vec::new(), caption,
+            number: None })
     }
 
     fn push_text(items: &mut Vec<Inline>, text: &str) {
@@ -417,9 +429,8 @@ mod document {
         if starts_tag(src, "math") {
             let Some((header, body, end)) = tagged_span(src, "math") else { return raw(out, "wikitext", src.len()) };
             let Some(tex) = body else { return raw(out, "wikitext", end) };
-            let display =
-                header.split_whitespace().any(|part| matches!(part.to_ascii_lowercase().as_str(), "display=block" | "display='block'" | "display=\"block\""));
-            out.push(Inline::Math { attrs: Attr::default(), display, tex: tex.to_string() });
+            let display = if displayed(header) { "\\displaystyle " } else { "" };
+            out.push(Inline::Math { attrs: Attr::default(), tex: format!("{display}{tex}") });
             return Some(end);
         }
         for (open, close) in [("{{{", "}}}"), ("{{", "}}"), ("[[", "]]")] {
@@ -567,6 +578,18 @@ mod document {
         out.push_str(rest);
         out.trim().to_string()
     }
+    // #tag:math expands nested operations, but its TeX is not wiki prose.
+    fn math_argument(mut src: &str, notes: &mut Vec<Footnote>) -> Vec<Inline> {
+        let mut out = Vec::new();
+        while let Some(at) = src.find("{{") {
+            if at > 0 { out.push(Inline::Text(src[..at].into())); }
+            src = &src[at..];
+            let Some(len) = construct(src, &mut out, notes) else { break };
+            src = &src[len..];
+        }
+        if !src.is_empty() { out.push(Inline::Text(src.into())); }
+        out
+    }
     fn operation(kind: &str, body: &str, source: &str, notes: &mut Vec<Footnote>) -> Inline {
         let parts = split_top(body, "|");
         let head = strip_comments(parts[0]);
@@ -578,9 +601,13 @@ mod document {
             let (name, first) = rest.split_once(':').unwrap_or((rest, ""));
             ("function", name.trim(), (!first.is_empty()).then_some(first))
         } else { ("transclude", head, None) };
-        let args = first.into_iter().chain(parts[1..].iter().copied()).map(|arg| {
-            let (name, value) = named_arg(arg);
-            OperationArg { name: name.map(str::to_string), content: Block::prose(inlines(value.trim(), notes)) }
+        let tag = action == "function" && name.eq_ignore_ascii_case("tag");
+        let math = tag && first.is_some_and(|s| s.trim().eq_ignore_ascii_case("math"));
+        let args = first.into_iter().chain(parts[1..].iter().copied()).enumerate().map(|(i, arg)| {
+            let (name, value) = if tag && i < 2 { (None, arg) } else { named_arg(arg) };
+            let value = value.trim();
+            let children = if math && i == 1 { math_argument(value, notes) } else { inlines(value, notes) };
+            OperationArg { name: name.map(str::to_string), content: vec![paragraph(children)] }
         }).collect();
         Inline::Operation(Operation { syntax: "mediawiki".into(), action: action.into(), name: name.into(), args, content: None })
     }

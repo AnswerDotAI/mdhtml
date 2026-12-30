@@ -3,8 +3,8 @@ use crate::entity::{decode_entities, decode_escaped};
 
 pub fn parse_attr_line(line: &str) -> Option<Attr> {
     let t = line.trim();
-    if !(t.starts_with("{:") && t.ends_with('}')) { return None; }
-    Some(parse_attrs_body(&t[2..t.len() - 1]))
+    let (attr, end) = parse_span_ial(t)?;
+    (end == t.len()).then_some(attr)
 }
 
 /// The byte range of the trailing attr group `strip_trailing_attr` would consume from `src`, if its end-trimmed tail parses as one.

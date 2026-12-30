@@ -2,7 +2,7 @@ import shutil
 
 import pytest
 
-from mdhtml import parse_md, md2mdhtml, mdhtml2pdf, mdhtml2typst
+from mdhtml import parse_md, mdhtml2pdf, mdhtml2typst
 from mdhtml.mustache import MUSTACHE
 
 
@@ -44,6 +44,7 @@ E=mc^2
 $$
 
 Pay {{amt}} now.
+Before <template>hidden [@missing]</template><template data-op="x:y">hidden words</template> after.
 
 See [Notes](#sec-notes).
 
@@ -86,17 +87,18 @@ See [Notes](#sec-notes).
     plain = mdhtml2typst(doc, number_headings={'':'decimal', r'Section "A"\%2':'decimal'})
     assert r'"Section \"A\"\\"' in plain
     assert 'amt' not in plain and 'stroke: none' not in plain and 'inset: 10pt' not in plain
+    assert 'hidden' not in plain and '#field("hidden words")' in out
 
 
 def test_table_cell_alignment():
-    out = mdhtml2typst('<table><thead><tr><th align="right">A</th></tr></thead>'
-        '<tbody><tr><td align="center">B</td></tr><tr><td>C</td></tr></tbody></table>')
-    assert 'align: (right)' in out and 'table.cell(align: center)[B]' in out
+    out = mdhtml2typst('<table><thead><tr><td align="right">A</td></tr></thead>'
+        '<tbody><tr><th align="center">B</th></tr><tr><td>C</td></tr></tbody></table>')
+    assert 'align: right)[A]' in out and 'align: center)[#strong[B]]' in out
 
 @pytest.mark.skipif(shutil.which('typst') is None, reason='typst CLI not installed')
 def test_mdhtml2pdf(tmp_path):
     out = tmp_path/'doc.pdf'
-    source = r'''# Pay {#sec-pay}
+    source = r'''## Pay {#sec-pay}
 
 The [Term]{#d-t} rules.
 
@@ -111,11 +113,41 @@ x = 1
 y = 2
 \]
 
-See [@sec-pay], [@d-t], [@d-a], and [@eq-value].[^1]
+## Fees {#sec-fees}
+
+<a href="#sec-pay">
+<h3 id="sec-late">Late fees</h3>
+</a>
+
+See [@sec-pay; @sec-fees], [@sec-late]{ref=leaf}, [@d-t], [@d-a], and [@eq-value].[^1]
 
 [^1]: A note.
+
+| Party | Agreed |
+|---|---:|
+| Accepted ||
+|^|^|
+| Sam | Yes |
+
+::: list-table
+* - A
+  - B
+  - {: rowspan=2} C
+* - D
+* - {: align=right colspan=abc} E
+  - F
+  - G
+:::
+
+<table><thead><tr><th rowspan="2">Party</th><th>Payment</th></tr><tr><th>Due</th></tr></thead>
+<tbody><tr><td>Sam</td><td>July</td></tr></tbody>
+<tfoot><tr><td rowspan="2">Signed</td><td>Sam</td></tr><tr><td>Alex</td></tr></tfoot></table>
 '''
-    result = mdhtml2pdf(md2mdhtml(source), out)
+    result = mdhtml2pdf(parse_md(source), out, number_headings='legal')
+    assert '#mdhtml-heading-ref(<sec-late>, "Section ", leaf: true)' in result
+    assert '#link(<sec-pay>)[Late fees]' in result
+    assert 'colspan: 2, rowspan: 2)[Accepted]' in result
+    assert 'table.cell(x: 0, y: 2, align: right)[E]' in result
     assert '#set math.equation(numbering: "(1)")' in result and '<eq-value>' in result
     assert '#set math.equation(numbering: none)' in result
     assert out.read_bytes().startswith(b'%PDF-') and not result.warnings and not list(tmp_path.glob('*.typ'))

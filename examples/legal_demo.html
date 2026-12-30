@@ -3,39 +3,41 @@
 <h2 id="sec-comp" data-id="sec-comp"><span class="heading-number">1.</span> Compensation</h2>
 <p>Your base salary will be <input name="base_salary" placeholder="base_salary"> per year, paid on <input name="company_common_name" placeholder="company_common_name">'s normal payroll schedule and subject to all withholdings required by law.<sup id="fnref-1" data-id="fnref-1"><a href="#fn-1" class="footnote-ref" role="doc-noteref">1</a></sup> Salary is reviewed annually as part of the process described in <a href="#sec-offer">Offer of Employment</a>.</p>
 <h2 id="sec-equity" data-id="sec-equity"><span class="heading-number">2.</span> Equity</h2>
-<p><code>{{#equity.options}}</code></p>
+<div><code>{{#equity.options}}</code></div>
 <p>Subject to approval by <input name="company_common_name" placeholder="company_common_name">'s Board of Directors, you will be granted an option to purchase <input name="shares_subject_to_option" placeholder="shares_subject_to_option"> shares of <input name="class_of_stock" placeholder="class_of_stock"> at a strike price equal to fair market value on the date of grant. The option will vest over <input name="vesting_schedule" placeholder="vesting_schedule">.</p>
 <p>Your option will be granted in tranches, <input name="total_shares" placeholder="total_shares"> shares in all:</p>
-<p><code>{{#grants}}</code><code>{{/grants}}</code></p>
-<table style="table-layout:fixed;width:100%"><colgroup><col style="width:60%"><col style="width:40%"></colgroup>
+<table style="table-layout:fixed;width:100%">
+<colgroup><col style="width:60%"><col style="width:40%"></colgroup>
 <thead>
 <tr><th>Grant date</th><th>Shares</th></tr>
 </thead>
 <tbody>
+<tr class="tmpl-row"><td colspan="2"><span class="tmpl-tok tmpl-sect">{{#grants}}</span></td></tr>
 <tr><td><input name="date" placeholder="date"></td><td><input name="shares" placeholder="shares"></td></tr>
+<tr class="tmpl-row"><td colspan="2"><span class="tmpl-tok tmpl-sect">{{/grants}}</span></td></tr>
 </tbody>
 </table>
-<script type="text/python-block">__data__['total_shares'] = f"{sum(int(g['shares'].replace(',', '')) for g in __data__.get('grants', [])):,}"
-</script>
-<p><code>{{/equity.options}}</code> <code>{{^equity.options}}</code></p>
+<div><code>{{/equity.options}}</code></div>
+<div><code>{{^equity.options}}</code></div>
 <p>This offer includes no stock option component.</p>
-<p><code>{{/equity.options}}</code> <code>{{#equity.restricted_stock}}</code></p>
+<div><code>{{/equity.options}}</code></div>
+<div><code>{{#equity.restricted_stock}}</code></div>
 <p>Subject to Board approval, you will be granted the right to purchase <input name="number_shares" placeholder="number_shares"> shares of <input name="class_of_stock" placeholder="class_of_stock"> under a Restricted Stock Purchase Agreement, vesting over <input name="vesting_schedule" placeholder="vesting_schedule">.</p>
-<p><code>{{/equity.restricted_stock}}</code></p>
+<div><code>{{/equity.restricted_stock}}</code></div>
 <p>Tax treatment is your responsibility; see also <a href="#sec-comp">your cash compensation 1</a>.</p>
 <h2 id="sec-atwill" data-id="sec-atwill"><span class="heading-number">3.</span> At-Will Employment</h2>
 <p>Your employment with <input name="company_common_name" placeholder="company_common_name"> is at will: either you or the Company may end it at any time, with or without cause. Nothing in <a href="#sec-comp">Section 1</a> or <a href="#sec-equity">Section 2</a> changes that.</p>
-<hr>
+<hr />
 <p>To accept, sign below by <input name="offer_expiration_date" placeholder="offer_expiration_date">.</p>
 <table class="sig-block" custom-style="Borderless Table">
 <tbody>
 <tr><td><strong><input name="company_common_name" placeholder="company_common_name"></strong></td><td><strong>Accepted and agreed:</strong></td></tr>
-<tr><td><br>
- <br>
- <br>
-</td><td><br>
- <br>
- <br>
+<tr><td><br />
+<br />
+<br />
+</td><td><br />
+<br />
+<br />
 </td></tr>
 <tr><td>Signature: _________________________</td><td>Signature: _________________________</td></tr>
 <tr><td><code>{{#manager}}</code>Name: <input name="name" placeholder="name"> (<input name="title" placeholder="title">)<code>{{/manager}}</code></td><td>Name: <input name="candidate_name" placeholder="candidate_name"></td></tr>
@@ -46,7 +48,6 @@
 <section class="footnotes" role="doc-endnotes">
 <ol>
 <li id="fn-1" data-id="fn-1">
-<p>Including any deductions you authorize in writing. <a href="#fnref-1" class="footnote-backref" role="doc-backlink">↩</a></p>
-</li>
+Including any deductions you authorize in writing. <a href="#fnref-1" class="footnote-backref" role="doc-backlink">↩</a></li>
 </ol>
 </section>

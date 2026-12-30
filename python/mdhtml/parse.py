@@ -1,6 +1,6 @@
 r"""Parse `md` and MediaWiki into immutable semantic `Document` trees, inspect source spans, and rewrite markup selectively.
 
-`parse_md` and `parse_wiki` return a shared immutable `Document` consumed by every exporter (`mdhtml2html`, `mdhtml2gfm`, `mdhtml2typst`, `mdhtml2pdf`). Direct helpers (`md2mdhtml`, `mdhtml2md`, `md2dom`, `wrap_md`) convert strings or mutable `fast5ever` DOMs without managing a `Document` manually.
+`parse_md` and `parse_wiki` return a shared immutable `Document` consumed by every exporter (`mdhtml2html`, `mdhtml2gfm`, `mdhtml2typst`, `mdhtml2pdf`). Direct helpers (`md2mdhtml`, `mdhtml2gfm`, `md2dom`, `wrap_md`) convert strings or mutable `fast5ever` DOMs without managing a `Document` manually.
 
 ```{python}
 doc = parse_md("# Overview\n\nSee [@sec-setup].\n\n## Setup {#sec-setup}\n\nReady.")
@@ -27,13 +27,13 @@ from fast5ever import Element, Node
 from fastcore.meta import delegates
 from fastcore.tools import replace_spans
 from ._native import (blocks as _blocks, frontmatter_meta as _frontmatter_meta, inlines as _inlines,
-    parse_md as _parse_md, source_nodes as _source_nodes)
-from .export import _Export, import_mdhtml
+    parse_md as _parse_md, source_nodes as _source_nodes, template_arg as _template_arg)
+from .export import _Export
 
 __all__ = [
     "parse_md", "parse_wiki", "Document",
-    "md2mdhtml", "Mdhtml", "mdhtml2md", "wiki2mdhtml", "md2dom", "mdhtml2dom", "wrap_md",
-    "blocks", "inlines", "rewrite", "replacements", "DASHES", "TemplateDelimiter", "ops",
+    "md2mdhtml", "Mdhtml", "wiki2mdhtml", "md2dom", "mdhtml2dom", "wrap_md",
+    "blocks", "inlines", "rewrite", "replacements", "DASHES", "dashes", "TemplateDelimiter", "ops",
     "split_frontmatter", "highlight_md",
 ]
 
@@ -43,11 +43,17 @@ MathMode = Literal["brackets", "dollars", "off"]
 DASHES = ((r"(?<!-)---(?!-)", "—"), (r"(?<!-)--(?!-)", "–"), (r"(?<!\.)\.\.\.(?!\.)", "…"))
 
 
+def dashes(s):
+    "`s` with `--`, `---` and `...` replaced by an en dash, an em dash and an ellipsis"
+    for pat,rep in DASHES: s = re.sub(pat, rep, s)
+    return s
+
+
 def _template_args(templates):
     if templates is None: return None
     templates = list(templates)
     if any(not isinstance(x, TemplateDelimiter) for x in templates): raise TypeError("templates must contain TemplateDelimiter objects")
-    return [(x.syntax, x.open, x.close, x.balance, x.form, x.sigils) for x in templates]
+    return [x._arg for x in templates]
 
 
 def _normalize_offsets(src: str) -> tuple[str, list[int]]:
@@ -67,6 +73,7 @@ def _source_offsets(markdown, parser, **kwargs):
     for node in nodes:
         for k in ("start", "end", "url_start", "url_end"):
             if node.get(k) is not None: node[k] = offsets[node[k]]
+        if "extent" in node: node["extent"] = tuple(offsets[i] for i in node["extent"])
     return nodes
 
 
@@ -87,7 +94,7 @@ def parse_md(
     max_block_depth: int | None = None,             # Maximum nested container depth (`None` uses default limit)
     max_link_paren_depth: int | None = None,        # Maximum nested parenthesis depth in inline link URLs
 ) -> Document:                                      # Immutable semantic document
-    "Parse `md` source into the shared semantic `Document`, normalizing embedded HTML as a complete fragment."
+    "Parse `md` source into the shared semantic `Document`, importing each raw HTML block separately."
     return _parse_md(markdown, math=math, bare_autolinks=bare_autolinks, implicit_figures=implicit_figures,
         frontmatter=frontmatter, templates=_template_args(templates), max_block_depth=max_block_depth, max_link_paren_depth=max_link_paren_depth)
 
@@ -97,7 +104,7 @@ from ._native import parse_wiki, Document
 
 """## Direct conversions and DOM
 
-Convert `md` or MediaWiki directly to canonical MDHTML (`Mdhtml`), normalized `md`, or a mutable `fast5ever` DOM.
+Convert `md` or MediaWiki directly to MDHTML (`Mdhtml`) or a mutable `fast5ever` DOM.
 """
 
 
@@ -107,8 +114,8 @@ def md2mdhtml(
     *,
     callbacks: dict | None = None,                  # Render callbacks keyed by block/inline node type
     **kwargs
-) -> Mdhtml:                                        # Canonical MDHTML fragment carrying `.warnings`, `.frontmatter`, and `.meta`
-    "Render `md` source to a canonical `Mdhtml` fragment."
+) -> Mdhtml:                                        # MDHTML fragment carrying `.warnings`, `.frontmatter`, and `.meta`
+    "Render `md` to MDHTML. Each callback returns markup that fits the node’s position or `None` to keep the default."
     return _to_mdhtml(parse_md(markdown, **kwargs), callbacks)
 
 
@@ -132,13 +139,8 @@ class Mdhtml(_Export):
     def __getnewargs__(self): return (str(self), self.warnings, self.frontmatter)
 
 
-def mdhtml2md(src: str | Document | Node) -> str:
-    "Serialize MDHTML or a `Document` to normalized `md` dialect source, retaining attached frontmatter."
-    return import_mdhtml(src).markdown()
-
-
 def wiki2mdhtml(wikitext: str) -> Mdhtml:
-    "Render MediaWiki source to canonical MDHTML, preserving expansion-dependent constructs as semantic instructions or raw wikitext."
+    "Render MediaWiki source to MDHTML, preserving expansion-dependent constructs as semantic instructions or raw wikitext."
     return _to_mdhtml(parse_wiki(wikitext))
 
 
@@ -147,12 +149,22 @@ def md2dom(
     markdown: str,                                  # Source text in the `md` dialect
     **kwargs
 ) -> Node:                                          # Mutable `fast5ever` DOM `Document` for the rendered body
-    "Render `md` source into a mutable `fast5ever` DOM; use `md2mdhtml` to retain frontmatter."
+    "Parse the rendered body into a mutable `fast5ever` DOM. Use `md2mdhtml` to retain frontmatter."
     return mdhtml2dom(md2mdhtml(markdown, **kwargs))
 
 
 from fast5ever import parse_fragment as mdhtml2dom
-from ._native import wrap_md
+from ._native import wrap_md as _wrap_md
+
+
+@delegates(parse_md, but='return')
+def wrap_md(
+    markdown: str,            # Source text in the `md` dialect
+    width: int | None = None, # Target columns including container prefixes, or `None` to unwrap
+    **kwargs
+) -> str:
+    "Reflow paragraphs using the same options as `parse_md`. Leave paragraphs containing multiline inline atoms intact."
+    return _wrap_md(markdown, width, templates=_template_args(kwargs.pop('templates', None)), **kwargs)
 
 
 """## Source spans and rewriting
@@ -239,18 +251,8 @@ class TemplateDelimiter:
     sigils: tuple[str, str, str] | None = None    # Optional `(open, inverted, close)` range sigils, e.g. `('#', '^', '/')`
 
     def __post_init__(self):
-        if not isinstance(self.syntax, str) or not self.syntax: raise ValueError("template syntax must be a non-empty string")
-        if not isinstance(self.open, str) or not self.open: raise ValueError("template open delimiter must be a non-empty string")
-        if not isinstance(self.close, str) or not self.close: raise ValueError("template close delimiter must be a non-empty string")
-        if self.form not in {"auto", "inline", "block"}: raise ValueError("template form must be 'auto', 'inline', or 'block'")
-        if self.balance is not None:
-            if not isinstance(self.balance, tuple) or len(self.balance) != 2 or any(not isinstance(x, str) or len(x) != 1 for x in self.balance):
-                raise ValueError("template balance must be a pair of single characters")
-            if self.balance[0] == self.balance[1]: raise ValueError("template balance characters must differ")
-        if self.sigils is not None:
-            if not isinstance(self.sigils, tuple) or len(self.sigils) != 3 or any(not isinstance(x, str) or not x for x in self.sigils):
-                raise ValueError("template sigils must be a (open, inverted, close) triple of non-empty strings")
-            if len(set(self.sigils)) != 3: raise ValueError("template sigils must be distinct")
+        arg = _template_arg(self.syntax, self.open, self.close, self.form, self.balance or (), self.sigils or ())
+        object.__setattr__(self, '_arg', arg)
 
 
 def ops(

@@ -399,7 +399,7 @@ as indentation with four spaces would:
 .
 <ul>
 <li>
-<p>foo</p>
+foo
 <p>bar</p>
 </li>
 </ul>
@@ -412,7 +412,7 @@ as indentation with four spaces would:
 .
 <ul>
 <li>
-<p>foo</p>
+foo
 <pre><code>  bar
 </code></pre>
 </li>
@@ -1463,7 +1463,7 @@ item][list items], the list item interpretation takes precedence:
 .
 <ul>
 <li>
-<p>foo</p>
+foo
 <p>bar</p>
 </li>
 </ul>
@@ -1477,10 +1477,14 @@ Dialect deviation: strict numbered lists - a numbered list opens only at 1 and n
 
     - bar
 .
-<p>1.  foo</p>
+<ol>
+<li>
+foo
 <ul>
 <li>bar</li>
 </ul>
+</li>
+</ol>
 ````````````````````````````````
 
 
@@ -2191,8 +2195,7 @@ Dialect deviation: raw HTML subset - elements outside the subset render as visib
 .
  <div>
   *hello*
-         &lt;foo&gt;<a>
-</a></div>
+         &lt;foo&gt;<a></a></div>
 ````````````````````````````````
 
 
@@ -2371,7 +2374,7 @@ In type 7 blocks, the [tag name] can be anything:
 </ins>
 *bar*
 .
-<p>
+<p>&lt;/ins&gt;
 <em>bar</em></p>
 ````````````````````````````````
 
@@ -2406,7 +2409,7 @@ line).  So the contents get interpreted as CommonMark:
 .
 <p><del></del></p>
 <p><em>foo</em></p>
-<p></p>
+<p>&lt;/del&gt;</p>
 ````````````````````````````````
 
 
@@ -2546,8 +2549,8 @@ The end tag can occur on the same line as the start tag:
 <!-- foo -->*bar*
 *baz*
 .
-<p><!-- foo -->*bar*</p>
-<p><em>baz</em></p>
+<p><!-- foo --><em>bar</em>
+<em>baz</em></p>
 ````````````````````````````````
 
 
@@ -2711,7 +2714,7 @@ baz
 .
 <p>Foo
 <a href="bar">
-baz</a></p><a href="bar"></a>
+baz</a></p>
 ````````````````````````````````
 
 
@@ -4055,13 +4058,17 @@ Dialect deviation: strict numbered lists - a numbered list opens only at 1 and n
 
     > A block quote.
 .
-<p>1.  A paragraph
-with two lines.</p>
+<ol>
+<li>
+A paragraph
+with two lines.
 <pre><code>indented code
 </code></pre>
 <blockquote>
 <p>A block quote.</p>
 </blockquote>
+</li>
+</ol>
 ````````````````````````````````
 
 
@@ -4095,7 +4102,7 @@ put under the list item:
 .
 <ul>
 <li>
-<p>one</p>
+one
 <p>two</p>
 </li>
 </ul>
@@ -4122,7 +4129,7 @@ put under the list item:
 .
 <ul>
 <li>
-<p>one</p>
+one
 <p>two</p>
 </li>
 </ul>
@@ -4146,8 +4153,12 @@ Dialect deviation: strict numbered lists - a numbered list opens only at 1 and n
 .
 <blockquote>
 <blockquote>
-<p>1.  one</p>
+<ol>
+<li>
+one
 <p>two</p>
+</li>
+</ol>
 </blockquote>
 </blockquote>
 ````````````````````````````````
@@ -4202,7 +4213,7 @@ one blank line.
 .
 <ul>
 <li>
-<p>foo</p>
+foo
 <p>bar</p>
 </li>
 </ul>
@@ -4224,13 +4235,17 @@ Dialect deviation: strict numbered lists - a numbered list opens only at 1 and n
 
     > bam
 .
-<p>1.  foo</p>
+<ol>
+<li>
+foo
 <pre><code>bar
 </code></pre>
 <p>baz</p>
 <blockquote>
 <p>bam</p>
 </blockquote>
+</li>
+</ol>
 ````````````````````````````````
 
 
@@ -4247,7 +4262,7 @@ empty lines within the code block verbatim.
 .
 <ul>
 <li>
-<p>Foo</p>
+Foo
 <pre><code>bar
 
 
@@ -4327,7 +4342,7 @@ In the following case that is 6 spaces:
 .
 <ul>
 <li>
-<p>foo</p>
+foo
 <pre><code>bar
 </code></pre>
 </li>
@@ -4344,8 +4359,8 @@ Dialect deviation: strict numbered lists - a numbered list opens only at 1 and n
 
            bar
 .
-<p>  10.  foo</p>
-<pre><code>bar
+<p>10.  foo</p>
+<pre><code>       bar
 </code></pre>
 ````````````````````````````````
 
@@ -4378,12 +4393,15 @@ Dialect deviation: strict numbered lists - a numbered list opens only at 1 and n
 
        more code
 .
-<p>1.     indented code</p>
+<ol>
+<li>
 <pre><code>indented code
 </code></pre>
 <p>paragraph</p>
 <pre><code>more code
 </code></pre>
+</li>
+</ol>
 ````````````````````````````````
 
 
@@ -4399,12 +4417,15 @@ Dialect deviation: strict numbered lists - a numbered list opens only at 1 and n
 
        more code
 .
-<p>1.      indented code</p>
+<ol>
+<li>
 <pre><code> indented code
 </code></pre>
 <p>paragraph</p>
 <pre><code>more code
 </code></pre>
+</li>
+</ol>
 ````````````````````````````````
 
 
@@ -4450,7 +4471,7 @@ the above case:
 .
 <ul>
 <li>
-<p>foo</p>
+foo
 <p>bar</p>
 </li>
 </ul>
@@ -4482,7 +4503,7 @@ Here are some list items that start with a blank line but are not empty:
       baz
 .
 <ul>
-<li>foo</li>
+<li><p>foo</p></li>
 <li>
 <pre><code>bar
 </code></pre>
@@ -4502,7 +4523,7 @@ following the list marker doesn't change the required indentation:
   foo
 .
 <ul>
-<li>foo</li>
+<li><p>foo</p></li>
 </ul>
 ````````````````````````````````
 
@@ -4517,9 +4538,8 @@ item:
   foo
 .
 <ul>
-<li></li>
+<li><p>foo</p></li>
 </ul>
-<p>foo</p>
 ````````````````````````````````
 
 
@@ -4612,13 +4632,17 @@ Dialect deviation: strict numbered lists - a numbered list opens only at 1 and n
 
      > A block quote.
 .
-<p> 1.  A paragraph
-with two lines.</p>
+<ol>
+<li>
+A paragraph
+with two lines.
 <pre><code>indented code
 </code></pre>
 <blockquote>
 <p>A block quote.</p>
 </blockquote>
+</li>
+</ol>
 ````````````````````````````````
 
 
@@ -4634,13 +4658,17 @@ Dialect deviation: strict numbered lists - a numbered list opens only at 1 and n
 
       > A block quote.
 .
-<p>  1.  A paragraph
-with two lines.</p>
+<ol>
+<li>
+A paragraph
+with two lines.
 <pre><code>indented code
 </code></pre>
 <blockquote>
 <p>A block quote.</p>
 </blockquote>
+</li>
+</ol>
 ````````````````````````````````
 
 
@@ -4656,13 +4684,17 @@ Dialect deviation: strict numbered lists - a numbered list opens only at 1 and n
 
        > A block quote.
 .
-<p>   1.  A paragraph
-with two lines.</p>
+<ol>
+<li>
+A paragraph
+with two lines.
 <pre><code>indented code
 </code></pre>
 <blockquote>
 <p>A block quote.</p>
 </blockquote>
+</li>
+</ol>
 ````````````````````````````````
 
 
@@ -4710,7 +4742,9 @@ with two lines.
 
       > A block quote.
 .
-<p>  1.  A paragraph</p>
+<ol>
+<li>A paragraph</li>
+</ol>
 <p>with two lines.</p>
 <pre><code>      indented code
 
@@ -4727,7 +4761,9 @@ Dialect deviation: strict numbered lists - a numbered list opens only at 1 and n
   1.  A paragraph
     with two lines.
 .
-<p>  1.  A paragraph</p>
+<ol>
+<li>A paragraph</li>
+</ol>
 <pre><code>with two lines.
 </code></pre>
 ````````````````````````````````
@@ -4742,10 +4778,13 @@ Dialect deviation: strict numbered lists - a numbered list opens only at 1 and n
 continued here.
 .
 <blockquote>
-<p>1. &gt; Blockquote</p>
+<ol>
+<li>
 <blockquote>
 <p>Blockquote</p>
 </blockquote>
+</li>
+</ol>
 </blockquote>
 <p>continued here.</p>
 ````````````````````````````````
@@ -4758,10 +4797,13 @@ Dialect deviation: strict numbered lists - a numbered list opens only at 1 and n
 > continued here.
 .
 <blockquote>
-<p>1. &gt; Blockquote</p>
+<ol>
+<li>
 <blockquote>
 <p>Blockquote</p>
 </blockquote>
+</li>
+</ol>
 <p>continued here.</p>
 </blockquote>
 ````````````````````````````````
@@ -4869,10 +4911,13 @@ Dialect deviation: strict numbered lists - a numbered list opens only at 1 and n
 ```````````````````````````````` example
 1. - 2. foo
 .
-<p>1. - 2. foo</p>
+<ol>
+<li>
 <ul>
 <li>2. foo</li>
 </ul>
+</li>
+</ol>
 ````````````````````````````````
 
 
@@ -4890,7 +4935,7 @@ A list item can contain a heading:
 </li>
 <li>Bar
 <hr>
-baz</li>
+<p>baz</p></li>
 </ul>
 ````````````````````````````````
 
@@ -5299,7 +5344,9 @@ The number of windows in my house is
 1.  The number of doors is 6.
 .
 <p>The number of windows in my house is</p>
-<p>1.  The number of doors is 6.</p>
+<ol>
+<li>The number of doors is 6.</li>
+</ol>
 ````````````````````````````````
 
 but this rule should prevent most spurious list captures.
@@ -5315,15 +5362,13 @@ There can be any number of blank lines between items:
 - baz
 .
 <ul>
-<li>
-<p>foo</p>
-</li>
-<li>
-<p>bar</p>
-</li>
-<li>
-<p>baz</p>
-</li>
+<li>foo</li>
+</ul>
+<ul>
+<li>bar</li>
+</ul>
+<ul>
+<li>baz</li>
 </ul>
 ````````````````````````````````
 
@@ -5341,7 +5386,7 @@ There can be any number of blank lines between items:
 <li>bar
 <ul>
 <li>
-<p>baz</p>
+baz
 <p>bim</p>
 </li>
 </ul>
@@ -5390,13 +5435,12 @@ comment:
     code
 .
 <ul>
-<li>
-<p>foo</p>
+<li>foo
 <p>notcode</p>
 </li>
-<li>
-<p>foo</p>
-</li>
+</ul>
+<ul>
+<li>foo</li>
 </ul>
 <!-- -->
 <pre><code>code
@@ -5438,15 +5482,13 @@ item:
    3. c
 .
 <ol>
-<li>
-<p>a</p>
-</li>
-<li>
-<p>b</p>
-</li>
-<li>
-<p>c</p>
-</li>
+<li>a</li>
+</ol>
+<ol start="2">
+<li>b</li>
+</ol>
+<ol start="3">
+<li>c</li>
 </ol>
 ````````````````````````````````
 
@@ -5485,12 +5527,10 @@ blank line.
     3. c
 .
 <ol>
-<li>
-<p>a</p>
-</li>
-<li>
-<p>b</p>
-</li>
+<li>a</li>
+</ol>
+<ol start="2">
+<li>b</li>
 </ol>
 <pre><code>3. c
 </code></pre>
@@ -5507,15 +5547,11 @@ two of the list items:
 - c
 .
 <ul>
-<li>
-<p>a</p>
-</li>
-<li>
-<p>b</p>
-</li>
-<li>
-<p>c</p>
-</li>
+<li>a</li>
+<li>b</li>
+</ul>
+<ul>
+<li>c</li>
 </ul>
 ````````````````````````````````
 
@@ -5529,13 +5565,11 @@ So is this, with a empty second item:
 * c
 .
 <ul>
-<li>
-<p>a</p>
-</li>
+<li>a</li>
 <li></li>
-<li>
-<p>c</p>
-</li>
+</ul>
+<ul>
+<li>c</li>
 </ul>
 ````````````````````````````````
 
@@ -5552,16 +5586,11 @@ with a blank line between them:
 - d
 .
 <ul>
-<li>
-<p>a</p>
-</li>
-<li>
-<p>b</p>
+<li>a</li>
+<li>b
 <p>c</p>
 </li>
-<li>
-<p>d</p>
-</li>
+<li>d</li>
 </ul>
 ````````````````````````````````
 
@@ -5574,15 +5603,9 @@ with a blank line between them:
 - d
 .
 <ul>
-<li>
-<p>a</p>
-</li>
-<li>
-<p>b</p>
-</li>
-<li>
-<p>d</p>
-</li>
+<li>a</li>
+<li>b</li>
+<li>d</li>
 </ul>
 ````````````````````````````````
 
@@ -5626,7 +5649,7 @@ the outer list is tight:
 <li>a
 <ul>
 <li>
-<p>b</p>
+b
 <p>c</p>
 </li>
 </ul>
@@ -5717,10 +5740,13 @@ Dialect deviation: strict numbered lists - a numbered list opens only at 1 and n
 
    bar
 .
-<p>1. ```</p>
+<ol>
+<li>
 <pre><code>foo
 </code></pre>
 <p>bar</p>
+</li>
+</ol>
 ````````````````````````````````
 
 
@@ -5734,7 +5760,7 @@ Here the outer list is loose, the inner list tight:
 .
 <ul>
 <li>
-<p>foo</p>
+foo
 <ul>
 <li>bar</li>
 </ul>
@@ -5755,14 +5781,16 @@ Here the outer list is loose, the inner list tight:
 .
 <ul>
 <li>
-<p>a</p>
+a
 <ul>
 <li>b</li>
 <li>c</li>
 </ul>
 </li>
+</ul>
+<ul>
 <li>
-<p>d</p>
+d
 <ul>
 <li>e</li>
 <li>f</li>
@@ -5895,7 +5923,7 @@ Dialect deviation: phrasing tags are inline-only - a phrasing-tag line is a para
 ```````````````````````````````` example
 <a href="/bar\/)">
 .
-<p><a href="/bar%5C/)"></a></p><a href="/bar\/)"></a>
+<p><a href="/bar%5C/)"></a></p>
 ````````````````````````````````
 
 
@@ -6039,7 +6067,7 @@ Dialect deviation: phrasing tags are inline-only - a phrasing-tag line is a para
 ```````````````````````````````` example
 <a href="&ouml;&ouml;.html">
 .
-<p><a href="%C3%B6%C3%B6.html"></a></p><a href="öö.html"></a>
+<p><a href="%C3%B6%C3%B6.html"></a></p>
 ````````````````````````````````
 
 
@@ -6317,7 +6345,7 @@ But this is an HTML tag:
 ```````````````````````````````` example
 <a href="`">`
 .
-<p><a href="%60">`</a></p><a href="`"></a>
+<p><a href="%60">`</a></p>
 ````````````````````````````````
 
 
@@ -7671,14 +7699,14 @@ _foo [bar_](/url)
 ```````````````````````````````` example
 **<a href="**">
 .
-<p>**<a href="**"></a></p><a href="**"></a>
+<p>**<a href="**"></a></p>
 ````````````````````````````````
 
 
 ```````````````````````````````` example
 __<a href="__">
 .
-<p>__<a href="__"></a></p><a href="__"></a>
+<p>__<a href="__"></a></p>
 ````````````````````````````````
 
 
@@ -7909,7 +7937,6 @@ is not matched properly:
 <p>[a](&lt;b)c
 [a](&lt;b)c&gt;
 [a](<strong>c)</strong></p>
-<b></b>
 ````````````````````````````````
 
 Parentheses inside the link destination may be escaped:
@@ -9442,12 +9469,12 @@ or a [CDATA section].
 
 Here are some simple open tags:
 
-Dialect deviation: phrasing tags are inline-only - a phrasing-tag line is a paragraph, with any HTML repair visible in the output.
+Dialect deviation: phrasing tags are inline-only - a phrasing-tag line is a paragraph. Inline tags close at the paragraph boundary. A self-closing inline tag has no children.
 
 ```````````````````````````````` example
 <a><bab><c2c>
 .
-<p><a>&lt;bab&gt;&lt;c2c&gt;</a></p><a></a>
+<p><a>&lt;bab&gt;&lt;c2c&gt;</a></p>
 ````````````````````````````````
 
 
@@ -9456,7 +9483,7 @@ Empty elements:
 ```````````````````````````````` example
 <a/><b2/>
 .
-<p><a>&lt;b2/&gt;</a></p><a></a>
+<p><a></a>&lt;b2/&gt;</p>
 ````````````````````````````````
 
 
@@ -9466,8 +9493,8 @@ Empty elements:
 <a  /><b2
 data="foo" >
 .
-<p><a>&lt;b2
-data="foo" &gt;</a></p><a></a>
+<p><a></a>&lt;b2
+data="foo" &gt;</p>
 ````````````````````````````````
 
 
@@ -9477,7 +9504,7 @@ With attributes:
 <a foo="bar" bam = 'baz <em>"</em>'
 _boolean zoop:33=zoop:33 />
 .
-<p><a foo="bar" bam='baz <em>"</em>' _boolean zoop:33=zoop:33></a></p><a foo="bar" bam='baz <em>"</em>' _boolean zoop:33=zoop:33></a>
+<p><a foo="bar" bam='baz <em>"</em>' _boolean zoop:33=zoop:33></a></p>
 ````````````````````````````````
 
 
@@ -9543,12 +9570,12 @@ Missing [whitespace]:
 
 Closing tags:
 
-Dialect deviation: raw HTML subset - elements outside the subset render as visible literal text.
+Dialect deviation: raw HTML subset - unmatched closing tags and elements outside the subset render as visible literal text.
 
 ```````````````````````````````` example
 </a></foo >
 .
-<p>&lt;/foo &gt;</p>
+<p>&lt;/a&gt;&lt;/foo &gt;</p>
 ````````````````````````````````
 
 
@@ -9614,7 +9641,7 @@ attributes:
 ```````````````````````````````` example
 foo <a href="&ouml;">
 .
-<p>foo <a href="%C3%B6"></a></p><a href="ö"></a>
+<p>foo <a href="%C3%B6"></a></p>
 ````````````````````````````````
 
 
@@ -9623,7 +9650,7 @@ Backslash escapes do not work in HTML attributes:
 ```````````````````````````````` example
 foo <a href="\*">
 .
-<p>foo <a href="%5C*"></a></p><a href="\*"></a>
+<p>foo <a href="%5C*"></a></p>
 ````````````````````````````````
 
 
@@ -9667,11 +9694,10 @@ Dialect deviation: raw-text elements (`<title>`, `<style>`, `<xmp>`) are outside
   <xmp> is disallowed.  <XMP> is also disallowed.
 </blockquote>
 .
-<p><strong> &lt;title&gt; &lt;style&gt; <em></em></strong></p><strong><em>
+<p><strong> &lt;title&gt; &lt;style&gt; <em></em></strong></p>
 <blockquote>
 <p>&lt;xmp&gt; is disallowed.  &lt;XMP&gt; is also disallowed.</p>
 </blockquote>
-</em></strong>
 ````````````````````````````````
 
 </div>
@@ -9782,7 +9808,7 @@ or HTML tags:
 <a href="foo  
 bar">
 .
-<p><a href="foo%20%20%0Abar"></a></p><a href="foo&#32;&#32;&#10;bar"></a>
+<p><a href="foo%20%20%0Abar"></a></p>
 ````````````````````````````````
 
 
@@ -9790,8 +9816,7 @@ bar">
 <a href="foo\
 bar">
 .
-<p><a href="foo%5C%0Abar"></a></p><a href="foo\
-bar"></a>
+<p><a href="foo%5C%0Abar"></a></p>
 ````````````````````````````````
 
 

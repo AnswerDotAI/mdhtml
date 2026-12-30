@@ -13,7 +13,7 @@ from aihist.hist import dlg2md
 from aidialog.ipynb import read_ipynb
 from fastcore.nbio import nb_frontmatter
 
-from . import DASHES, replacements, md2mdhtml
+from . import dashes, parse_md
 from .mustache import MUSTACHE, mustache_pill
 from .fill import instantiate, instantiate_nb
 from ._cli import parse_args, read_src
@@ -60,18 +60,19 @@ def main(
     head: Annotated[str, "File inlined into the page head: .css as <style>, .js as <script>, else raw HTML; repeatable", dict(action="append")] = None,
     **kwargs):
     "Render Markdown (or a Jupyter notebook) to a page with the viewer UI, and open it in a browser"
+    math = kwargs.get('math', 'brackets')
     if file and file.endswith(".ipynb"):
         nb = read_ipynb(file)
-        text = instantiate_nb(nb, strict=False) if fill else dlg2md(nb)
+        text = instantiate_nb(nb, strict=False, math=math) if fill else dlg2md(nb)
         meta = nb_frontmatter(nb, strvals=True)
         if number_headings is None: number_headings = meta.get("number_headings")
         if cite_style is None: cite_style = meta.get("cite_style")
     else:
         text = read_src(file)
-        if fill: text = instantiate(text, strict=False)
-    src = md2mdhtml(text, implicit_figures=implicit_figures, frontmatter=frontmatter,
-        templates=MUSTACHE, callbacks={'operation': mustache_pill, 'text': replacements(*DASHES)}, **kwargs)
-    title,html = _render(file, src, hl, inline=True, warnings=getattr(text, 'warnings', ()), code_wrap=code_wrap,
+        if fill: text = instantiate(text, strict=False, math=math)
+    doc = parse_md(text, implicit_figures=implicit_figures, frontmatter=frontmatter, templates=MUSTACHE, **kwargs).map_text(dashes)
+    title,html = _render(file, doc, hl, inline=True, warnings=getattr(text, 'warnings', ()), code_wrap=code_wrap,
+        callbacks={'operation': mustache_pill},
         auto_ids=auto_ids, refs=refs, number_headings=number_headings, toc=True, cite_style=cite_style)
     res = page(html + _assets(hl), hl=hl, title=title, preview=refs != RefsMode.resolve,
         head=[f'<link rel="stylesheet" href="{ANSWERUI_CSS}">', *(_head_section(f) for f in head or ())])

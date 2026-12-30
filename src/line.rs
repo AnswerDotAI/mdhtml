@@ -56,7 +56,7 @@ impl<'a> Line<'a> {
     }
 }
 
-fn next_tab(col: usize) -> usize { col + TAB_STOP - (col % TAB_STOP) }
+pub(crate) fn next_tab(col: usize) -> usize { col + TAB_STOP - (col % TAB_STOP) }
 
 fn expand_leading_indent(line: &str, mut col: usize) -> String {
     let mut out = String::new();
@@ -72,4 +72,12 @@ fn expand_leading_indent(line: &str, mut col: usize) -> String {
         }
     }
     out
+}
+
+/// Byte offsets of physical lines (LF, CRLF or CR), ending with the input length.
+pub(crate) fn line_offsets(src: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    for (i, ch) in src.match_indices(['\n', '\r']) { if ch == "\n" || src.as_bytes().get(i + 1) != Some(&b'\n') { starts.push(i + 1); } }
+    if starts.last() != Some(&src.len()) { starts.push(src.len()); }
+    starts
 }

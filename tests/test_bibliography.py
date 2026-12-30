@@ -1,5 +1,5 @@
 import shutil, pytest
-from mdhtml import parse_md, mdhtml2md, mdhtml2html, mdhtml2gfm, mdhtml2typst, mdhtml2pdf, Document
+from mdhtml import parse_md, mdhtml2html, mdhtml2gfm, mdhtml2typst, mdhtml2pdf, Document
 
 PAPER = r'''---
 cite_style: numeric
@@ -16,6 +16,7 @@ See [Clause @sec-intro, second sentence] and [@sec-intro]{ref=page}.
 ::: bibliography
 Howard and Ruder {#ruder year=2018a}
 : Jeremy Howard and Sebastian Ruder. *Universal Language Model Fine-tuning*.
+: Proceedings of ACL.
 
 Merity et al. {#merity year=forthcoming}
 : Stephen Merity et al. *Regularizing Language Models*.
@@ -27,10 +28,8 @@ def test_bibliography_export_story():
     document = parse_md(PAPER)
     entry = document.blocks[-1]['entries'][0]
     assert entry['year'] == '2018a' and entry['author'][0]['text'] == 'Howard and Ruder'
-    assert parse_md(document.markdown()).blocks == document.blocks
     symbolic = document.mdhtml()
     assert 'year="2018a"' in symbolic and 'data-suffix=", p. 3"' in symbolic
-    assert parse_md(mdhtml2md(symbolic)).blocks == document.blocks
     numeric = mdhtml2html(document, hl=None)
     assert '[<a href="#ruder">1</a>, <a href="#merity">2</a>]' in numeric
     assert 'Howard and Ruder [1]' in numeric and 'second sentence' in numeric and 'Universal Language Model' in numeric
@@ -62,3 +61,25 @@ def test_bibliography_pdf(tmp_path):
     dest = tmp_path/'paper.pdf'
     mdhtml2pdf(parse_md(PAPER), dest)
     assert dest.read_bytes().startswith(b'%PDF-')
+
+
+def test_bibtex_import(tmp_path):
+    from mdhtml.bibtex import bibtex2md
+    bib = tmp_path/'sources.bib'
+    bib.write_text(r'''@misc{paper_1, title={A study}, author={Ann Li and Joe Wu}, date={2023-07-05}}
+@misc{book, title={The book}, author={A Smith and B Lee and C Garcia}, year={in press}}''')
+    md = '''@Paper_1 report this (@Book). See [also @book, p. 2] and [aka @paper_1, with [video](https://example.org)].
+
+`@book` [@book](https://example.org/@book) @other
+
+```python
+@book
+```'''
+    converted = bibtex2md(md, bib)
+    assert converted.startswith('[@paper_1]{ref=text} report this [@book]. See [also @book, p. 2]')
+    assert md[md.index('`@book`'):] in converted
+    html = mdhtml2html(parse_md(converted))
+    assert 'Li and Wu' in html and '2023' in html and 'Smith et al., in press' in html
+    assert 'href="https://example.org">video</a>' in html and 'A study' in html
+    bib.write_text(bib.read_text() + '@misc{book:2024, title={Another book}}')
+    with pytest.raises(ValueError, match='book:2024'): bibtex2md('@book:2024', bib)

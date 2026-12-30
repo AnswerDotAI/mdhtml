@@ -30,6 +30,7 @@ jobs:
           python-version: '3.12'
       - run: uv pip install --system --config-settings-package mdhtml:metadata-only=1 -e '.[test]'
       - run: cargo develop
+      - run: cargo test -p mdhtml-crate --no-default-features
       - run: pytest -q
 
   wasm:
@@ -45,6 +46,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
+      - uses: voidzero-dev/setup-vp@v1
+        with:
+          working-directory: lite
       - run: sudo apt-get update && sudo apt-get install -y binaryen
       - run: cargo wasm --profile wasm
       - run: node --test tests/wasm.mjs

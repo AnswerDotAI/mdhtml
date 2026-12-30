@@ -98,14 +98,30 @@ Angle links work too: <https://example.com/spec>.
 | HTML | ready | raw or markdown-enabled |
 `````
 
-Complex tables — row and column spans, block content, a `colwidths` attribute with fixed and fractional tracks — are written as raw HTML table soup:
+In a pipe table, `||` extends the cell on its left, `|^|` extends the cell above, and `| |` is empty.
 
 `````markdown
-<table colwidths="1.2in 1fr 2fr">
-<tr><th>Property</th><th></th><th>Earth</th></tr>
-<tr><td rowspan="2">Temperature 1961-1990</td><td>min</td><td>-89.2 °C</td></tr>
-<tr><td>mean</td><td>14 °C</td></tr>
-</table>
+| Property || Earth |
+|---|---|---:|
+| Temperature 1961-1990 | min | -89.2 °C |
+|^| mean | 14 °C |
+{: colwidths="1.2in 1fr 2fr"}
+`````
+
+For several blocks in a cell, use a list-table. Each outer bullet starts a row and each inner bullet starts a cell.
+
+`````markdown
+::: list-table {.sig-block custom-style="Borderless Table"}
+* - {: colspan=2} **Accepted and agreed**
+* - {: rowspan=2} **Company**
+
+    Signatories:
+
+    - Director
+    - Witness
+  - Signature: __________________
+* - Date: __________________
+:::
 `````
 
 ## Code
@@ -243,6 +259,14 @@ A disclosure panel does not have to be a callout.
 <h3>Raw HTML section</h3>
 
 <p>Raw HTML can stay open across blank lines until its matching close tag.</p>
+</section>
+`````
+
+Put the opening and closing tags on their own lines to parse Markdown inside a container:
+
+`````markdown
+<section markdown="1" class="notes">
+Press <kbd>**Ctrl**</kbd> to select more than one item.
 </section>
 `````
 

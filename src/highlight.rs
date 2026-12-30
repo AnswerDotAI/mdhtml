@@ -7,17 +7,17 @@
 //! (em/bold/strike/highlight, and code spans with the raw tint - fence
 //! *bodies* stay plain, a deliberate asymmetry: inline code is prose
 //! furniture, fenced content is quotation); braced metadata (attrs, IALs,
-//! template tokens, frontmatter keys); references (link targets, autolinks,
+//! frontmatter keys); references (link targets, autolinks,
 //! xrefs, footnote refs and defs, link-ref definitions); block markers
 //! (fences, `:::`, `>`, bullets, table pipes, thematic breaks, definition
 //! markers) with the fence language word as `label`; HTML comments. All
 //! else renders plain.
 
 use crate::Options;
-use crate::block::{SpanMode, SyntaxScope, TraceLevel, comment_end, parse_source};
-use crate::inline::{InlineContext, InlineEventKind, inline_events};
+use crate::block::{BlockData, HtmlPart, SpanMode, SyntaxScope, TraceLevel, parse_source, scan_raw_html};
+use crate::inline::{InlineContext, InlineData, inline_nodes};
 use crate::inline_spans::{LineMap, UnitMap};
-use crate::template::html_tokens;
+use std::ops::Range;
 
 const HEADING: &str = "markup-heading";
 const EM: &str = "markup-italic";
@@ -38,35 +38,27 @@ pub fn highlight_md(src: &str, prefix: &str) -> String {
     let mut spans: Vec<(usize, usize, &'static str)> = Vec::new();
     let parsed = parse_source(&src, &options, TraceLevel::Full, SpanMode::All);
     if parsed.frontmatter_len > 0 { style_frontmatter(&src[..parsed.frontmatter_len], &mut spans); }
-    // One owner per byte: container prefixes come from `content_starts`,
-    // in-line syntax from `Syntax` events - both recorded by the code that
-    // consumed them - and everything else is content, scanned per unit
-    // below. Nothing here inspects a line to decide what is syntax.
-    let map = LineMap::new(&src, &parsed.trace);
-    for (i, ranges) in map.syn.iter().enumerate() { for &(s, e, scope) in ranges { spans.push((map.starts[i] + s, map.starts[i] + e, scope_class(scope))); } }
-    for (i, line) in map.lines.iter().enumerate() {
-        for (s, e) in punct_runs(&line[..map.content_start(i)]) { spans.push((map.starts[i] + s, map.starts[i] + e, PUNCT)); }
+    let map = LineMap::new(&src);
+    let mut prefixes = parsed.trace.content_starts.clone();
+    for r in &parsed.trace.syntax {
+        let offset = map.starts[r.line];
+        let end = r.end.min(map.lines[r.line].len());
+        spans.push((offset + r.start, offset + end, scope_class(r.scope)));
+        // A footnote label has its own style, even though it precedes the paragraph.
+        prefixes[r.line] = prefixes[r.line].min(r.start);
+    }
+    for (i, n) in prefixes.into_iter().enumerate() {
+        for (s, e) in punct_runs(&map.lines[i][..n]) { spans.push((map.starts[i] + s, map.starts[i] + e, PUNCT)); }
     }
     let ctx = InlineContext::new(&options, &parsed.link_defs, &parsed.footnote_defs);
-    for unit in map.units(&parsed.trace) { scan_unit(&src, &unit, &ctx, &mut spans); }
-    for (s, e) in map.html_ranges(&parsed.trace) {
-        let slice = &src[s..e];
-        for t in html_tokens(slice, &options.templates) { spans.push((s + t.start, s + t.end, ATTR)); }
-        let mut at = 0;
-        while let Some(c) = slice[at..].find("<!--") {
-            let cs = at + c;
-            let ce = comment_end(&slice[cs..]).map_or(slice.len(), |n| cs + n);
-            spans.push((s + cs, s + ce, COMMENT));
-            at = ce;
-        }
-    }
+    for (unit, html) in map.units(&parsed.trace) { scan_unit(&src, &unit, html, &ctx, &mut spans); }
     for span in &parsed.trace.spans {
-        match span.kind {
-            "heading" | "panel_title" => {
+        match span.data {
+            BlockData::Heading { .. } | BlockData::PanelTitle { .. } => {
                 let last = span.end.min(map.lines.len()).saturating_sub(1);
                 spans.push((map.starts[span.start], map.line_end(last), HEADING));
             }
-            "link_ref" => { for i in span.start..span.end.min(map.lines.len()) { spans.push((map.starts[i], map.line_end(i), LINK)); } }
+            BlockData::LinkRef => { for i in span.start..span.end.min(map.lines.len()) { spans.push((map.starts[i], map.line_end(i), LINK)); } }
             _ => {}
         }
     }
@@ -88,20 +80,36 @@ fn punct_runs(prefix: &str) -> Vec<(usize, usize)> {
     out
 }
 
-/// Scan one inline unit - `segments` joined with `\n`, exactly the text the parser parsed - and map each event back to source coordinates, splitting events that cross a segment boundary so syntax bytes stay outside.
-fn scan_unit(src: &str, segments: &[(usize, usize)], ctx: &InlineContext<'_>, spans: &mut Vec<(usize, usize, &'static str)>) {
+/// Scan one inline unit - `segments` joined with `\n`, exactly the text the parser parsed - and map each node back to source coordinates, splitting those that cross a segment boundary so syntax bytes stay outside.
+fn scan_unit(src: &str, segments: &[(usize, usize)], html: bool, ctx: &InlineContext<'_>, spans: &mut Vec<(usize, usize, &'static str)>) {
+    use InlineData as D;
     if segments.is_empty() { return; }
     let (text, umap) = UnitMap::new(src, segments);
-    for ev in inline_events(&text, ctx) {
-        let scope = match ev.kind {
-            InlineEventKind::Em => EM, InlineEventKind::Strong => BOLD, InlineEventKind::Strike => STRIKE, InlineEventKind::Highlight => HILITE,
-            InlineEventKind::Code => RAW,
-            InlineEventKind::LinkTarget | InlineEventKind::Autolink | InlineEventKind::Xref | InlineEventKind::FootnoteRef => LINK,
-            InlineEventKind::Attr | InlineEventKind::Template => ATTR, InlineEventKind::Comment => COMMENT, InlineEventKind::InlineLink { .. }
-            | InlineEventKind::RefLink { .. } | InlineEventKind::Span { .. } | InlineEventKind::Note | InlineEventKind::Superscript | InlineEventKind::Subscript
-            | InlineEventKind::Math | InlineEventKind::RawInline | InlineEventKind::Html => continue
-        };
-        for range in umap.split_range(ev.start, ev.end) { spans.push((range.start, range.end, scope)); }
+    let mut style = |range: Range<usize>, scope| spans.extend(umap.split_range(range.start, range.end).map(|range| (range.start, range.end, scope)));
+    if html {
+        scan_raw_html(&text, &[], |range, part| {
+            if matches!(part, HtmlPart::Comment { .. }) { style(range, COMMENT); }
+        });
+        return;
+    }
+    for (node, _) in inline_nodes(&text, ctx) {
+        match &node.data {
+            D::Emph => style(node.range, EM),
+            D::Strong => style(node.range, BOLD),
+            D::Strike => style(node.range, STRIKE),
+            D::Highlight => style(node.range, HILITE),
+            D::Code { .. } => style(node.range, RAW),
+            D::Link { .. } | D::Image { .. } => style(node.target(), LINK),
+            D::Autolink { .. } | D::Xref { .. } | D::FootnoteRef { .. } => style(node.range, LINK),
+            D::Attrs { .. } | D::Template(_) => style(node.range, ATTR),
+            D::Comment => style(node.range, COMMENT),
+            D::Raw { format, .. } => {
+                let brace = node.range.end - format.len() - "{=}".len();
+                style(node.range.start..brace, RAW);
+                style(brace..node.range.end, ATTR);
+            }
+            D::Text | D::Span | D::Footnote | D::Superscript | D::Subscript | D::Math { .. } | D::Html => {}
+        }
     }
 }
 

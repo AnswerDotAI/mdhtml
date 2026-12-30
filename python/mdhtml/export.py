@@ -3,8 +3,8 @@ r"""Export semantic `Document` trees and MDHTML fragments to finished HTML, with
 Every exporter accepts a `Document`, symbolic MDHTML string, or `fast5ever` DOM without mutating its input. Combine `mdhtml2html` with `dialect_css`, `math_js`, and `meta_table` when assembling standalone HTML pages.
 
 ```{python}
-from mdhtml import md2mdhtml
-html = mdhtml2html(md2mdhtml("# Guide\n\nSome *text*."), toc=True, hl=None)
+from mdhtml import parse_md
+html = mdhtml2html(parse_md("# Guide\n\nSome *text*."), toc=True, hl=None)
 assert "Guide" in html and not html.warnings
 ```
 
@@ -19,22 +19,35 @@ import json
 from html import escape
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
-from ._native import Document, REFTYPES, SCHEMES, export_html as _export_html, math_js as _math_js
+from ._native import Document, REFTYPES, SCHEMES, parse_colwidths, export_html as _export_html, math_js as _math_js
 
 __all__ = [
-    "mdhtml2html", "Html", "bake_mdhtml", "import_mdhtml", "image_source",
+    "mdhtml2html", "Html", "import_mdhtml", "image_source", "parse_colwidths",
     "dialect_css", "math_js", "meta_table",
     "ReferenceIndex", "BlockRenderer", "SCHEMES", "REFTYPES",
 ]
 
 class BlockRenderer:
     "Render blocks with the heading classes inherited from their enclosing blocks."
-    unnumbered = unlisted = False
+    unnumbered = unlisted = external_numbering = False
+
+    def _reference_parts(self, node):
+        for part in self.index.plan(node['items']):
+            if not self.external_numbering and part.get('kind') == 'heading' and part['variant'] not in ('text', 'page') and part['number'] is None:
+                raise ValueError(f"heading #{part['target']} has no number; use {{ref=text}}")
+            yield part
 
     def block(self, node, *args):
         "Call the exporter's `_block(node, *args)` with the current `unnumbered` and `unlisted` flags."
+        if node.get('tag') == 'a' and (href := node['attrs'].get('href')):
+            children = node['children']
+            if len(children) == 1 and children[0]['type'] == 'heading':
+                heading = children[0]
+                link = dict(type='link', attrs=node['attrs'], url=href, children=heading['children'])
+                node = dict(node, children=[dict(heading, children=[link])])
+            else: self.warnings.append(f'block link to {href!r} left as text')
         return self.with_classes(node, self._block, *args)
 
     def with_classes(self, node, render, *args):
@@ -50,7 +63,7 @@ def image_source(src):
     "Return (local path, network link) for an image URL. Schemes without a host have neither."
     url = urlsplit(src)
     if url.netloc: return None, src
-    return None if url.scheme else url.path, None
+    return None if url.scheme else unquote(url.path), None
 
 def _fastpylight():
     try: import fastpylight
@@ -58,14 +71,15 @@ def _fastpylight():
     return fastpylight
 
 
-def _hl_fn(hl, highlight):
+def _hl_fn(highlight):
     fp = _fastpylight()
-    if fp is None: return highlight
-    f = fp.highlight_spans if hl == "spans" else fp.highlight
-    def go(text, lang):
-        if highlight and (inner := highlight(text, lang)) is not None: return inner
-        try: return f(text, lang)
-        except ValueError: return None  # unknown language: the block stays plain
+    if fp is None and highlight is None: return None
+    def go(text, lang, tokens):
+        if highlight and (inner := highlight(text, lang)) is not None: return False, inner
+        if fp is None: return None
+        fn = fp.highlight_ranges if tokens else fp.highlighted_inner
+        try: return tokens, fn(text, lang)
+        except ValueError: return None  # Unknown language.
     return go
 
 
@@ -85,15 +99,19 @@ def mdhtml2html(
     gh_ids: bool = False,                           # Derive heading ids using GitHub slugger rules instead of Pandoc rules?
     cite_style: Literal["author-year", "numeric"] | None = None, # Citation style (`None` inherits metadata, defaulting to `'author-year'`)
     highlight=None,                                 # Optional (text, lang) -> inner HTML for non-Markdown languages; None uses the default
+    callbacks: dict | None = None,                  # Optional `{node_type: (node, default_html) -> html | None}` callbacks run during export
+    unlisted_divs: tuple[str, ...] = (),            # Div classes whose headings should have no TOC entries or automatic ids
 ) -> Html:                                          # Rendered HTML (`str` subclass) carrying `.warnings`
     """Lower a `Document` or symbolic MDHTML fragment to finished HTML with resolved cross-references, numbering, captions, `{=html}` splicing, and optional code highlighting.
 
     Open/closed disclosure panels (`div[data-panel]`) lower to `<details>` with their header as `<summary>`. Authored ids also carry `data-id`. Headings with class `unlisted` or inside an `.unlisted` ancestor are omitted from the TOC and automatic ids while keeping any authored id. Pass `auto_ids=False` when combining multiple fragments on one page to avoid derived-id collisions. `refs='ids'` emits target ids as `.xref` links without requiring targets in the fragment; `refs='lenient'` resolves known targets and falls back to `.xref` links with warnings for missing ones. Mdhtml highlights Markdown itself. For other labelled blocks, `highlight` takes priority over optional `fastpylight` (`pip install 'mdhtml[hl]'`). Without either, the exporter leaves the code plain and warns.
+
+    A render callback receives the prepared node and its default HTML. `node["in_link"]` is true inside an enclosing link. Return `None` to keep it or a replacement string to insert verbatim. The exporter does not repair or postprocess replacements.
     """
     document = import_mdhtml(src)
-    hl_fn = None if hl is None else _hl_fn(hl, highlight)
+    hl_fn = None if hl is None else _hl_fn(highlight)
     out, warnings = _export_html(document, reftypes, number_headings, hl, toc, refs, id_prefix, fn_salt, hl_lang, code_wrap, hl_fn,
-        auto_ids, gh_ids, cite_style)
+        auto_ids, gh_ids, cite_style, unlisted_divs, callbacks)
     return Html(out, warnings)._write(dest)
 
 
@@ -112,20 +130,6 @@ class _Export(str):
 
 class Html(_Export):
     "Exported HTML (`str` subclass) carrying the export's `.warnings` list."
-
-
-def bake_mdhtml(
-    src: str | Document,                            # `Document`, symbolic MDHTML string, or `fast5ever` DOM
-    reftypes: dict | None = None,                   # Override reference-type prefixes
-    number_headings: str | dict | bool | None = None,# Heading numbering scheme, `False`, or `None`
-    refs: Literal["resolve", "ids", "lenient"] = "resolve", # Cross-reference resolution mode
-    links: bool = True,                             # Emit anchor links for resolved references (`False` emits plain text)?
-    cite_style: Literal["author-year", "numeric"] | None = None, # Citation style (`None` inherits metadata)
-):
-    "Resolve cross-references, numbering, and citations once into a baked `Mdhtml` fragment; built-in exporters bake automatically."
-    from .parse import _to_mdhtml
-    document = import_mdhtml(src).bake(reftypes=reftypes, number_headings=number_headings, refs=refs, links=links, cite_style=cite_style)
-    return _to_mdhtml(document)
 
 
 def import_mdhtml(src: str | Document) -> Document:

@@ -4,7 +4,7 @@ Acme Robotics, Inc. (the "Company") is pleased to offer Alex Rivera the position
 
 ## Compensation {#sec-comp}
 
-Your base salary will be $185,000 per year, paid on Acme Robotics, Inc.'s normal payroll schedule and subject to all withholdings required by law.[^1] Salary is reviewed annually as part of the process described in [@sec-offer].
+Your base salary will be $185,000 per year, paid on Acme Robotics, Inc.'s normal payroll schedule and subject to all withholdings required by law.[^1] Salary is reviewed annually as part of the process described in [-@sec-offer]{ref=text}.
 
 [^1]: Including any deductions you authorize in writing.
 
@@ -18,6 +18,8 @@ Your option will be granted in tranches, 25,000 shares in all:
 |------------|--------|
 | January 15, 2027 | 12,500 |
 | July 15, 2027 | 12,500 |
+
+
 
 
 Tax treatment is your responsibility; see also [your cash compensation @sec-comp].

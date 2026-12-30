@@ -20,7 +20,7 @@ from pathlib import Path
 
 from fastcore.meta import delegates
 
-from .export import BlockRenderer, _Export, import_mdhtml, image_source
+from .export import BlockRenderer, _Export, import_mdhtml, image_source, parse_colwidths
 
 __all__ = ["mdhtml2typst", "mdhtml2pdf", "Typst"]
 
@@ -44,10 +44,6 @@ def _str(s): return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 def _fence(text, minimum): return '`' * max(minimum, 1 + max(map(len, re.findall(r'`+', text)), default=0))
 
-def _span(attrs, key):
-    try: return int(attrs.get(key, '1'))
-    except ValueError: return 1
-
 def _rawarg(s):
     "A backtick raw-block argument holding `s` verbatim (fence longer than any internal run)."
     s = s.strip()
@@ -57,17 +53,23 @@ def _rawarg(s):
 
 
 def _numbering_code(levels):
-    "A Typst numbering function computing Word-style full-context numbers for resolved `(lvlText, numFmt)` `levels`."
-    out = ["#let mdhtml-numbering(..ns) = {", "  let n = ns.pos()"]
+    "A Typst numbering function computing full or leaf numbers for resolved `(lvlText, numFmt)` `levels`."
+    out = ["#let mdhtml-numbering(leaf: false, ..ns) = {", "  let n = ns.pos()"]
+    ancestors = []
     for i, (lvl, _) in enumerate(levels):
-        full = lvl if "%2" in lvl else "".join(t for t, _ in levels[:i + 1])
-        parts = re.split(r"%(\d)", full)
+        parts = re.split(r"%(\d)", lvl)
         expr = " + ".join(f'numbering("{_SYM[levels[int(p) - 1][1]]}", n.at({int(p) - 1}))' if j % 2 else _str(p)
             for j, p in enumerate(parts) if j % 2 or p) or '""'   # the title level shows nothing
-        out.append(f"  {'if' if i == 0 else 'else if'} n.len() == {i + 1} {{ {expr} }}")
-    return "\n".join(out) + "\n}\n#set heading(numbering: mdhtml-numbering)"
-
-
+        prefix = f'(if leaf {{ "" }} else {{ {" + ".join(ancestors)} }}) + ' if ancestors and "%2" not in lvl else ''
+        if lvl: ancestors.append(expr)
+        out.append(f"  {'if' if i == 0 else 'else if'} n.len() == {i + 1} {{ {prefix}{expr} }}")
+    out.append(r'''}
+#set heading(numbering: mdhtml-numbering)
+#let mdhtml-heading-ref(target, prefix, leaf: false) = context {
+  let number = mdhtml-numbering(leaf: leaf, ..counter(heading).at(target))
+  link(target, prefix + number.trim(".", at: end, repeat: false))
+}''')
+    return "\n".join(out)
 
 
 class _TypstExporter(BlockRenderer):
@@ -101,7 +103,7 @@ class _TypstExporter(BlockRenderer):
 
     def _block(self, node):
         kind = node['type']
-        if kind in ('paragraph', 'plain', 'heading'):
+        if kind in ('paragraph', 'image_block', 'plain', 'heading'):
             text = self._inline(node['children'])
             if kind == 'heading': text = self._heading(node['level'], text)
             return text + self._label(node)
@@ -140,28 +142,33 @@ class _TypstExporter(BlockRenderer):
         return f"#{'enum' if node['ordered'] else 'list'}({start}{', '.join(items)})"
 
     def _table(self, node):
-        ncols, attrs, aligns = node['columns'], node['attrs'], node['aligns']
+        ncols, attrs = node['columns'], node['attrs']
         widths = attrs.get('colwidths')
-        args = [f"columns: ({', '.join(widths.split())})" if widths else f'columns: {ncols}']
-        if any(aligns): args.append(f"align: ({', '.join(a or 'left' for a in aligns)})")
+        args = [f"columns: ({', '.join(text for text, _ in parse_colwidths(widths, ncols))})" if widths is not None else f'columns: {ncols}']
         names = [attrs.get('custom-style', ''), *attrs.get('class', '').split()]
         if style := next((self.table_styles[n.lower()] for n in names if n.lower() in self.table_styles), None): args.append(style)
+        y = 0
         for section, wrapper in (('head', 'header'), ('rows', None), ('foot', 'footer')):
+            cells = []
             for row in node[section]:
                 if row['type'] == 'operation':
-                    if text := self._template(row): args.append(f'table.cell(colspan: {ncols})[{text}]')
-                    continue
-                cells = ', '.join(self._cell(cell, aligns[i] if i < len(aligns) else None) for i,cell in enumerate(row['cells']))
-                args.append(f'table.{wrapper}({cells})' if wrapper else cells)
+                    if not (text := self._template(row)): continue
+                    cells.append(f'table.cell(x: 0, y: {y}, colspan: {ncols})[{text}]')
+                else: cells.extend(self._cell(cell, y) for cell in row['cells'])
+                y += 1
+            if wrapper and cells: args.append(f"table.{wrapper}({', '.join(cells)})")
+            else: args.extend(cells)
         body = 'table(\n' + ''.join(f'  {arg},\n' for arg in args) + ')'
         if not node['caption'] and not attrs.get('id'): return '#' + body
         return self._figure(node, body)
 
-    def _cell(self, cell, default_align):
-        args = [f"{key}: {n}" for key in ('colspan', 'rowspan') if (n := _span(cell['attrs'], key)) > 1]
-        if cell['align'] and cell['align'] != default_align: args.append(f"align: {cell['align']}")
+    def _cell(self, cell, y):
+        args = [f"x: {cell['column']}", f"y: {y}"]
+        args.extend(f"{key}: {cell[key]}" for key in ('colspan', 'rowspan') if cell[key] > 1)
+        if cell['align']: args.append(f"align: {cell['align']}")
         body = self._blocks(cell['content'])
-        return f"table.cell({', '.join(args)})[{body}]" if args else f'[{body}]'
+        if cell['header']: body = f'#strong[{body}]'
+        return f"table.cell({', '.join(args)})[{body}]"
 
     def _figure(self, node, table=None):
         caption = f", caption: [{self._inline(node['caption'])}]" if node['caption'] else ''
@@ -184,7 +191,7 @@ class _TypstExporter(BlockRenderer):
         kind = node['type']
         if kind == 'text': return _esc(node['text'])
         if kind == 'link': return self._link(node)
-        if kind == 'reference': return self._inline(self.index.plan(node["items"]))
+        if kind == 'reference': return self._inline(self._reference_parts(node))
         if kind == 'reference_field': return self._reference_field(node)
         if kind == 'math_inline': return self._math(node, False)
         if kind == 'code': return f"#raw({_str(node['text'])})"
@@ -205,7 +212,6 @@ class _TypstExporter(BlockRenderer):
     def _math(self, node, block):
         self.has_math = True
         tex = node['tex']
-        if not block and node['display']: tex = r'\displaystyle ' + tex
         math = f"#{'mitex' if block else 'mi'}({_rawarg(tex)})"
         if not block or not self.need_eq_nums: return math
         return math + self._label(node) if node['attrs'].get('id') else '#[\n#set math.equation(numbering: none)\n' + math + '\n]'
@@ -227,6 +233,9 @@ class _TypstExporter(BlockRenderer):
         target, variant, prefix = part['target'], part['variant'], part['prefix']
         if variant != 'page' and (variant == 'text' or part['kind'] in ('text', 'paragraph')):
             return _esc(prefix) + f"#link(<{target}>)[{_esc(part['text'])}]"
+        if variant != 'page' and part['kind'] == 'heading':
+            leaf = ', leaf: true' if variant == 'leaf' else ''
+            return f'#mdhtml-heading-ref(<{target}>, {_str(prefix)}{leaf})'
         args = [f'supplement: [{_esc(prefix.strip())}]' if prefix else 'supplement: none']
         if variant == 'page':
             args.insert(0, 'form: "page"')

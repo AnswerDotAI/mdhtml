@@ -68,7 +68,7 @@ def mdhtml2gfm(
     reftypes: dict | None = None,                   # Override reference-type prefixes
     number_headings: str | dict | bool | None = None,# Heading numbering scheme, `False`, or `None`
     tmpl=None,                                      # Optional `(node) -> str | None` renderer for semantic operations
-    raw: tuple[str, ...] = ("md", "gfm"),           # Raw block/inline formats to pass through verbatim; others are omitted
+    raw: tuple[str, ...] = ("md", "gfm"),           # Raw block/inline formats to pass through verbatim. Other formats appear as code
     imgdir: str | Path | None = None,               # Optional directory to extract `data:` URI images into
     link=None,                                      # Optional `(url) -> str | None` URL rewriter for non-extracted URLs
     cite_style: Literal["author-year", "numeric"] | None = None, # Citation style (`None` inherits metadata, defaulting to `'author-year'`)
@@ -79,7 +79,7 @@ def mdhtml2gfm(
     if imgdir is not None or link is not None:
         files = _GfmFiles(None if imgdir is None else Path(imgdir), Path(dest).parent if dest is not None else Path("."), link)
         prepared = prepared.map_urls(files.rewrite)
-    return Md(prepared.markdown(gfm=True, raw=raw, tmpl=tmpl), prepared.warnings)._write(dest)
+    return Md(prepared.gfm(raw=raw, tmpl=tmpl), prepared.warnings)._write(dest)
 
 
 class Md(_Export):

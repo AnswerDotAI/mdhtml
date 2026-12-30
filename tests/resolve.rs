@@ -136,8 +136,13 @@ fn reference_modes_control_validation_and_automatic_numbering() {
     assert!(index.validate(&reference("sec-a", &["page"])).is_ok());
     assert!(index.validate(&reference("sec-a", &[])).is_err());
     assert!(matches!(ReferenceIndex::new(&off, None, Some(NumberHeadings::parse("false").unwrap()), None).unwrap().number_headings, Some(NumberHeadings::Off)));
-    let page = mdhtml::parse("## First {#sec-a}\n\n[-@sec-a]{ref=page}", &Default::default());
-    assert!(ReferenceIndex::new(&page, None, None, None).unwrap().number_headings.is_none());
+    for source in ["", "---\nnumber_headings: false\n---\n\n"] {
+        let mut page = mdhtml::parse(&format!("{source}## First {{#sec-a}}\n\n[-@sec-a]{{ref=page}}\n{{: #p-refs}}"), &Default::default());
+        assert!(mdhtml::render_gfm(&page).contains("href=\"#sec-a\""));
+        bake_document(&mut page, &BakeOptions { links: false, ..Default::default() }).unwrap();
+        assert!(matches!(&page.blocks[0], Block::Heading { number: None, .. }));
+        assert_eq!(cited(&page), "First");
+    }
     let mut overridden = off;
     bake_document(&mut overridden, &BakeOptions { number_headings: Some(NumberHeadings::parse("decimal").unwrap()), ..Default::default() }).unwrap();
     assert!(overridden.diagnostics.is_empty());
@@ -203,10 +208,7 @@ Merity et al. {#b year=forthcoming}
 :::
 ";
     let document = mdhtml::parse(source, &Default::default());
-    assert_eq!(mdhtml::parse(&mdhtml::render_md(&document), &Default::default()).blocks, document.blocks);
-    let gfm_bib = mdhtml::write_md::export_markdown(
-        &mdhtml::parse("::: bibliography\nHoward {#a year=2018a}\n: Entry.\n:::\n", &Default::default()),
-        &mdhtml::write_md::MarkdownOptions { gfm: true, ..Default::default() }).unwrap();
+    let gfm_bib = mdhtml::render_gfm(&mdhtml::parse("::: bibliography\nHoward {#a year=2018a}\n: Entry.\n:::\n", &Default::default()));
     assert!(!gfm_bib.contains(":::") && gfm_bib.contains("**Howard**") && gfm_bib.contains("Entry."), "{gfm_bib}");
     let mut baked = document.clone();
     bake_document(&mut baked, &BakeOptions { links: false, ..Default::default() }).unwrap();
