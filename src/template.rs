@@ -11,15 +11,28 @@ pub struct TemplateToken { pub syntax: String, pub body: String, pub kind: Token
 
 impl From<TemplateToken> for Operation { fn from(t: TemplateToken) -> Self { Operation::token(t.syntax, t.body, t.kind, t.name) } }
 
-pub(crate) fn token_at(src: &str, start: usize, delimiters: &[TemplateDelimiter], block: bool) -> Option<(TemplateToken, usize)> {
-    delimiters.iter().filter(|d| !d.open.is_empty() && !d.close.is_empty())
-        .filter(|d| !matches!((block, d.form), (true, TemplateForm::Inline) | (false, TemplateForm::Block))).filter(|d| src[start..].starts_with(&d.open))
-        .max_by_key(|d| d.open.len()).and_then(|d| scan(src, start, d))
+fn match_delimiter<'a>(src: &str, start: usize, delimiters: &'a [TemplateDelimiter], block: bool) -> Option<(usize, &'a TemplateDelimiter)> {
+    delimiters.iter().enumerate().filter(|(_, d)| !d.open.is_empty() && !d.close.is_empty())
+        .filter(|(_, d)| !matches!((block, d.form), (true, TemplateForm::Inline) | (false, TemplateForm::Block)))
+        .filter(|(_, d)| src[start..].starts_with(&d.open)).max_by_key(|(_, d)| d.open.len())
+}
+
+pub(crate) struct TemplateScan<'a> { src: &'a str, delimiters: &'a [TemplateDelimiter], last_close: Vec<Option<Option<usize>>> }
+
+impl<'a> TemplateScan<'a> {
+    pub(crate) fn new(src: &'a str, delimiters: &'a [TemplateDelimiter]) -> Self { Self { src, delimiters, last_close: vec![None; delimiters.len()] } }
+
+    pub(crate) fn token_at(&mut self, start: usize) -> Option<(TemplateToken, usize)> {
+        let (idx, d) = match_delimiter(self.src, start, self.delimiters, false)?;
+        let last = (*self.last_close[idx].get_or_insert_with(|| self.src.rfind(&d.close)))?;
+        (start + d.open.len() <= last).then(|| scan(self.src, start, d)).flatten()
+    }
 }
 
 pub(crate) fn line_token(line: &str, delimiters: &[TemplateDelimiter]) -> Option<TemplateToken> {
     let trimmed = line.trim();
-    let (token, end) = token_at(trimmed, 0, delimiters, true)?;
+    let (_, d) = match_delimiter(trimmed, 0, delimiters, true)?;
+    let (token, end) = scan(trimmed, 0, d)?;
     (end == trimmed.len()).then_some(token)
 }
 

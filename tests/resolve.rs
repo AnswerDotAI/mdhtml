@@ -89,6 +89,8 @@ flowchart LR
     assert!(matches!(&parts[0], ReferencePart::Field { prefix, .. } if prefix == "Sections "));
     assert!(matches!(&parts[1], ReferencePart::Content(mdhtml::Inline::Text(text)) if text == " and "));
     assert!(matches!(&parts[2], ReferencePart::Field { variant, bare: true, .. } if variant == "leaf"));
+    let spaced = [Reference { prefix: "  ".into(), ..reference("sec-a", &[]) }, reference("sec-b", &[])];
+    assert!(matches!(&index.plan(&spaced, RefsMode::Resolve).unwrap().0[0], ReferencePart::Field { prefix, .. } if prefix == "Sections "));
     assert!(index.validate(&reference("def-term", &["page"])).is_ok());
     for variant in ["text", "page"] {
         let references = [reference("p-refs", &[variant])];

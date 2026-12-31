@@ -1,17 +1,15 @@
 use crate::ast::{Attr, Inline, Reference};
 use crate::attrs::{normalize_label, parse_braced_attr, parse_span_ial, raw_attr, scan_link_label, valid_link_label};
 use crate::block::{OpenTag, comment_end, is_void_html_tag, parse_close_tag, parse_open_tag};
-use crate::entity::{decode_entities as decode_html_entities, unescape_backslash_punctuation};
+use crate::entity::{decode_escaped, push_entity};
 use crate::scan::{FailedScan, bounded_prefix, find_unescaped};
-use crate::template::{TemplateToken, token_at};
+use crate::template::{TemplateScan, TemplateToken};
 use crate::{Block, Footnote, MathMode, Options};
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::ops::Range;
-
-const ESCAPED_AMP: char = '\u{E000}';
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LinkRef { pub url: String, pub title: Option<String>, pub attrs: Attr }
@@ -149,9 +147,9 @@ fn inline_url(src: &str, after: usize, max_parens: usize) -> Option<(Range<usize
         i = src.len() - rest.len();
         i += skip_link_space(&src[i..]);
         if src.as_bytes().get(i) != Some(&b')') { return None; }
-        Some(decode_entities(&unescape_backslash_punctuation(title))).filter(|x| !x.is_empty())
+        Some(decode_escaped(title)).filter(|x| !x.is_empty())
     };
-    Some((url_range, decode_entities(&unescape_backslash_punctuation(raw_url)), title, i + 1))
+    Some((url_range, decode_escaped(raw_url), title, i + 1))
 }
 
 /// The definition that `label` refers to, through the `[id]` or `[]` at `after` if there is one, and that second pair's length.
@@ -190,7 +188,8 @@ fn parse_inner(src: &str, ctx: &InlineContext<'_>) -> Vec<Node> {
     if src.is_empty() { return Vec::new(); }
     if plain_text_fast_path(src, ctx) { return vec![Node::new(Inline::Text(src.to_string()))]; }
     let mut scanner = InlineScanner { src, ctx, nodes: Vec::new(), delimiters: Vec::new(), brackets: Vec::new(), text: String::new(),
-        next_note: ctx.notes.borrow().len() + 1, tags: Vec::new(), pairing: Pairing::default(), failed: FailedScan::default() };
+        next_note: ctx.notes.borrow().len() + 1, tags: Vec::new(), pairing: Pairing::default(), failed: FailedScan::default(),
+        templates: TemplateScan::new(src, &ctx.options.templates) };
     let mut i = 0;
     while i < src.len() { i = scanner.step(i); }
     scanner.flush_text();
@@ -218,7 +217,7 @@ struct Pairing { start: usize, next: usize, bottom: [[[usize; 3]; 2]; 4] }
 
 struct InlineScanner<'a> {
     src: &'a str, ctx: &'a InlineContext<'a>, nodes: Vec<Node>, delimiters: Vec<Delimiter>, brackets: Vec<Bracket>, text: String, next_note: usize,
-    tags: Vec<(usize, OpenTag)>, pairing: Pairing, failed: FailedScan
+    tags: Vec<(usize, OpenTag)>, pairing: Pairing, failed: FailedScan, templates: TemplateScan<'a>
 }
 
 impl InlineScanner<'_> {
@@ -227,7 +226,7 @@ impl InlineScanner<'_> {
         let (src, ctx) = (self.src, self.ctx);
         let ch = next_char(src, i);
         let literal = self.tags.iter().any(|(_, open)| literal_body(&open.tag, &open.attrs));
-        if !literal && ch != '`' && !ctx.options.templates.is_empty() && let Some((token, next)) = token_at(src, i, &ctx.options.templates, false) {
+        if !literal && ch != '`' && !ctx.options.templates.is_empty() && let Some((token, next)) = self.templates.token_at(i) {
             self.flush_text();
             self.emit(i..next, None, || InlineData::Template(token.clone()));
             self.push_inline(Inline::Operation(token.into()));
@@ -235,6 +234,10 @@ impl InlineScanner<'_> {
         }
         match ch {
             '<' => return self.angle(i, literal).unwrap_or_else(|| self.push_char(i, ch)),
+            '&' => {
+                if let Some(len) = push_entity(&src[i..], &mut self.text) { return i + len; }
+                if literal { return self.push_char(i, ch); }
+            }
             _ if literal => return self.push_char(i, ch),
             '`' => return self.push_code(i),
             '^' if starts(src, i, "^[") => return self.push_bracket(BracketKind::Note, i),
@@ -274,7 +277,7 @@ impl InlineScanner<'_> {
                         }
                         if is_escapable(next) {
                             if ctx.options.math == MathMode::On && matches!(next, '[' | ']' | '(' | ')') { self.text.push('\\'); }
-                            self.text.push(if next == '&' { ESCAPED_AMP } else { next });
+                            self.text.push(next);
                             return i + 2;
                         }
                     }
@@ -282,7 +285,9 @@ impl InlineScanner<'_> {
                 }
             }
             '\n' => {
-                self.text.truncate(self.text.trim_end_matches(' ').len());
+                let literal_spaces = src[..i].len() - src[..i].trim_end_matches(' ').len();
+                let trailing = self.text.len() - self.text.trim_end_matches(' ').len();
+                self.text.truncate(self.text.len() - literal_spaces.min(trailing));
                 self.flush_text();
                 self.push_inline(Inline::SoftBreak);
                 return i + 1;
@@ -342,7 +347,7 @@ impl InlineScanner<'_> {
 
     fn flush_text(&mut self) {
         if !self.text.is_empty() {
-            let text = decode_entities(&mem::take(&mut self.text));
+            let text = mem::take(&mut self.text);
             self.push_inline(Inline::Text(text));
         }
     }
@@ -681,24 +686,6 @@ fn delimiter_use_len(open: &Delimiter, close: &Delimiter) -> Option<usize> {
     else { Some(1) }
 }
 
-/// The scanner's text transform for a raw `src` slice: backslash escapes resolve (as the main loop does) and entities decode (as `flush_text` does), giving the exact form the slice takes inside a text node.
-fn scan_decoded(s: &str) -> String {
-    let mut out = String::new();
-    let mut esc = false;
-    for ch in s.chars() {
-        if esc {
-            esc = false;
-            if is_escapable(ch) { out.push(if ch == '&' { ESCAPED_AMP } else { ch }); } else {
-                out.push('\\');
-                out.push(ch);
-            }
-            continue;
-        }
-        if ch == '\\' { esc = true; } else { out.push(ch); }
-    }
-    if esc { out.push('\\'); }
-    decode_entities(&out)
-}
 fn live_inlines(nodes: impl IntoIterator<Item = Node>) -> Vec<Inline> {
     coalesce(nodes.into_iter().filter(|node| node.alive).map(|node| node.inline).collect())
 }
@@ -895,8 +882,6 @@ fn parse_link_title(s: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn decode_entities(s: &str) -> String { decode_html_entities(s).replace(ESCAPED_AMP, "&") }
-
 /// Math opening at `i`: its opening delimiter, TeX, and the offset after it.
 fn math_at<'a>(src: &'a str, i: usize, mode: MathMode, failed: &mut FailedScan) -> Option<(&'static str, &'a str, usize)> {
     if matches!(mode, MathMode::Brackets | MathMode::Dollars) && starts(src, i, "\\(") && let Some(end) = failed.find_unescaped(src, i + 2, "\\)") {
@@ -913,7 +898,7 @@ fn script_at(src: &str, i: usize) -> Option<(Inline, usize)> {
     let marker = next_char(src, i);
     if !(marker == '^' || marker == '~' && !starts(src, i, "~~") && prev_char(src, i) != '~') { return None; }
     let end = script_end(src, i + 1, marker)?;
-    let (attrs, children) = (Attr::default(), vec![Inline::Text(scan_decoded(&src[i + 1..end]))]);
+    let (attrs, children) = (Attr::default(), vec![Inline::Text(decode_escaped(&src[i + 1..end]))]);
     Some((if marker == '^' { Inline::Superscript { attrs, children } } else { Inline::Subscript { attrs, children } }, end + 1))
 }
 

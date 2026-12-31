@@ -222,10 +222,13 @@ impl<'a> Renderer<'a> {
             attribute("toks", toks, out);
             out.push('>');
         }
-        out.push_str(&code_block_open(attrs, lang.or(original)));
+        open_tag("pre", attrs, out);
+        out.push_str("<code");
+        if let Some(lang) = lang.or(original) { attribute("class", &format!("language-{lang}"), out); }
+        out.push('>');
         if let Some(Highlighted::Html(html)) = &highlighted { out.push_str(html); }
         else { escape_text(text, out); }
-        out.push_str(CODE_BLOCK_CLOSE.trim_end());
+        out.push_str("</code></pre>");
         if matches!(highlighted, Some(Highlighted::Tokens(_))) { out.push_str("</hl-code>"); }
         if let Some(hook) = opts.and_then(|o| o.code_wrap) && let Some(wrapped) = hook(&out[start..], lang, text)? { out.replace_range(start.., &wrapped); }
         out.push('\n');
@@ -317,7 +320,7 @@ impl<'a> Renderer<'a> {
                 let group = items.len() > 1;
                 if group {
                     out.push_str("<span data-refs");
-                    attrs_html(attrs, out);
+                    attrs_html_except(attrs, &["data-refs"], out);
                     out.push('>');
                 }
                 for reference in items {
@@ -325,7 +328,7 @@ impl<'a> Renderer<'a> {
                     attribute("href", &format!("#{}", reference.target), out);
                     attribute("data-ref", &reference.tokens.join(" "), out);
                     if !reference.suffix.is_empty() { attribute("data-suffix", &reference.suffix, out); }
-                    if !group { attrs_html(attrs, out); }
+                    if !group { attrs_html_except(attrs, &["href", "data-ref", "data-suffix"], out); }
                     out.push('>');
                     escape_text(&reference.prefix, out);
                     out.push_str("</a>");
@@ -351,7 +354,7 @@ impl<'a> Renderer<'a> {
                 out.push_str("<a");
                 url_attribute("href", url, out);
                 if let Some(title) = title { attribute("title", title, out); }
-                attrs_html(attrs, out);
+                attrs_html_except(attrs, if title.is_some() { &["href", "title"] } else { &["href"] }, out);
                 out.push('>');
                 self.inlines(children, out)?;
                 out.push_str("</a>");
@@ -361,7 +364,7 @@ impl<'a> Renderer<'a> {
                 url_attribute("src", url, out);
                 attribute("alt", alt, out);
                 if let Some(title) = title { attribute("title", title, out); }
-                attrs_html(attrs, out);
+                attrs_html_except(attrs, if title.is_some() { &["src", "alt", "title"] } else { &["src", "alt"] }, out);
                 out.push_str(" />");
             }
             Inline::Html(raw) => out.push_str(raw),
@@ -591,10 +594,12 @@ impl<'a> Output<'a> {
     }
 }
 
-pub fn attrs_html(attr: &Attr, out: &mut String) {
+pub fn attrs_html(attr: &Attr, out: &mut String) { attrs_html_except(attr, &[], out); }
+
+fn attrs_html_except(attr: &Attr, skip: &[&str], out: &mut String) {
     if let Some(id) = &attr.id { attribute("id", id, out); }
     if !attr.classes.is_empty() { attribute("class", &attr.classes.join(" "), out); }
-    for (k, v) in &attr.pairs { if k != "id" && k != "class" { attribute(k, v, out); } }
+    for (k, v) in &attr.pairs { if k != "id" && k != "class" && !skip.iter().any(|s| s.eq_ignore_ascii_case(k)) { attribute(k, v, out); } }
 }
 
 pub fn merge_attrs<'a>(base: impl IntoIterator<Item = (&'a str, &'a str)>, extra: &Attr) -> Attr {
@@ -617,18 +622,6 @@ pub(crate) fn bibliography_attrs(attrs: &Attr) -> Attr {
     let mut attrs = attrs.clone();
     attrs.classes.insert(0, "bibliography".into());
     attrs
-}
-
-pub const CODE_BLOCK_CLOSE: &str = "</code></pre>\n";
-
-pub fn code_block_open(attr: &Attr, lang: Option<&str>) -> String {
-    let mut out = String::new();
-    out.push_str("<pre");
-    attrs_html(attr, &mut out);
-    out.push_str("><code");
-    if let Some(lang) = lang { attribute("class", &format!("language-{lang}"), &mut out); }
-    out.push('>');
-    out
 }
 
 pub fn plain(items: &[Inline]) -> String { plain_with(items, true, &|_| String::new()) }

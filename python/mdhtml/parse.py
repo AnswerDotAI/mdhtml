@@ -17,7 +17,7 @@ Invalid option values, duplicate `TemplateDelimiter.open` strings, non-positive 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from html import escape
 from types import MappingProxyType
@@ -49,34 +49,6 @@ def dashes(s):
     return s
 
 
-def _template_args(templates):
-    if templates is None: return None
-    templates = list(templates)
-    if any(not isinstance(x, TemplateDelimiter) for x in templates): raise TypeError("templates must contain TemplateDelimiter objects")
-    return [x._arg for x in templates]
-
-
-def _normalize_offsets(src: str) -> tuple[str, list[int]]:
-    out, offsets = [], [0]
-    for i,ch in enumerate(src):
-        if ch == "\r" and src.startswith("\n", i+1): continue
-        out.append("\n" if ch == "\r" else ch)
-        offsets.extend([i] * (len(ch.encode()) - 1))
-        offsets.append(i+1)
-    return "".join(out), offsets
-
-
-def _source_offsets(markdown, parser, **kwargs):
-    if markdown.isascii(): return parser(markdown, **kwargs)
-    normalized, offsets = _normalize_offsets(markdown)
-    nodes = parser(normalized, **kwargs)
-    for node in nodes:
-        for k in ("start", "end", "url_start", "url_end"):
-            if node.get(k) is not None: node[k] = offsets[node[k]]
-        if "extent" in node: node["extent"] = tuple(offsets[i] for i in node["extent"])
-    return nodes
-
-
 """## Semantic documents
 
 Use `parse_md` for `md` source, `parse_wiki` for MediaWiki source, and `import_mdhtml` (in `mdhtml.export`) to import an existing MDHTML string into a `Document`.
@@ -96,7 +68,7 @@ def parse_md(
 ) -> Document:                                      # Immutable semantic document
     "Parse `md` source into the shared semantic `Document`, importing each raw HTML block separately."
     return _parse_md(markdown, math=math, bare_autolinks=bare_autolinks, implicit_figures=implicit_figures,
-        frontmatter=frontmatter, templates=_template_args(templates), max_block_depth=max_block_depth, max_link_paren_depth=max_link_paren_depth)
+        frontmatter=frontmatter, templates=templates, max_block_depth=max_block_depth, max_link_paren_depth=max_link_paren_depth)
 
 
 from ._native import parse_wiki, Document
@@ -164,7 +136,7 @@ def wrap_md(
     **kwargs
 ) -> str:
     "Reflow paragraphs using the same options as `parse_md`. Leave paragraphs containing multiline inline atoms intact."
-    return _wrap_md(markdown, width, templates=_template_args(kwargs.pop('templates', None)), **kwargs)
+    return _wrap_md(markdown, width, **kwargs)
 
 
 """## Source spans and rewriting
@@ -181,7 +153,7 @@ def blocks(
     nested: bool = False,                           # Include blocks nested inside containers?
 ) -> list[dict]:                                    # Block span dicts with `type`, `start`, `end`, `depth`, and node fields
     "Report parsed block source spans, including template-token promotion."
-    return _blocks(markdown, math=math, templates=_template_args(templates), nested=nested)
+    return _blocks(markdown, math=math, templates=templates, nested=nested)
 
 
 def inlines(
@@ -192,12 +164,12 @@ def inlines(
     templates: Iterable[TemplateDelimiter] | None = None, # Template delimiters to recognize
 ) -> list[dict]:                                    # Inline span dicts in document order with character `start`/`end` offsets and `depth`
     "Report every inline construct and plain `text` run in document order with character offsets into `markdown`."
-    return _source_offsets(markdown, _inlines, math=math, bare_autolinks=bare_autolinks, templates=_template_args(templates))
+    return _inlines(markdown, math=math, bare_autolinks=bare_autolinks, templates=templates)
 
 
 def rewrite(
     markdown: str,                                  # Source text in the `md` dialect
-    callbacks: dict,                                # Mapping of block/inline node type to `cb(node) -> None | str | dict`
+    callbacks: Mapping,                             # Mapping of block/inline node type to `cb(node) -> None | str | dict`
     *,
     math: MathMode = "brackets",                    # Math syntax mode (`'brackets'`, `'dollars'`, or `'off'`)
     templates: Iterable[TemplateDelimiter] | None = None, # Template delimiters to recognize
@@ -206,7 +178,7 @@ def rewrite(
 
     Each callback receives the parsed node dict plus `node['source']`. Return `None` to keep it unchanged, a replacement string to replace the full span, or a field dict (`{'url': ...}` for inline `link`/`image`, `{'tex': ...}` for `math_inline`) to edit just that subspan.
     """
-    nodes = _source_offsets(markdown, _source_nodes, math=math, templates=_template_args(templates))
+    nodes = _source_nodes(markdown, math=math, templates=templates, kinds={k for k, v in callbacks.items() if v is not None})
     edits, replaced = [], 0
     for node in nodes:
         t, start, end = node["type"], node["start"], node["end"]
@@ -243,16 +215,18 @@ def replacements(*pairs: tuple[str, str]):
 @dataclass(frozen=True)
 class TemplateDelimiter:
     "A template syntax lowered to semantic instructions in inert MDHTML `template` elements."
-    syntax: str                                   # Syntax label recorded in `data-op` (e.g. `'mustache'`, `'jinja'`)
-    open: str                                     # Opening delimiter literal (e.g. `'{{'`)
-    close: str                                    # Closing delimiter literal (e.g. `'}}'`)
-    balance: tuple[str, str] | None = None        # Optional `(open_char, close_char)` pair to balance inside a token
+    syntax: str                                       # Syntax label recorded in `data-op` (e.g. `'mustache'`, `'jinja'`)
+    open: str                                         # Opening delimiter literal (e.g. `'{{'`)
+    close: str                                        # Closing delimiter literal (e.g. `'}}'`)
+    balance: tuple[str, str] | None = None            # Optional `(open_char, close_char)` pair to balance inside a token
     form: Literal["auto", "inline", "block"] = "auto" # Placement rule (`'auto'`, `'inline'`, or `'block'`)
-    sigils: tuple[str, str, str] | None = None    # Optional `(open, inverted, close)` range sigils, e.g. `('#', '^', '/')`
+    sigils: tuple[str, str, str] | None = None        # Optional `(open, inverted, close)` range sigils, e.g. `('#', '^', '/')`
 
     def __post_init__(self):
         arg = _template_arg(self.syntax, self.open, self.close, self.form, self.balance or (), self.sigils or ())
         object.__setattr__(self, '_arg', arg)
+
+    def __reduce__(self): return type(self), (self.syntax, self.open, self.close, self.balance, self.form, self.sigils)
 
 
 def ops(

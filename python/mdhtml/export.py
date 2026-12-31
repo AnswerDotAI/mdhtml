@@ -31,13 +31,7 @@ __all__ = [
 
 class BlockRenderer:
     "Render blocks with the heading classes inherited from their enclosing blocks."
-    unnumbered = unlisted = external_numbering = False
-
-    def _reference_parts(self, node):
-        for part in self.index.plan(node['items']):
-            if not self.external_numbering and part.get('kind') == 'heading' and part['variant'] not in ('text', 'page') and part['number'] is None:
-                raise ValueError(f"heading #{part['target']} has no number; use {{ref=text}}")
-            yield part
+    unnumbered = unlisted = False
 
     def block(self, node, *args):
         "Call the exporter's `_block(node, *args)` with the current `unnumbered` and `unlisted` flags."

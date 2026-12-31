@@ -38,7 +38,7 @@ pub use entity::decode_entities;
 pub use highlight::highlight_md;
 pub use inline::{InlineData, InlineNode};
 pub use inline_spans::{SourceNode, TemplateSpan, source_nodes, template_tokens};
-pub use render::{CODE_BLOCK_CLOSE, code_block_open, plain, render_block, render_inlines};
+pub use render::{plain, render_block, render_inlines};
 pub use template::{TemplateToken, TokenKind};
 pub use wikitext::{parse as parse_wikitext, wiki2gfm, wiki2mdhtml};
 pub use wrap::wrap_md;
@@ -47,10 +47,10 @@ pub use write_md::render_gfm;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MathMode { Off, On, Brackets, Dollars }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TemplateForm { Auto, Inline, Block }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TemplateDelimiter {
     pub syntax: String, pub open: String, pub close: String, pub balance: Option<(char, char)>, pub form: TemplateForm,
     /// Range-marker sigil spellings `(open, inverted, close)`, e.g. mustache's `("#", "^", "/")`. `None` means every token body is an opaque var.

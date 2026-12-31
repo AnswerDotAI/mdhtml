@@ -68,7 +68,7 @@ Public conversion names use `x2y`, with both representations explicit: `md2mdhtm
 
 `src/write_md.rs` writes GitHub Markdown. It renders children once, even when the result determines whether to use Markdown delimiters or HTML tags. Rust's `mdhtml2gfm` imports symbolic MDHTML and resolves references. When starting with a `Document`, call `resolve::bake_document` before `render_gfm` or `document_chunk_ranges_structural` to resolve references. Without baking, these functions show the symbolic references as code.
 
-`resolve::prepare_document` assigns numbers, formats the bibliography and resolves citations. It returns the reference index and adds warnings to `Document.diagnostics`. `ReferenceIndex::plan` supplies ordinary inline content and native-field instructions. Typst and DOCX use this plan without citation-specific logic. Static formats use `resolve::bake_document` to resolve the remaining cross-references too. Python retains an immutable native `Document` and projects values for each format. Bibliography records contain explicit citation-author text, optional year text and formatted block bodies. The parser does not infer bibliographic fields from prose.
+`resolve::prepare_document` assigns numbers, formats the bibliography and resolves citations. It returns the reference index and adds warnings to `Document.diagnostics`. `ReferenceIndex::plan` supplies ordinary inline content and native-field instructions. Typst and DOCX project blocks and footnotes via `ReferenceIndex.blocks`/`footnotes` without citation-specific logic. Static formats use `resolve::bake_document` to resolve the remaining cross-references too. Python retains an immutable native `Document` and projects values for each format. Bibliography records contain explicit citation-author text, optional year text and formatted block bodies. The parser does not infer bibliographic fields from prose.
 
 `Document.frontmatter` retains the complete recognized fenced YAML. `Document::meta()` derives simple flat string pairs. Python's MDHTML result carries the same `frontmatter` and exposes a derived read-only `meta` mapping. Recognition and splitting live in `src/frontmatter.rs`; filling parses the selected payload with the existing string-preserving loader. Notebook metadata selection and merging remain notebook-specific.
 
@@ -121,7 +121,7 @@ The block parser records the source ranges of the text it keeps. A paragraph can
 
 Before accepting a new line break, `wrap_md` asks `block::one_paragraph` whether the text still parses as a single paragraph. The check runs outside the original containers, so it also rejects lines that could close a fenced div or an HTML container. The paragraph can exceed the requested width.
 
-Native offsets refer to normalized UTF-8 input. The Python wrapper maps them back to character offsets in the original string, including CRLF input, invokes callbacks in source order, and passes disjoint edits to `fastcore.tools.replace_spans`. `inlines` reports each construct as one contiguous source range. It does not require or imply a source-mapped semantic AST.
+Rust spans use UTF-8 byte offsets into the original input, including CRLF line endings. PyO3 converts them to Python character offsets for non-ASCII input in `inlines`, `template_tokens`, and `source_nodes`, filtering requested `kinds` before building offsets or node dicts so `rewrite` stays concise in Python over `fastcore.tools.replace_spans`. `inlines` reports each construct as one contiguous source range without requiring a source-mapped semantic AST.
 
 ## Release
 

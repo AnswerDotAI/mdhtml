@@ -4,11 +4,11 @@ use crate::ast::{
 use crate::attrs::{
     normalize_label, parse_attr_line, parse_braced_attr, parse_fence_info, parse_span_ial, raw_attr, script_fence_lang, strip_trailing_attr, trailing_attr_span,
 };
-use crate::entity::{decode_entities, unescape_backslash_punctuation};
+use crate::entity::{decode_entities, decode_escaped};
 use crate::inline::{InlineContext, LinkRef, lone_image, parse_inlines, parse_link_destination, trailing_attr};
 use crate::line::Line;
 use crate::scan::find_unescaped;
-use crate::template::{TemplateToken, TokenKind, line_token, token_at};
+use crate::template::{TemplateScan, TemplateToken, TokenKind, line_token};
 use crate::{Diagnostic, MathMode, Options, TemplateDelimiter, TemplateForm, frontmatter};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -160,9 +160,7 @@ impl PipeGrid {
         let full = trace.level == TraceLevel::Full;
         let base = if full { trace.content_starts[line] } else { 0 };
         let initial = trace.syntax.len();
-        let mut mark = |at: usize, len: usize, scope| {
-            if full { trace.syntax.push(SyntaxRange { line, start: base + at, end: base + at + len, scope }); }
-        };
+        let mut mark = |at: usize, len: usize, scope| { if full { trace.syntax.push(SyntaxRange { line, start: base + at, end: base + at + len, scope }); } };
         if full {
             if text.starts_with('|') { mark(0, 1, SyntaxScope::Punct); }
             for &(at, field) in &raw { if at + field.len() < text.len() { mark(at + field.len(), 1, SyntaxScope::Punct); } }
@@ -1292,7 +1290,7 @@ fn parse_link_ref_at<S: AsRef<str>>(lines: &[S], i: usize, max_parens: usize) ->
     let (raw_url, used) = parse_link_destination(&rest, max_parens)?;
     let raw_tail = &rest[used..];
     if !raw_tail.is_empty() && !raw_tail.starts_with(char::is_whitespace) { return None; }
-    let url = decode_entities(&unescape_backslash_punctuation(raw_url));
+    let url = decode_escaped(raw_url);
     let tail = raw_tail.trim_start();
     let titled = |src: &str, next| {
         let (title, tail, next) = scan_link_ref_title(src, lines, next)?;
@@ -1352,9 +1350,9 @@ fn scan_link_ref_title<S: AsRef<str>>(src: &str, lines: &[S], mut next: usize) -
     loop {
         let mut chars = rest.char_indices().peekable();
         while let Some((i, ch)) = chars.next() {
-            if ch == close { return Some((decode_entities(&title), rest[i + ch.len_utf8()..].to_string(), next)); }
-            let escaped = if ch == '\\' { chars.next_if(|(_, c)| c.is_ascii_punctuation()) } else { None };
-            title.push(escaped.map_or(ch, |(_, c)| c));
+            if ch == close { return Some((decode_escaped(&title), rest[i + ch.len_utf8()..].to_string(), next)); }
+            title.push(ch);
+            if ch == '\\' && let Some((_, esc)) = chars.next_if(|(_, c)| c.is_ascii_punctuation()) { title.push(esc); }
         }
         rest = line_at(lines, next)?.trim_end();
         if rest.is_empty() { return None; }
@@ -1523,7 +1521,7 @@ pub(crate) enum HtmlPart { Token(TemplateToken), Escape, Comment { closed: bool 
 
 /// Inspect the original source. Escaping a rejected tag before reading a field would change its name.
 pub(crate) fn scan_raw_html(raw: &str, templates: &[TemplateDelimiter], mut emit: impl FnMut(Range<usize>, HtmlPart)) {
-    let mut i = 0;
+    let (mut i, mut tmpl) = (0, TemplateScan::new(raw, templates));
     while i < raw.len() {
         if templates.is_empty() {
             let Some(next) = raw[i..].find('<') else { break };
@@ -1541,7 +1539,7 @@ pub(crate) fn scan_raw_html(raw: &str, templates: &[TemplateDelimiter], mut emit
                 if rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) { emit(i..i + 1, HtmlPart::Escape); }
                 i += 1;
             }
-        } else if let Some((token, end)) = token_at(raw, i, templates, false) {
+        } else if let Some((token, end)) = tmpl.token_at(i) {
             emit(i..end, HtmlPart::Token(token));
             i = end;
         } else { i += cur.chars().next().unwrap().len_utf8(); }

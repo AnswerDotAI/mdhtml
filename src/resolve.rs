@@ -242,9 +242,8 @@ impl ReferenceIndex {
         self.targets.get(&reference.target).and_then(|target| target.kind.sequence()).unwrap_or_else(|| reference.target.split('-').next().unwrap_or(""))
     }
 
-    fn prefix_text(&self, reference: &Reference, target: &Target, variant: &str, bare: bool, plural: bool) -> Result<String, String> {
-        let prefix = own_prefix(reference);
-        if !prefix.is_empty() { return Ok(prefix); }
+    fn prefix_text(&self, reference: &Reference, own: &str, target: &Target, variant: &str, bare: bool, plural: bool) -> Result<String, String> {
+        if !own.is_empty() { return Ok(own.into()); }
         if bare || variant == "text" || matches!(target.kind, TargetKind::Text | TargetKind::Paragraph | TargetKind::Citation) { return Ok(String::new()); }
         let kind = self.reftype(reference);
         let words = self.reftypes.get(kind).ok_or_else(|| format!("unknown reference type '{kind}'; pass reftypes= to define its prefix"))?;
@@ -256,50 +255,58 @@ impl ReferenceIndex {
         let has = |citation| {
             mode != RefsMode::Ids && references.iter().any(|r| self.targets.get(&r.target).is_some_and(|t| (t.kind == TargetKind::Citation) == citation))
         };
-        let citation = has(true);
-        if citation && has(false) { return Err("a reference group mixes citations with other references".into()); }
+        if has(true) {
+            if has(false) { return Err("a reference group mixes citations with other references".into()); }
+            self.plan_citations(references, mode)
+        } else { self.plan_xrefs(references, mode) }
+    }
+
+    fn plan_citations<'a>(&'a self, references: &'a [Reference], mode: RefsMode) -> Result<(Vec<ReferencePart<'a>>, Vec<String>), String> {
         let numeric = self.cite_style == CiteStyle::Numeric;
-        let narrative = citation && references.iter().any(|r| r.tokens.iter().any(|t| t == "text"));
-        if narrative && (references.len() != 1 || !references[0].prefix.is_empty()) {
+        let narrative = references.iter().any(|r| r.tokens.iter().any(|t| t == "text"));
+        if narrative && (references.len() != 1 || !references[0].prefix.trim().is_empty()) {
             return Err("an in-text citation requires one work and no prefix".into());
         }
-        let separator = if citation && !(numeric && references.iter().all(|r| r.suffix.is_empty())) { "; " } else { ", " };
-        // References of one type share a single prefix, plural for a group.
-        let shared = mode != RefsMode::Ids && references.iter().all(|r| r.prefix.is_empty() && self.reftype(r) == self.reftype(&references[0]));
-        let mut out = Vec::new();
-        let mut warnings = Vec::new();
-        let content = |out: &mut Vec<ReferencePart<'a>>, text: &str| {
-            if !text.is_empty() { out.push(ReferencePart::Content(Inline::Text(text.into()))); }
-        };
-        let (open, close) = if !citation || narrative { ("", "") } else if numeric { ("[", "]") } else { ("(", ")") };
-        if citation && numeric { content(&mut out, &own_prefix(&references[0])); }
-        content(&mut out, open);
+        let separator = if numeric && references.iter().all(|r| r.suffix.is_empty()) { ", " } else { "; " };
+        let (open, close) = if narrative { ("", "") } else if numeric { ("[", "]") } else { ("(", ")") };
+        let (mut out, mut warnings) = (Vec::new(), Vec::new());
+        if numeric { push_text(&mut out, &own_prefix(&references[0])); }
+        push_text(&mut out, open);
         for (i, reference) in references.iter().enumerate() {
-            if i > 0 { content(&mut out, if !citation && i == references.len() - 1 { " and " } else { separator }); }
-            let own = if citation && numeric && i == 0 { String::new() } else { own_prefix(reference) };
-            if mode == RefsMode::Ids {
-                out.push(ReferencePart::Content(reference_link(reference, format!("{own}{}{}", reference.target, reference.suffix), true)));
-                continue;
-            }
-            let part = self.checked(reference).and_then(|(target, variant, bare)| {
-                Ok(if citation {
+            if i > 0 { push_text(&mut out, separator); }
+            let own = if numeric && i == 0 { String::new() } else { own_prefix(reference) };
+            out.push(match self.checked(reference) {
+                Ok((target, _, _)) => {
                     ReferencePart::Content(reference_link(reference, format!("{own}{}", citation_text(target, reference, self.cite_style, narrative)), false))
-                } else {
-                    let prefix =
-                        if !shared || i == 0 { self.prefix_text(reference, target, variant, bare, shared && references.len() > 1)? } else { String::new() };
-                    ReferencePart::Field { reference, target, prefix, variant: variant.into(), bare }
-                })
-            });
-            match part {
-                Ok(part) => { out.push(part); if !citation { content(&mut out, &reference.suffix); } }
-                Err(error) if mode == RefsMode::Resolve => return Err(error),
-                Err(error) => {
-                    warnings.push(error);
-                    out.push(ReferencePart::Content(reference_link(reference, format!("{own}{}{}", reference.target, reference.suffix), true)));
                 }
-            }
+                Err(error) if mode == RefsMode::Resolve => return Err(error),
+                Err(error) => { warnings.push(error); fallback_link(reference, &own) }
+            });
         }
-        content(&mut out, close);
+        push_text(&mut out, close);
+        Ok((out, warnings))
+    }
+
+    fn plan_xrefs<'a>(&'a self, references: &'a [Reference], mode: RefsMode) -> Result<(Vec<ReferencePart<'a>>, Vec<String>), String> {
+        // References of one type share a single prefix, plural for a group.
+        let shared = mode != RefsMode::Ids && references.iter().all(|r| r.prefix.trim().is_empty() && self.reftype(r) == self.reftype(&references[0]));
+        let (mut out, mut warnings) = (Vec::new(), Vec::new());
+        for (i, reference) in references.iter().enumerate() {
+            if i > 0 { push_text(&mut out, if i == references.len() - 1 { " and " } else { ", " }); }
+            let own = own_prefix(reference);
+            if mode == RefsMode::Ids { out.push(fallback_link(reference, &own)); continue; }
+            let field = self.checked(reference).and_then(|(target, variant, bare)| {
+                let prefix =
+                    if !shared || i == 0 { self.prefix_text(reference, &own, target, variant, bare, shared && references.len() > 1)? } else { String::new() };
+                Ok(ReferencePart::Field { reference, target, prefix, variant: variant.into(), bare })
+            });
+            let (part, suffix) = match field {
+                Ok(part) => (part, reference.suffix.as_str()), Err(error) if mode == RefsMode::Resolve => return Err(error),
+                Err(error) => { warnings.push(error); (fallback_link(reference, &own), "") }
+            };
+            out.push(part);
+            push_text(&mut out, suffix);
+        }
         Ok((out, warnings))
     }
 
@@ -351,6 +358,12 @@ fn citation_text(target: &Target, reference: &Reference, style: CiteStyle, narra
             (Some(year), false, false) => format!("{author}, {year}{suffix}"), (Some(year), true, false) => format!("{author} ({year}{suffix})")
         },
     }
+}
+
+fn push_text(out: &mut Vec<ReferencePart<'_>>, text: &str) { if !text.is_empty() { out.push(ReferencePart::Content(Inline::Text(text.into()))); } }
+
+fn fallback_link<'a>(reference: &Reference, own: &str) -> ReferencePart<'a> {
+    ReferencePart::Content(reference_link(reference, format!("{own}{}{}", reference.target, reference.suffix), true))
 }
 
 fn reference_link(reference: &Reference, text: String, fallback: bool) -> Inline {

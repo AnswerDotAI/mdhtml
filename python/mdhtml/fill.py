@@ -28,13 +28,13 @@ from aidialog.ipynb import read_ipynb
 from .mustache import MUSTACHE
 from ._native import blocks as _blocks, can_mark_inline, fill_md as _fill_md, template_tokens as _template_tokens, split_frontmatter
 from .md import Md
-from .parse import MathMode, _source_offsets, _template_args
+from .parse import MathMode
 from ._cli import read_src
 
 __all__ = ["tokens", "can_mark_inline", "fill_md", "instantiate", "instantiate_nb", "frontmatter_data"]
 
 
-def _args(templates): return _template_args(MUSTACHE if templates is None else templates)
+def _args(templates): return MUSTACHE if templates is None else list(templates)
 
 
 def tokens(
@@ -48,7 +48,7 @@ def tokens(
 
     Section markers must have the same `group`, an identifier for their Markdown source scope within this call. Each raw HTML block is one scope.
     """
-    return _source_offsets(src.replace("\r\n", "\n").replace("\r", "\n"), _template_tokens, math=math, templates=_args(templates))
+    return _template_tokens(src.replace("\r\n", "\n").replace("\r", "\n"), math=math, templates=_args(templates))
 
 
 def _weave(norm, data, args, math):

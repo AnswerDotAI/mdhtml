@@ -704,6 +704,11 @@ def test_rewrite_unicode_component_edits():
     got = rewrite(src, callbacks, math="dollars")
     assert got == "é $y$ ![x](new)\r\n"
     assert [(node["source"], node["start"], node["end"]) for node in seen] == [("![x](old)", 6, 15)]
+    from types import MappingProxyType
+    assert rewrite("é [a *é*](old)", MappingProxyType({"link": lambda n: {"url": "new"}, "emph": lambda n: "**É**"})) == "é [a **É**](new)"
+    with pytest.raises(TypeError, match="None, str, or dict"): rewrite("x", {"text": lambda n: 1})
+    with pytest.raises(ValueError, match="unknown link replacement field"): rewrite("[a](b)", {"link": lambda n: {"bad": "c"}})
+    with pytest.raises(TypeError, match="must be strings"): rewrite("[a](b)", {"link": lambda n: {"url": 1}})
 
 
 def test_prose_follows_the_parsed_fields():

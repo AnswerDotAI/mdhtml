@@ -348,6 +348,14 @@ fn inline_and_list_edge_cases() {
 
     let gfm = export_gfm(&parse("| A |\n|---|\n| 1 |\n: Cap\n\nAfter\n", &options), &Default::default()).unwrap();
     assert!(!gfm.contains("\n\n\n"), "{gfm:?}");
+
+    for (src, want) in [
+        (r#"[x](/a "t"){href="/b" title="u" .c} [y](/a){href="/b" title="u"}"#,
+            "<p><a href=\"/a\" title=\"t\" class=\"c\">x</a> <a href=\"/a\" title=\"u\">y</a></p>\n"),
+        (r#"![a](/i "t"){src="/j" alt="b" title="u" width="9"}"#, "<p><img src=\"/i\" alt=\"a\" title=\"t\" width=\"9\" /></p>\n"),
+        (r##"[@s, p. 1]{href="#x" data-ref="x" data-suffix="x" .c}"##, "<p><a href=\"#s\" data-ref=\"\" data-suffix=\", p. 1\" class=\"c\"></a></p>\n"),
+        (r#"[@a; @b]{data-refs="x" .c}"#, "<p><span data-refs class=\"c\"><a href=\"#a\" data-ref=\"\"></a><a href=\"#b\" data-ref=\"\"></a></span></p>\n"),
+    ] { assert_eq!(mdhtml::md2mdhtml(src, &options), want, "{src}"); }
 }
 
 #[test]
@@ -426,4 +434,23 @@ After"##;
     assert!(html.contains("<a href=\"/go\">https://fast.ai [inner](/nested)</a>") && html.contains("Section 1") && !html.contains("data-ref"), "{html}");
     assert!(html.contains("<strong>open</strong></p>\n<p>After</p>"), "{html}");
     assert!(html.contains("<template>[@missing]</template>") && html.contains("<strong>Docs</strong></a>") && doc.footnotes.is_empty(), "{html}");
+}
+
+#[test]
+fn inline_entity_decoding_preserves_pua_and_escaped_amps() {
+    let opts = Options::default();
+    assert_eq!(mdhtml::md2mdhtml("*hello* \u{E000} world", &opts), "<p><em>hello</em> \u{E000} world</p>\n");
+    assert_eq!(mdhtml::md2mdhtml(r#"[a](\&amp; "\&lt;")"#, &opts), "<p><a href=\"&amp;amp;\" title=\"&amp;lt;\">a</a></p>\n");
+    assert_eq!(mdhtml::md2mdhtml("[a]: /\\&amp; \"\\&lt;\"\n\n[a]", &opts), "<p><a href=\"/&amp;amp;\" title=\"&amp;lt;\">a</a></p>\n");
+    assert_eq!(mdhtml::md2mdhtml("foo&#32;\nbar", &opts), "<p>foo \nbar</p>\n");
+    assert_eq!(mdhtml::md2mdhtml("foo&#32;  \nbar", &opts), "<p>foo \nbar</p>\n");
+}
+
+#[test]
+fn gfm_verbatim_block_avoids_blank_line_drift() {
+    let opts = Options { templates: vec![mdhtml::TemplateDelimiter::new("mustache", "{{", "}}", "auto", &[] as &[&str], &[] as &[&str]).unwrap()],
+        ..Default::default() };
+    let doc = parse("A\n\n{{x}}\n\n{{y}}\n\nB\n", &opts);
+    let render = |op: &mdhtml::Operation, _: &str| Ok(if op.name == "x" { String::new() } else { "hi\n".into() });
+    assert_eq!(export_gfm(&doc, &GfmOptions { template: Some(&render), ..Default::default() }).unwrap(), "A\n\nhi\n\nB\n");
 }

@@ -277,7 +277,7 @@ impl<'a> Importer<'a> {
         let (syntax, action) = self.dom.attr(id, "data-op")?.split_once(':').unwrap_or(("", "unknown"));
         let mut args = Vec::new();
         let mut selected = None;
-        if let NodeData::Element { template_contents: Some(content), .. } = self.dom.get(id).data {
+        if let Some(content) = self.dom.template_contents(id) {
             let children = self.dom.children(content);
             let marked = children.iter().any(|&id| self.dom.attr(id, "data-arg").is_some() || self.dom.attr(id, "data-content").is_some());
             if marked {

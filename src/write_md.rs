@@ -5,7 +5,6 @@ use crate::ast::{
 use crate::inline::delimiters_pair;
 use crate::render::{EncodeNode, encode_inlines_with, numbered_tex, open_cell, open_tag, write_close};
 use std::fmt::Write;
-use std::mem;
 use std::ops::Range;
 use std::slice;
 
@@ -31,7 +30,7 @@ pub(crate) fn render_gfm_with_blocks(document: &Document) -> (String, Vec<Range<
 
 fn write_document(document: &Document, options: &GfmOptions<'_>, ranges: Option<&mut Vec<Range<usize>>>) -> Result<String, String> {
     let mut renderer = Renderer { out: String::new(), options, nested: false, one_line: false };
-    if !document.frontmatter.is_empty() { renderer.html(&document.frontmatter); }
+    renderer.verbatim_block(&document.frontmatter);
     renderer.write_blocks(&document.blocks, ranges)?;
     for note in &document.footnotes { renderer.footnote(note)?; }
     if !renderer.out.is_empty() {
@@ -102,7 +101,7 @@ impl Renderer<'_> {
             }
             Block::Bibliography { entries, .. } => self.block(&Block::DefinitionList { attrs: Attr::default(), items: bibliography_items(entries) })?,
             Block::CodeBlock { lang, text, .. } => fenced_block(lang.as_deref().unwrap_or(""), text, &mut self.out),
-            Block::Html { raw } => self.html(raw),
+            Block::Html { raw } => self.verbatim_block(raw),
             Block::ThematicBreak { .. } => self.out.push_str("---\n\n"),
             Block::Table { attrs, head, rows, foot, caption, number } => {
                 if let Some(header) = pipe_table(head, rows, foot) {
@@ -117,7 +116,7 @@ impl Renderer<'_> {
             }
             Block::Div { children, .. } | Block::Element { children, .. } => self.blocks(children)?,
             Block::Math { tex, number, .. } => write!(self.out, "$$\n{}\n$$\n\n", numbered_tex(tex, number.as_ref())).unwrap(),
-            Block::Raw { format, text } if self.options.raw.contains(&format.as_str()) => { if !text.is_empty() { self.html(text); } }
+            Block::Raw { format, text } if self.options.raw.contains(&format.as_str()) => self.verbatim_block(text),
             Block::Raw { format, text } => fenced_block(&format!("{{={format}}}"), text, &mut self.out),
             Block::Script { .. } => {}
         }
@@ -150,7 +149,7 @@ impl Renderer<'_> {
             return Ok(());
         }
         let mut text = match &panel.title {
-            Some(title) => self.capture(|renderer| {
+            Some(title) => self.capture(self.nested, |renderer| {
                 renderer.anchor(&title.attrs);
                 renderer.inlines(&title.children)
             })?,
@@ -235,7 +234,7 @@ impl Renderer<'_> {
         self.out.push('|');
         for cell in &row.cells {
             self.out.push(' ');
-            let text = self.capture(|renderer| renderer.one_line(inline_body(&cell.content).unwrap()))?;
+            let text = self.capture(self.nested, |renderer| renderer.one_line(inline_body(&cell.content).unwrap()))?;
             self.out.push_str(&text.replace('|', "\\|"));
             self.out.push_str(" |");
         }
@@ -352,7 +351,10 @@ impl Renderer<'_> {
         } else { self.out.push_str(&code_span(text)); }
     }
     fn operation(&mut self, operation: &Operation, form: &str) -> Result<(), String> {
-        if let Some(render) = self.options.template { self.out.push_str(&render(operation, form)?); if form != "inline" { self.out.push_str("\n\n"); } } else {
+        if let Some(render) = self.options.template {
+            let rendered = render(operation, form)?;
+            if form == "inline" { self.out.push_str(&rendered); } else { self.verbatim_block(&rendered); }
+        } else {
             let html = crate::render_inlines(&[Inline::Operation(operation.clone())]);
             if form == "inline" { self.inline_code(&html); } else { fenced_block("html", &html, &mut self.out); }
         }
@@ -382,9 +384,12 @@ impl Renderer<'_> {
         Some(code)
     }
 
-    fn html(&mut self, html: &str) {
-        self.out.push_str(html);
-        self.out.push_str(if html.ends_with('\n') { "\n" } else { "\n\n" });
+    fn verbatim_block(&mut self, text: &str) {
+        let text = text.trim_end_matches('\n');
+        if !text.is_empty() {
+            self.out.push_str(text);
+            self.out.push_str("\n\n");
+        }
     }
     fn text(&mut self, text: &str) { escape_text(text, &mut self.out); }
     fn link_tail(&mut self, url: &str, title: Option<&str>) {
@@ -409,19 +414,13 @@ impl Renderer<'_> {
         }
         Ok(())
     }
-    fn capture(&mut self, render: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<String, String> {
-        let previous = mem::take(&mut self.out);
-        render(self)?;
-        Ok(mem::replace(&mut self.out, previous))
+    fn capture(&self, nested: bool, render: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<String, String> {
+        let mut child = Renderer { out: String::new(), options: self.options, nested, one_line: self.one_line };
+        render(&mut child)?;
+        Ok(child.out)
     }
 
-    fn capture_blocks(&mut self, blocks: &[Block]) -> Result<String, String> {
-        let previous = self.nested;
-        self.nested = true;
-        let text = self.capture(|renderer| renderer.blocks(blocks));
-        self.nested = previous;
-        text
-    }
+    fn capture_blocks(&self, blocks: &[Block]) -> Result<String, String> { self.capture(true, |r| r.blocks(blocks)) }
 
     fn footnote(&mut self, note: &Footnote) -> Result<(), String> {
         let body = self.capture_blocks(&note.blocks)?;
