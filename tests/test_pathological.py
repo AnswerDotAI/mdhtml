@@ -113,3 +113,11 @@ def test_grid_table_shaped_text_is_linear():
     # grid tables are gone: the border/pipe soup is one big literal paragraph, still linear
     html = _near_linear(lambda n: "+---+\n" + "| a |\n+---+\n" * n, 2_500)
     assert html.count("| a |") == 2_500
+
+
+def test_unclosed_template_openers_are_linear():
+    from mdhtml.mustache import MUSTACHE
+    html = _near_linear(lambda n: "{{a " * n, 4_000, templates=MUSTACHE)
+    assert "{{a" in html
+    html = _near_linear(lambda n: "<div>\n" + "{{a " * n + "\n</div>", 4_000, templates=MUSTACHE)
+    assert "{{a" in html

@@ -163,3 +163,15 @@ fn behavior_switches_work_mid_line_without_capturing_blank_underscores() {
     assert_eq!(html.matches(r#"<span data-mediawiki-behavior="NOTOC"></span>"#).count(), 2, "{html}");
     assert!(html.contains("and ____ and _<span"), "{html}");
 }
+
+#[test]
+fn balanced_html_tags_handle_comments_prefixes_and_self_closing() {
+    let block = wiki2mdhtml("<div><!-- </div> -->\nstill\n</div>\n\nAfter");
+    assert_eq!(block.matches("data-format=\"wikitext\"").count(), 1, "{block}");
+    assert!(block.contains("still") && block.ends_with("<p>After</p>\n"), "{block}");
+    let prefix = wiki2mdhtml("<span><spanned><span>a</span></span>");
+    assert!(prefix.starts_with("<p><span>") && prefix.ends_with("</span></p>\n") && prefix.contains("<span>a</span>"), "{prefix}");
+    assert_eq!(
+        wiki2mdhtml("<span><span/>a</span>"), "<p><span><script type=\"application/vnd.mdhtml.raw\" data-format=\"html\"><span/></script>a</span></p>\n"
+    );
+}

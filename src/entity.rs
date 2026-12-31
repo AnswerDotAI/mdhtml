@@ -15,6 +15,14 @@ const ENTITY_BLOCKS: [u16; 67] = [
     12725, 12966, 13173, 13378, 13660, 13873, 14092, 14298, 14525, 14726, 14943, 15196, 15437, 15695, 15939, 16165,
 ];
 
+/// If `s` starts with an HTML5 numeric or named character reference, append its decoded text to `out` and return its byte length.
+pub(crate) fn push_entity(s: &str, out: &mut String) -> Option<usize> {
+    if let Some((ch, len)) = numeric_ref(s) { out.push(ch); return Some(len); }
+    let (val, len) = named_ref(s.as_bytes())?;
+    out.push_str(val);
+    Some(len)
+}
+
 pub fn decode_entities(s: &str) -> String {
     if !s.contains('&') { return s.to_string(); }
     let bytes = s.as_bytes();
@@ -24,14 +32,7 @@ pub fn decode_entities(s: &str) -> String {
         let Some(rel) = bytes[i..].iter().position(|&b| b == b'&') else { out.push_str(&s[i..]); break; };
         out.push_str(&s[i..i + rel]);
         i += rel;
-        let rest = &s[i..];
-        if let Some((ch, len)) = numeric_ref(rest) {
-            out.push(ch);
-            i += len;
-        } else if let Some((val, len)) = named_ref(&bytes[i..]) {
-            out.push_str(val);
-            i += len;
-        } else {
+        if let Some(len) = push_entity(&s[i..], &mut out) { i += len; } else {
             out.push('&');
             i += 1;
         }
@@ -39,23 +40,22 @@ pub fn decode_entities(s: &str) -> String {
     out
 }
 
-/// Resolve backslash escapes (`\!` for ASCII punctuation; other pairs kept verbatim), then decode entities: the one transform for text captured from raw source - link destinations and titles, attr values, fence info tokens.
-pub fn decode_escaped(s: &str) -> String { decode_entities(&unescape_backslash_punctuation(s)) }
-
-pub fn unescape_backslash_punctuation(s: &str) -> String {
-    let mut out = String::new();
-    let mut esc = false;
-    for ch in s.chars() {
-        if esc {
-            if ch.is_ascii_punctuation() { out.push(ch); } else {
-                out.push('\\');
-                out.push(ch);
-            }
-            esc = false;
-        } else if ch == '\\' { esc = true; }
-        else { out.push(ch); }
+/// Resolve backslash escapes (`\!` for ASCII punctuation; other pairs kept verbatim) and HTML5 entities in one pass: the one transform for text captured from raw source - link destinations and titles, attr values, fence info tokens, script spans.
+pub fn decode_escaped(s: &str) -> String {
+    if !s.contains(['\\', '&']) { return s.to_string(); }
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        let rest = &s[i..];
+        if let Some(after) = rest.strip_prefix('\\') && let Some(next) = after.chars().next() && next.is_ascii_punctuation() {
+            out.push(next);
+            i += 1 + next.len_utf8();
+        } else if rest.starts_with('&') && let Some(len) = push_entity(rest, &mut out) { i += len; } else {
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
     }
-    if esc { out.push('\\'); }
     out
 }
 

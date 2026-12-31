@@ -696,7 +696,7 @@ Set `templates=` to recognize template operations. The writer calls `tmpl(node)`
 
 Nested headings, captions, panels, and references are exported from the document tree, including those inside lists and blockquotes. The complete attached YAML frontmatter is retained.
 
-Custom exporters can call `document.bake()` for static reference text and assigned numbers, then render the prepared Document directly. Live native exporters instead use `document.index().plan(...)` without baking. `md2dom` returns a body-only mutable DOM; keep a native Document when metadata and semantic values must remain available across exports.
+Custom exporters can call `document.bake()` for static reference text and assigned numbers, then render the prepared Document directly. Live native exporters instead call `prepared, index = document.prepare()` and read `index.blocks(prepared)` and `index.footnotes(prepared)`. `md2dom` returns a body-only mutable DOM; keep a native Document when metadata and semantic values must remain available across exports.
 
 Use `fill_md` or `instantiate` to fill template tokens before exporting. They change only the filled content. Unresolved tokens remain valid for a later fill. See the template-token section for their differences and `examples/filldemo.py` for an end-to-end example.
 

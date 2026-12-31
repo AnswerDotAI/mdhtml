@@ -45,8 +45,12 @@ def test_bibliography_export_story():
     prepared, index = document.prepare()
     assert all(n['type'] != 'bibliography' for n in prepared.blocks)
     assert mdhtml2html(prepared, hl=None) == numeric
-    assert all(n['type'] != 'reference_field' for n in index.plan([dict(target='ruder', tokens=[], prefix='', suffix='')]))
-    assert any(n['type'] == 'reference_field' for n in index.plan([dict(target='sec-intro', tokens=['page'], prefix='', suffix='')]))
+    inlines = [c for b in index.blocks(prepared) for c in b.get('children', ())]
+    assert any(n['type'] == 'reference_field' and n['target'] == 'sec-intro' and n['variant'] == 'page' for n in inlines)
+    assert all(n['type'] != 'reference' for n in inlines)
+    unnum, unnum_idx = parse_md('# Top {#sec-top}\n\n[@sec-top]').prepare()
+    with pytest.raises(ValueError, match='sec-top'): unnum_idx.blocks(unnum)
+    assert any(c['type'] == 'reference_field' for c in unnum_idx.blocks(unnum, external_numbering=True)[-1]['children'])
     assert document.blocks[-1]['entries'][0] == entry
     draft = parse_md(PAPER.replace('[@ruder; @merity]', '[@ruder; @missing, p. 4]'))
     assert 'missing, p. 4' in mdhtml2html(draft, refs='lenient')

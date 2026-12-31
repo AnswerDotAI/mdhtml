@@ -17,6 +17,7 @@ use crate::Options;
 use crate::block::{BlockData, HtmlPart, SpanMode, SyntaxScope, TraceLevel, parse_source, scan_raw_html};
 use crate::inline::{InlineContext, InlineData, inline_nodes};
 use crate::inline_spans::{LineMap, UnitMap};
+use crate::render::escape_text;
 use std::ops::Range;
 
 const HEADING: &str = "markup-heading";
@@ -140,7 +141,7 @@ fn render_spans(text: &str, mut spans: Vec<(usize, usize, &'static str)>, prefix
                     i += 1; // partial overlap: drop
                     continue;
                 }
-                escape_into(&text[pos..o], &mut out);
+                escape_text(&text[pos..o], &mut out);
                 out.push_str("<span class=\"");
                 out.push_str(prefix);
                 out.push_str(spans[i].2);
@@ -151,20 +152,14 @@ fn render_spans(text: &str, mut spans: Vec<(usize, usize, &'static str)>, prefix
             }
             _ => match next_close {
                 Some(c) => {
-                    escape_into(&text[pos..c], &mut out);
+                    escape_text(&text[pos..c], &mut out);
                     out.push_str("</span>");
                     stack.pop();
                     pos = c;
                 }
-                None => { escape_into(&text[pos..], &mut out); break; }
+                None => { escape_text(&text[pos..], &mut out); break; }
             },
         }
     }
     out
-}
-
-fn escape_into(text: &str, out: &mut String) {
-    for ch in text.chars() {
-        match ch { '&' => out.push_str("&amp;"), '<' => out.push_str("&lt;"), '>' => out.push_str("&gt;"), _ => out.push(ch) }
-    }
 }

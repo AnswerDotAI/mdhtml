@@ -76,7 +76,7 @@ class _TypstExporter(BlockRenderer):
     def __init__(self, document, index, tmpl, table_styles=None):
         self.index = index
         self.targets, self.number_headings = self.index.targets, self.index.number_headings
-        self.tmpl, self.fnotes, self.fnotes_done = tmpl, document.footnotes, set()
+        self.tmpl, self.fnotes, self.fnotes_done = tmpl, index.footnotes(document), set()
         self.table_styles = {k.lower(): v for k, v in (table_styles or {}).items()}
         self.warnings = list(document.warnings)
         self.has_math = self.need_page_nums = False
@@ -191,7 +191,6 @@ class _TypstExporter(BlockRenderer):
         kind = node['type']
         if kind == 'text': return _esc(node['text'])
         if kind == 'link': return self._link(node)
-        if kind == 'reference': return self._inline(self._reference_parts(node))
         if kind == 'reference_field': return self._reference_field(node)
         if kind == 'math_inline': return self._math(node, False)
         if kind == 'code': return f"#raw({_str(node['text'])})"
@@ -259,7 +258,7 @@ def mdhtml2typst(
     """
     document, index = import_mdhtml(src).prepare(reftypes=reftypes, number_headings=number_headings, cite_style=cite_style)
     ex = _TypstExporter(document, index, tmpl, table_styles)
-    body = ex._blocks(document.blocks)
+    body = ex._blocks(index.blocks(document))
     parts = [prelude.rstrip()] if prelude else []
     if ex.has_math: parts.append(f'#import "{MITEX}": mi, mitex')
     if ex.need_eq_nums: parts.append('#set math.equation(numbering: "(1)")')

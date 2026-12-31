@@ -19,26 +19,15 @@ fn html_list_item(line: &str) -> Option<&str> {
 fn raw_block_end(lines: &[&str], start: usize) -> Option<usize> {
     let line = lines[start].trim_start();
     if let Some(name) = ["div", "center", "table"].into_iter().find(|n| starts_tag(line, n)) {
-        let mut depth = 0isize;
-        for (off, line) in lines[start..].iter().enumerate() {
-            let mut rest = *line;
-            while let Some(at) = rest.find('<') {
-                rest = &rest[at..];
-                if starts_tag(rest, name) {
-                    let end = rest.find('>');
-                    if !end.is_some_and(|e| rest[..=e].trim_end().ends_with("/>")) { depth += 1; }
-                    rest = &rest[end.map_or(rest.len(), |e| e + 1)..];
-                } else if rest.strip_prefix("</").is_some_and(|s| starts_ascii_case(s, name) && tag_boundary(s, name.len())) {
-                    depth -= 1;
-                    rest = &rest[name.len() + 2..];
-                } else { rest = &rest[1..]; }
-            }
-            if depth <= 0 { return Some(start + off); }
-        }
-        return Some(lines.len() - 1);
+        let mut depth = 0;
+        let end = lines[start..].iter().position(|line| {
+            scan_balanced_tags(line, name, &mut depth, false);
+            depth <= 0
+        });
+        return Some(end.map_or(lines.len() - 1, |off| start + off));
     }
     let name = ["gallery", "imagemap", "timeline", "syntaxhighlight", "source"].into_iter().find(|n| starts_tag(line, n))?;
-    if line.find('>').is_some_and(|e| line[..=e].trim_end().ends_with("/>")) { return Some(start); }
+    if open_tag_end(line).is_some_and(|(_, closed)| closed) { return Some(start); }
     let close = format!("</{name}>");
     Some(lines[start..].iter().position(|l| find_ascii_case(l, &close).is_some()).map_or(lines.len() - 1, |off| start + off))
 }
@@ -125,10 +114,41 @@ fn starts_tag(src: &str, name: &str) -> bool { src.strip_prefix('<').is_some_and
 
 fn tag_boundary(src: &str, at: usize) -> bool { src.as_bytes().get(at).is_some_and(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')) }
 
+fn open_tag_end(src: &str) -> Option<(usize, bool)> { let end = src.find('>')?; Some((end, src[..end].ends_with('/'))) }
+
+fn close_tag_len(src: &str, name: &str) -> Option<usize> {
+    let rest = src.strip_prefix("</")?;
+    if !starts_ascii_case(rest, name) { return None; }
+    let tail = &rest[name.len()..];
+    let ws = tail.len() - tail.trim_start_matches(|c: char| c.is_ascii_whitespace()).len();
+    tail[ws..].starts_with('>').then_some(2 + name.len() + ws + 1)
+}
+
+/// Update nesting `depth` across `src` for `<name>`/`</name>`, skipping HTML comments and self-closing tags.
+/// When `stop_at_zero` is true, stops as soon as `depth` hits `0` and returns `(close_start, close_end)`.
+fn scan_balanced_tags(src: &str, name: &str, depth: &mut isize, stop_at_zero: bool) -> Option<(usize, usize)> {
+    let mut at = 0;
+    while let Some(rel) = src[at..].find('<') {
+        at += rel;
+        let rest = &src[at..];
+        if rest.starts_with("<!--") { at += rest.find("-->").map_or(rest.len(), |end| end + 3); }
+        else if starts_tag(rest, name) {
+            let (end, self_closing) = open_tag_end(rest).unwrap_or((rest.len() - 1, false));
+            if !self_closing { *depth += 1; }
+            at += end + 1;
+        } else if let Some(len) = close_tag_len(rest, name) {
+            *depth -= 1;
+            if stop_at_zero && *depth == 0 { return Some((at, at + len)); }
+            at += len;
+        } else { at += 1; }
+    }
+    None
+}
+
 fn tagged_span<'a>(src: &'a str, tag: &str) -> Option<(&'a str, Option<&'a str>, usize)> {
     if !starts_tag(src, tag) { return None; }
-    let open = src.find('>')?;
-    if src[..=open].trim_end().ends_with("/>") { return Some((&src[..open], None, open + 1)); }
+    let (open, self_closing) = open_tag_end(src)?;
+    if self_closing { return Some((&src[..open], None, open + 1)); }
     let close = format!("</{tag}>");
     let end = find_ascii_case(&src[open + 1..], &close)? + open + 1;
     Some((&src[..open], Some(&src[open + 1..end]), end + close.len()))
@@ -412,10 +432,7 @@ mod document {
 
     /// Append the construct that `src` starts with and return its length, or `None` for plain text. An unclosed construct takes all of `src`, as raw wikitext.
     fn construct(src: &str, out: &mut Vec<Inline>, notes: &mut Vec<Footnote>) -> Option<usize> {
-        let raw = |out: &mut Vec<Inline>, format: &str, len| {
-            out.push(Inline::Raw { format: format.into(), text: src[..len].into() });
-            Some(len)
-        };
+        let raw = |out: &mut Vec<Inline>, format: &str, len| { out.push(Inline::Raw { format: format.into(), text: src[..len].into() }); Some(len) };
         if src.starts_with("<!--") { return Some(src.find("-->").map_or(src.len(), |end| end + 3)); }
         if starts_tag(src, "ref") {
             if let Some((item, len)) = reference(src, notes) { out.push(item); return Some(len); }
@@ -490,27 +507,8 @@ mod document {
     }
 
     fn html_body<'a>(src: &'a str, name: &str, open: usize) -> Option<(&'a str, usize)> {
-        let close = format!("</{name}>");
-        let mut depth = 1;
-        let mut at = open;
-        while at < src.len() {
-            let next_open =
-                find_ascii_case(&src[at..], &format!("<{name}")).map(|offset| at + offset).filter(|&offset| tag_boundary(src, offset + name.len() + 1));
-            let next_close = find_ascii_case(&src[at..], &close).map(|offset| at + offset);
-            match (next_open, next_close) {
-                (_, None) => return None,
-                (Some(open_at), Some(close_at)) if open_at < close_at => {
-                    depth += 1;
-                    at = src[open_at..].find('>')? + open_at + 1;
-                }
-                (_, Some(close_at)) => {
-                    depth -= 1;
-                    if depth == 0 { return Some((&src[open..close_at], close_at + close.len())); }
-                    at = close_at + close.len();
-                }
-            }
-        }
-        None
+        let (close_start, close_end) = scan_balanced_tags(&src[open..], name, &mut 1, true)?;
+        Some((&src[open..open + close_start], open + close_end))
     }
 
     fn html_open(src: &str) -> Option<(String, Attr, usize, bool)> {
