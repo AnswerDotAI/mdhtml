@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { parseHTML } from '../lite/node_modules/linkedom/esm/index.js';
-import init, { fillMd, MUSTACHE, md2mdhtml, mustachePills, renderInto } from '../wasm/pkg/mdhtml.js';
+import init, { fillMd, md2mdhtml, MUSTACHE, mustachePills, previewMd, renderInto } from '../wasm/pkg/mdhtml.js';
 
 await init(readFileSync(new URL('../wasm/pkg/mdhtml_wasm.wasm', import.meta.url)));
 
@@ -48,18 +48,21 @@ test('recalculates one note with nested fields, preserving unresolved fields for
     globalThis.document = parseHTML('<main></main>').document;
     const el = document.querySelector('main'), src = '{{#grants}}\n- {{client.name}}: {{amount}}\n{{/grants}}\n\nDate: {{date}}';
     const data = { client: { name: '**Zoë**' }, grants: [{ amount: '01' }, { amount: '20' }], elsewhere: 'extra' };
-    const filled = (name, value) => name === 'amount' ? `<span class="filled">${typeof value === 'number' ? value.toFixed(2) : value}</span>` : value;
+    const filled = (name, value) => name === 'amount' && typeof value === 'number' ? value.toFixed(2) : value;
     function recalc() {
-        const { text, warnings } = fillMd(src, data, { filled });
+        const { html, warnings } = previewMd(src, data, { filled });
         assert.deepEqual(warnings, ['fields not in values: date']);
-        renderInto(el, md2mdhtml(text, { templates: MUSTACHE }));
-        return el.querySelector('.filled').textContent;
+        renderInto(el, html).forEach(mustachePills);
+        return el.querySelector('li').textContent;
     }
-    assert.equal(recalc(), '01');
+    assert.equal(fillMd(src, data).text, '- **Zoë**: 01\n- **Zoë**: 20\n\nDate: {{date}}');
+    assert.equal(recalc(), 'Zoë: 01');
     assert.equal(el.querySelectorAll('ul > li strong').length, 2);
-    assert.equal(el.querySelector('template').dataset.name, 'date');
+    assert.equal(el.querySelectorAll('[data-field="amount"]').length, 2);
+    assert.equal(el.querySelector('.tmpl-var').textContent, 'date');
+    assert.throws(() => fillMd('{{a}}', { a: 1 }, { filled() { throw new TypeError('bad value'); } }), { name: 'TypeError', message: 'bad value' });
     data.grants[0].amount = 33;
-    assert.equal(recalc(), '33.00');
+    assert.equal(recalc(), 'Zoë: 33.00');
     assert.match(fillMd('{{#open}}', {}).warnings[0], /unclosed section.*open/);
     for (const rows of ['| Name | Share |\n|---|---|\n{{#people}}\n| {{name}} | 1 |\n{{/people}}',
                         '::: list-table\n{{#people}}\n* - {{name}}\n  - 1\n{{/people}}\n:::']) {

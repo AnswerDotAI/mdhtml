@@ -8,9 +8,9 @@ assert len(tokens(src)) == 4
 assert fill_md(src, {"name": "Ada", "items": ["parse", "export"]}) == "Hello Ada:\n\n- parse\n- export\n"
 ```
 
-`tokens` and `fill_md` read Markdown without executing code. `instantiate` reads frontmatter `formdata:` and runs `{python}` blocks in a shared `execnb` shell. `instantiate_nb` runs the participating code cells of a notebook or dialog. Only instantiate templates you trust. Executing code requires `mdhtml[fill]`.
+`tokens`, `fill_md` and `preview_md` read Markdown without executing code. `instantiate` reads frontmatter `formdata:` and runs `{python}` blocks in a shared `execnb` shell. `instantiate_nb` runs the participating code cells of a notebook or dialog. Only instantiate templates you trust. Executing code requires `mdhtml[fill]`.
 
-YAML scalars other than booleans stay strings. By default, missing or unused fields and malformed sections raise `ValueError`. With `strict=False`, the result lists these problems in `.warnings`.
+YAML scalars other than booleans stay strings. In `fill_md` and the two instantiation functions, missing or unused fields and malformed sections raise `ValueError`. With `strict=False`, the result lists these problems in `.warnings`.
 """
 # - order: 5
 # - title: Templates and filling
@@ -27,11 +27,12 @@ from aidialog.dialog import BaseDialog, Dialog
 from aidialog.ipynb import read_ipynb
 from .mustache import MUSTACHE
 from ._native import blocks as _blocks, can_mark_inline, fill_md as _fill_md, template_tokens as _template_tokens, split_frontmatter
+from .export import Html
 from .md import Md
 from .parse import MathMode
 from ._cli import read_src
 
-__all__ = ["tokens", "can_mark_inline", "fill_md", "instantiate", "instantiate_nb", "frontmatter_data"]
+__all__ = ["tokens", "can_mark_inline", "fill_md", "preview_md", "instantiate", "instantiate_nb", "frontmatter_data"]
 
 
 def _args(templates): return MUSTACHE if templates is None else list(templates)
@@ -66,23 +67,34 @@ def _weave(norm, data, args, math):
         return replace_spans(norm, map(edit, spans))
 
 
-def _fill(src, data, strict, filled, args, math):
-    text, warnings, used = _fill_md(src, data, math, args, filled)
+def fill_md(
+    src: str,  # Markdown template source
+    data: dict,  # Field values; mappings and lists drive shape, scalars substitute
+    strict: bool = True,  # Raise on missing/unused fields and ill-formed ranges (else defer and warn)?
+    filled=None,  # Format each value: callback `(name, value) -> str`, default `str(value)`
+    templates=None,  # `TemplateDelimiter`s, default `mdhtml.mustache.MUSTACHE`
+    *, math: MathMode = "brackets",  # Use the same math delimiters as the renderer
+) -> Md:
+    "Fill fields without executing code or changing the line endings of the source or values."
+    text, warnings, used = _fill_md(src, data, math, _args(templates), filled, preview=False)
     if unused := [k for k in data if k not in used]: warnings.append("values not in document: " + ", ".join(unused))
     if warnings and strict: raise ValueError("; ".join(warnings))
     return Md(text, warnings)
 
 
-def fill_md(
+def preview_md(
     src: str,  # Markdown template source
-    data: dict,  # Field values; mappings and lists drive shape, scalars substitute
-    strict: bool = True,  # Raise on missing/unused fields and ill-formed ranges (else defer and warn)?
-    filled=None,  # Decoration callback `(name, value) -> str`, default `str(value)`
+    data: dict,  # Field values for this note
+    filled=None,  # Format each value: callback `(name, value) -> str`, default `str(value)`
     templates=None,  # `TemplateDelimiter`s, default `mdhtml.mustache.MUSTACHE`
-    *, math: MathMode = "brackets",  # Use the same math delimiters as the renderer
-) -> Md:
-    "Fill fields without executing code or changing the line endings of the source or values."
-    return _fill(src, data, strict, filled, _args(templates), math)
+    *, math: MathMode = "brackets",  # Math delimiters for filling and rendering
+) -> Html:
+    """Render a template to MDHTML with field names on nearby `span[data-field]` elements.
+
+    Unresolved fields stay as `template` elements. The result's `.warnings` includes template and Markdown diagnostics, not unused keys.
+    """
+    html, warnings, _ = _fill_md(src, data, math, _args(templates), filled, preview=True)
+    return Html(html, warnings)
 
 
 def _frontmatter(src):
@@ -113,7 +125,7 @@ def instantiate(
     data: dict | None = None,  # Per-matter values, merged over frontmatter `formdata:`
     strict: bool = True,  # Raise on missing/unused fields and ill-formed ranges (else defer and warn)?
     dest=None,  # Optional path to also write the result to
-    filled=None,  # Decoration callback `(name, value) -> str`, default `str(value)`
+    filled=None,  # Format each value: callback `(name, value) -> str`, default `str(value)`
     templates=None,  # `TemplateDelimiter`s, default `mdhtml.mustache.MUSTACHE`
     *, math: MathMode = "brackets",  # Use the same math delimiters as the renderer
 ) -> Md:
@@ -122,7 +134,7 @@ def instantiate(
     merged = deep_merge(_formdata(meta), data or {})
     args = _args(templates)
     woven = _weave(body, merged, args, math)
-    return _fill(woven, merged, strict, filled, args, math)._write(dest)
+    return fill_md(woven, merged, strict, filled, args, math=math)._write(dest)
 
 
 def instantiate_nb(
@@ -130,7 +142,7 @@ def instantiate_nb(
     data: dict | None = None,  # Per-matter values, merged over frontmatter `formdata:`
     strict: bool = True,  # Raise on missing/unused fields and ill-formed ranges (else defer and warn)?
     dest=None,  # Optional path to also write the result to
-    filled=None,  # Decoration callback `(name, value) -> str`, default `str(value)`
+    filled=None,  # Format each value: callback `(name, value) -> str`, default `str(value)`
     templates=None,  # `TemplateDelimiter`s, default `mdhtml.mustache.MUSTACHE`
     *, math: MathMode = "brackets",  # Use the same math delimiters as the renderer
 ) -> Md:

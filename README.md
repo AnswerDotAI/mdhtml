@@ -36,6 +36,7 @@ The dialect deviates from CommonMark for three reasons:
 - Panels: `::: callout-note` (also `tip`, `important`, `warning`, `caution`) creates a callout. Add `collapse="true"` or `collapse="false"` for initially closed/open disclosure, or use `::: details` without a callout kind. The first heading is the panel title, not a document heading. These normalize to `div[data-panel]` with an optional `header` title and independent `data-callout` / `data-disclosure` properties. Ordinary divs stay ordinary.
 - Raw passthrough: a Pandoc-style raw attribute names the payload's format. Use exactly `{=name}` as a fenced code block's info string or immediately after inline code. Both forms render as an inert `<script type="application/vnd.mdhtml.raw" data-format="name">`. Payload text stays literal unless it contains an HTML script-data hazard. [The dialect specification](docs/DIALECT.md#converter-specific-raw-data) defines the encoding rule.
 - Template tokens: Jinja, Mustache, or other configured delimiters. Token recognition is opt-in. Tokens become semantic operations in inert HTML template elements. Overlapping opening delimiters use the longest match. Optional balanced scanning handles nested expressions.
+- Generic directives: inline `:name[label]{attrs}` and `:name{attrs}` syntax requiring a trailing attribute block (`{}` or valid attributes) so prose colons stay literal, while `::` and `:::` stay unchanged. Directives lower to `directive:text` semantic operations on `<template data-op>`.
 - Cross-references: Quarto-style bracketed references to identified elements. `[@sec-pay]` renders as `<a data-ref href="#sec-pay"></a>`. Each converter resolves the reference for its output format. `[-@sec-pay]` adds the independent `bare` token. `[Clause @sec-pay]` supplies override text. `[@sec-a; @sec-b]` groups references in a `span` marked with `data-refs`. A trailing `{ref=page}` selects the `page` variant. The parser never resolves numbers or checks that targets exist.
 - Bibliographies: `::: bibliography` contains a definition list. Each term supplies citation-author text, an id, and optional `year` text. Each definition supplies a formatted `md` entry. Citations use the existing reference syntax, with author-year or numeric presentation.
 - Table captions and figures: place `: caption {attrs}` immediately after the table's last row, with no blank line. This uses Quarto's caption format but requires the caption to follow the table. The attributes apply to the table. With `implicit_figures=True`, a block image becomes a Figure with a structured caption and plain-text image alt. The image's id and classes move to the Figure. Both the caption and original alt are retained by MDHTML encoding.
@@ -84,35 +85,39 @@ For client-side previews of streaming LLM output, [mdhtml-lite](lite/README.md) 
 
 ### Recalculating a note
 
-Call `fillMd(source, fields)` before rendering. It returns `{text, warnings}` and uses the same [section rules](docs/DIALECT.md#filling-sections) as Python. Pass a nested object, keeping dates and formatted numbers as strings. The browser needs neither a YAML loader nor fast5ever. It never executes template code.
+Use `fillMd(source, fields)` for Markdown (`{text, warnings}`) or `previewMd(source, fields)` for annotated MDHTML (`{html, warnings}`). Both use the same [section rules](docs/DIALECT.md#filling-sections) as Python. Pass a nested object, keeping dates and formatted numbers as strings. The browser needs neither a YAML loader nor fast5ever. It never executes template code.
 
 For a page with `<input id="name" value="Sam">`, `<button id="recalc">Recalc</button>` and `<article id="note"></article>`:
 
 ```js
-import init, {fillMd, MUSTACHE, md2mdhtml, mustachePills, renderInto} from '@answerdotai/mdhtml'
+import init, {previewMd, mustachePills, renderInto} from '@answerdotai/mdhtml'
 
 await init()
 const source = 'For {{client.name}}:\n\n{{#grants}}\n- {{amount}} shares\n{{/grants}}\n\nSigned {{date}}'
 const note = document.querySelector('#note')
-const filled = (name, value) => name === 'amount' ? `<mark>${value}</mark>` : value
 
 function recalc() {
     const fields = {client: {name: document.querySelector('#name').value}, grants: [{amount: '100'}, {amount: '50'}]}
-    const {text, warnings} = fillMd(source, fields, {filled})
-    renderInto(note, md2mdhtml(text, {templates: MUSTACHE})).forEach(mustachePills)
+    const {html, warnings} = previewMd(source, fields)
+    renderInto(note, html).forEach(mustachePills)
     note.title = warnings.join('\n')
 }
 document.querySelector('#recalc').onclick = recalc
 recalc()
 ```
 
-Each click fills the original note. The optional `filled(name, value)` callback formats substitutions as Markdown. Here it highlights the amounts. `{{date}}` stays in `text`. Pass `templates: MUSTACHE` to recognize the remaining fields and section markers. `mustachePills` displays them in the newly rendered elements, including whole rows in a table. Style their `.tmpl-tok` class in your page's CSS.
+Each click fills the original note. The two list items have separate `amount` labels. The unresolved `{{date}}` produces a warning. `mustachePills` displays unresolved fields and section markers in the new elements, including whole table rows. Style these pills with `.tmpl-tok`.
 
-For fields that can contain blocks, check `canMarkInline(text)` (`can_mark_inline(text)` in Python) before adding a `<span>` or `<mark>`. It accepts single-line prose such as `**Sam**`. Return other values unchanged to preserve headings, lists and multiline Markdown.
+The [field labels](docs/DIALECT.md#previewing-filled-fields) are attributes. To show them above the text, toggle a class on the article without recalculating the note:
 
-Warnings cover missing fields and malformed markers in this note. Other notes can use the remaining fields without producing unused-field warnings.
+```css
+.names span[data-field] { display: ruby; ruby-align: start }
+.names span[data-field]::after { display: ruby-text; content: attr(data-field) }
+```
 
-Pass the same `math` and `templates` options to both calls when using other delimiters. Treat field values as Markdown input and filter the rendered HTML before insertion for untrusted input.
+Both functions accept `math`, `templates` and a `filled(name, value)` callback that formats each value as Markdown. Warnings apply to this note only. Other notes can use the remaining fields without producing unused-field warnings.
+
+Treat field values as Markdown input. For untrusted input, filter the rendered HTML before insertion.
 
 ### Python installation
 
@@ -179,6 +184,8 @@ Pass a `.ipynb` file to view a Jupyter notebook. Code cells appear as highlighte
 Use `--fill` to view a Markdown or notebook template filled from its `formdata`. This executes the template's participating code, as `fillmd` does. Unresolved fields remain visible and produce warnings. Filled notebooks use exported messages when any exist, otherwise non-pinned messages.
 
 In Solveit dialogs, each prompt appears in a bordered `prompt` section. Its AI reply is indented below it in a `reply` section. Tool calls encoded as fastllm fenced JSON blocks appear as folded details with code-span labels.
+
+Codex file citations (`:codex-file-citation{...}`) render as inline chips linking to `file://` with a copy-path button and location details. Follow-up chips (`:codex-followup[label]{prompt="..."}`) copy their prompt on click.
 
 ```bash
 viewmd README.md
@@ -274,7 +281,7 @@ typst = mdhtml2typst(document)
 - Tables have `head`, `rows`, `foot` and a `columns` count. Each cell has block `content`, `align`, a zero-based `column` and numeric `colspan` and `rowspan`. A merged cell appears only where it starts. Use `column`, not the cell’s position in its row. A cell's `header` flag identifies a `th`, even in a body row.
 - Text beside a list marker or footnote label and bare prose in tables and definitions are `plain`. Separate paragraphs are `paragraph`.
 - `math_inline` and `math_block` both have `tex`. References have symbolic `items`, each with a target, tokens and optional authored prefix.
-- Operations have `syntax`, `action`, `name`, block-capable `args`, and an optional selected `content` argument index. Their operands are inert unless a renderer explicitly uses them.
+- Operations have `syntax`, `action`, `name`, block-capable `args` (each with `name`, `content`, and plain `text`), and an optional selected `content` argument index. Their operands are inert unless a renderer explicitly uses them.
 
 `document.bake(...)` returns a new Document with assigned numbers and reference text computed in Rust. It accepts `reftypes`, `number_headings`, `refs`, `links` and `cite_style`. `document.index(...)` supplies target information. `document.prepare(...)` returns `(document, index)` with citation text and bibliography layout prepared, retaining symbolic cross-references. Typst and DOCX render the index's shared plan of ordinary inline content and native `reference_field` instructions. Section and page fields remain live.
 
@@ -380,22 +387,23 @@ Set `sigils=("#", "^", "/")` to recognize mustache section markers. Values and s
 
 For previews, `mustache_pill` renders tokens as spans with CSS classes. Inside tables, it uses full-width marker rows. `dialect_css()` supplies the styles. This displays the template without executing it and is the default in `viewmd`. For `md2gfm`, use `mustache_code` to wrap tokens in code spans.
 
-`fill_md(src, data)` returns Markdown. It uses Mustache delimiters by default. Pass `templates=` for other delimiters and the same `math=` as the renderer to keep tokens inside formulas literal.
+`fill_md(src, data)` returns Markdown. `preview_md(src, data)` returns MDHTML. Both use Mustache delimiters by default. Pass `templates=` for other delimiters and the same `math=` as the renderer to keep tokens inside formulas literal.
 
 ```python
-from mdhtml import fill_md, mdhtml2html, parse_md
-from mdhtml.mustache import MUSTACHE, mustache_pill
+from mdhtml import fill_md, preview_md
 
 src = "Dear {{client.name}},\n\n{{#grants}}\n- {{date}}: {{shares}} shares\n{{/grants}}\n\nSigned {{when}}."
 data = dict(client=dict(name="Sam"), grants=[dict(date="Jan", shares=100), dict(date="Jul", shares=50)])
 draft = fill_md(src, data, strict=False)
-preview = mdhtml2html(parse_md(draft, templates=MUSTACHE), callbacks={"operation": mustache_pill})
+preview = preview_md(src, data)
 signed = fill_md(draft, dict(when="today"))
 ```
 
-Here `draft` contains one list with two items. The missing `{{when}}` stays in the source and appears as a pill in the preview. `draft.warnings` lists the missing field. With the default `strict=True`, missing fields, unused top-level keys and malformed sections raise `ValueError`.
+`draft` contains one list with two items. The missing `{{when}}` stays in the Markdown. `draft.warnings` lists the missing field. With the default `strict=True`, `fill_md` raises `ValueError` for missing fields, unused top-level keys and malformed sections.
 
 You can fill `{{when}}` later because it belongs to the document. For a missing share count, update `data['grants']` and fill `src` again. Once the list has expanded, a leftover `{{shares}}` no longer identifies the grant it came from.
+
+Use the original template with `preview_md` to identify the values in the rendered note. The MDHTML string has [field labels](docs/DIALECT.md#previewing-filled-fields) and an inert `template` element for `when`. Read `preview.warnings` for missing fields and Markdown diagnostics.
 
 Pass `filled(name, value)` to format each substitution. It receives the original Python value and returns Markdown. For example, `filled=lambda name, v: f"{v:,}" if name == "shares" else str(v)` adds thousands separators to share counts. Values can themselves contain template tokens.
 
@@ -501,11 +509,11 @@ Inline callbacks are confined to inline-capable prose regions. Code, raw HTML, b
 
 Render callbacks receive a semantic dictionary like those in `Document.blocks`, plus the node's default markup. Return `None` to keep it. Key callbacks by `type`, including `panel`, `reference`, `element`, `element_inline` and `operation` alongside the ordinary block and inline types.
 
-`md2mdhtml` and `mdhtml2html` insert replacement strings verbatim. Return markup that fits the enclosing element. In `mdhtml2html`, `node["in_link"]` is true when an ancestor is a link. Check it before turning text or an inline image into a link. To display a `details` viewer, replace the entire image paragraph. During finished HTML export, wrap the default HTML to retain highlighting and ids. The exporter does not prefix ids or add headings to the table of contents from replacement strings.
+`md2mdhtml` and `mdhtml2html` insert replacement strings verbatim. Return markup that fits the enclosing element. `node["in_link"]` is true when an ancestor is a link. Check it before turning text or an inline image into a link. To display a `details` viewer, replace the entire image paragraph. During finished HTML export, wrap the default HTML to retain highlighting and ids. The exporter does not prefix ids or add headings to the table of contents from replacement strings.
 
 Child callbacks run before their enclosing node. Operation operands remain inert. Image callbacks receive textual `alt`, `url` and `title`; callbacks do not run inside attributes. An `image` callback replaces the image alone, wherever it is. An `image_block` callback replaces the whole block, paragraph tags included. A Figure has structured `body` and `caption` fields independent of its images. Figure callbacks receive the rendered Figure as their default HTML, without source-image snapshots or separately rendered child fields.
 
-Operation callbacks receive `syntax`, `action`, `name`, `args`, `content`, and `form` (`inline`, `block`, or `row`). Each argument has a name and block content; `content` is the selected argument's index or None. Document table projections and HTML row callbacks also include the enclosing table's `columns` count for full-width preview rows. Markdown template callbacks do not receive this HTML placement context.
+Operation callbacks receive `syntax`, `action`, `name`, `args`, `content`, and `form` (`inline`, `block`, or `row`). Each argument has a `name`, block `content`, and plain `text`; `content` is the selected argument's index or None. Document table projections and HTML row callbacks also include the enclosing table's `columns` count for full-width preview rows. Markdown template callbacks do not receive this HTML placement context.
 
 A `text` callback receives each plain-text run in `node["text"]`. It never receives code, math, raw payloads, or alt/attribute text. Use it for typographic rewriting. `replacements(*pairs)` builds the callback from regex/replacement pairs and handles MDHTML escaping.
 

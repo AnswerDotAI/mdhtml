@@ -1,7 +1,7 @@
 //! Export a semantic document as finished HTML.
 
-use crate::ast::{Attr, Block, Content, Document, Inline, TableEntry};
-use crate::render::{EncodeNode, Output, escape_attr, escape_text, footnote_id, footnote_ref_id, plain_with};
+use crate::ast::{Attr, Block, ChildMut, Document, Inline};
+use crate::render::{EncodeHook, attribute, close_line, escape_attr, escape_text, footnote_id, footnote_ref_id, parse_colwidths, plain_with, write_code};
 use crate::resolve::{BakeOptions, CiteStyle, NumberHeadings, RefsMode, bake_document};
 use std::collections::{HashMap, HashSet};
 
@@ -18,15 +18,13 @@ pub type HlLangHook<'a> = &'a dyn Fn(&str, Option<&str>) -> Result<Option<String
 pub type CodeWrapHook<'a> = &'a dyn Fn(&str, Option<&str>, &str) -> Result<Option<String>, String>;
 /// Return highlighting for `(code, lang, mode)`, or `None` to leave the code plain.
 pub type HlHook<'a> = &'a dyn Fn(&str, &str, HlMode) -> Result<Option<Highlighted>, String>;
-/// Receives the node, its default HTML and whether an ancestor is a link.
-pub type HtmlEncodeHook<'a> = &'a dyn Fn(EncodeNode<'_>, &str, bool) -> Result<Option<String>, String>;
 
 #[derive(Default)]
 pub struct HtmlExportOptions<'a> {
     pub reftypes: Option<HashMap<String, (String, String)>>, pub number_headings: Option<NumberHeadings>, pub hl: Option<HlMode>, pub toc: bool,
     pub refs: RefsMode, pub id_prefix: String, pub fn_salt: String, pub hl_lang: Option<HlLangHook<'a>>, pub code_wrap: Option<CodeWrapHook<'a>>,
     /// Add `unlisted` to divs with any of these classes.
-    pub unlisted_divs: Vec<String>, pub hl_fn: Option<HlHook<'a>>, pub encode_hook: Option<HtmlEncodeHook<'a>>, pub auto_ids: bool, pub gh_ids: bool,
+    pub unlisted_divs: Vec<String>, pub hl_fn: Option<HlHook<'a>>, pub encode_hook: Option<&'a EncodeHook<'a>>, pub auto_ids: bool, pub gh_ids: bool,
     pub cite_style: Option<CiteStyle>,
 }
 
@@ -41,8 +39,74 @@ pub fn export_document(document: &Document, opts: &HtmlExportOptions) -> Result<
         &mut document, &BakeOptions { reftypes: opts.reftypes.clone(), number_headings: opts.number_headings.clone(), refs: opts.refs, links: true,
             cite_style: opts.cite_style })?;
     let toc = prepare_navigation(&mut document, opts);
-    let (html, warnings) = crate::render::encode_with(&document, true, Output::Html(opts))?;
+    let (html, missing_hl) = crate::render::export_document(&document, opts)?;
+    let mut warnings: Vec<_> = document.diagnostics.iter().map(ToString::to_string).collect();
+    if missing_hl {
+        warnings.push("highlighting requested but no highlighter provided: code blocks render plain (from Python, pip install 'mdhtml[hl]')".into());
+    }
     Ok((if toc.is_empty() { html } else { toc + &html }, warnings))
+}
+
+pub(crate) fn code_block(
+    opts: &HtmlExportOptions<'_>, attrs: &Attr, original: Option<&str>, text: &str, out: &mut String, missing_hl: &mut bool) -> Result<(), String> {
+    let corrected;
+    let lang = match opts.hl_lang { Some(hook) => { corrected = hook(text, original)?; corrected.as_deref() } None => original };
+    let highlighted = if let Some(mode) = opts.hl && let Some(lang) = lang {
+        if matches!(lang, "markdown" | "md") { Some(Highlighted::Html(crate::highlight::highlight_md(text, "hl-"))) }
+        else if let Some(hook) = opts.hl_fn { hook(text, lang, mode)? }
+        else { *missing_hl = true; None }
+    } else { None };
+    let start = out.len();
+    if let Some(Highlighted::Tokens(toks)) = &highlighted {
+        out.push_str("<hl-code");
+        attribute("toks", toks, out);
+        out.push('>');
+    }
+    let html = match &highlighted { Some(Highlighted::Html(html)) => Some(html.as_str()), _ => None };
+    write_code(attrs, lang, html, text, out);
+    if matches!(highlighted, Some(Highlighted::Tokens(_))) { out.push_str("</hl-code>"); }
+    if let Some(hook) = opts.code_wrap && let Some(wrapped) = hook(&out[start..], lang, text)? { out.replace_range(start.., &wrapped); }
+    out.push('\n');
+    Ok(())
+}
+
+pub(crate) fn colgroup(widths: &str, columns: usize, out: &mut String) -> Result<(), String> {
+    let (widths, total) = parse_colwidths(widths, Some(columns))?;
+    let fixed = widths.iter().filter(|(_, fraction)| fraction.is_none()).map(|(width, _)| *width).collect::<Vec<_>>().join(" - ");
+    out.push_str("<colgroup>");
+    for (width, fraction) in widths {
+        let style = match fraction {
+            Some(v) if fixed.is_empty() => format!("width:{}%", v / total * 100.0), Some(v) => format!("width:calc((100% - {fixed}) * {})", v / total),
+            None => format!("width:{width}")
+        };
+        out.push_str("<col");
+        attribute("style", &style, out);
+        out.push('>');
+    }
+    close_line("colgroup", out);
+    Ok(())
+}
+
+fn css_width(s: &str) -> Option<String> {
+    const UNITS: [&str; 13] = ["px", "em", "rem", "%", "ch", "vw", "vh", "pt", "pc", "cm", "mm", "in", "ex"];
+    let nonnegative = |n: &str| n.parse::<f64>().is_ok_and(|v| v.is_finite() && v >= 0.0);
+    if nonnegative(s) { return Some(format!("{s}px")); }
+    UNITS.iter().any(|u| s.strip_suffix(u).is_some_and(nonnegative)).then(|| s.to_string())
+}
+
+pub(crate) fn table_layout(attrs: &mut Attr) -> Option<String> {
+    fn add_style(attrs: &mut Attr, css: &str) {
+        let base = attrs.pair("style").map(|s| s.trim_end_matches([';', ' '])).filter(|s| !s.is_empty());
+        let style = match base { Some(s) => format!("{s};{css}"), None => css.into() };
+        attrs.set_pair("style", style);
+    }
+    let widths = attrs.take_pair("colwidths");
+    if widths.is_some() { add_style(attrs, "table-layout:fixed;width:100%"); }
+    if let Some(width) = attrs.pair("width").and_then(css_width) {
+        attrs.take_pair("width");
+        add_style(attrs, &format!("width:{width}"));
+    }
+    widths
 }
 
 /// Slug for automatic heading ids, Pandoc's derivation rules.
@@ -122,33 +186,12 @@ impl<'a> Navigation<'a> {
                     self.blocks(children, unlisted);
                     continue;
                 }
-                Block::List { items, .. } => {
-                    for item in items {
-                        self.attrs(&mut item.attrs);
-                        self.blocks(&mut item.blocks, unlisted || item.attrs.has_class("unlisted"));
-                    }
-                    continue;
-                }
-                Block::Table { caption, head, rows, foot, .. } => {
-                    self.inlines(caption);
-                    for entry in head.iter_mut().chain(rows).chain(foot) {
-                        let TableEntry::Row(row) = entry else { continue };
-                        self.attrs(&mut row.attrs);
-                        for cell in &mut row.cells {
-                            self.attrs(&mut cell.attrs);
-                            self.blocks(&mut cell.content, unlisted || row.attrs.has_class("unlisted") || cell.attrs.has_class("unlisted"));
-                        }
-                    }
-                    continue;
-                }
-                Block::Panel(panel) => { if let Some(title) = &mut panel.title { self.attrs(&mut title.attrs); } }
-                Block::DefinitionList { items, .. } => { for term in items.iter_mut().flat_map(|i| &mut i.terms) { self.attrs(&mut term.attrs); } }
-                Block::Bibliography { entries, .. } => { for entry in entries { self.attrs(&mut entry.attrs); } }
                 _ => {}
             }
-            for content in block.contents_mut() {
-                match content { Content::Blocks(children) => self.blocks(children, unlisted), Content::Inlines(items) => self.inlines(items) }
-            }
+            block.visit_mut(|child| match child {
+                ChildMut::Attr(attrs) => self.attrs(attrs), ChildMut::Inlines(items) => self.inlines(items),
+                ChildMut::Blocks(children, scopes) => self.blocks(children, unlisted || scopes.iter().any(|a| a.has_class("unlisted")))
+            });
         }
     }
 }

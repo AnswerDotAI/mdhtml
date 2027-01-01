@@ -37,11 +37,25 @@ fn scan_attr_end(s: &str) -> Option<usize> {
     (!esc && quote.is_none()).then_some(s.len())
 }
 
-pub fn parse_braced_attr(src: &str) -> Option<(Attr, usize)> {
+fn parse_braced(src: &str, allow_empty: bool) -> Option<(Attr, usize)> {
     let rest = src.strip_prefix('{')?;
     let end = scan_attr_end(rest).filter(|&end| end < rest.len())?;
-    let (body, had_colon) = match rest[..end].strip_prefix(':') { Some(r) => (r.trim(), true), None => (rest[..end].trim(), false) };
+    let raw = rest[..end].trim();
+    if allow_empty && raw.is_empty() { return Some((Attr::default(), end + 2)); }
+    let (body, had_colon) = match raw.strip_prefix(':') { Some(r) => (r.trim(), true), None => (raw, false) };
     looks_like_attrs(body, had_colon).then(|| (parse_attrs_body(body), end + 2))
+}
+
+pub fn parse_braced_attr(src: &str) -> Option<(Attr, usize)> { parse_braced(src, false) }
+
+pub fn parse_directive_attrs(src: &str) -> Option<(Attr, usize)> { parse_braced(src, true) }
+
+/// A CommonMark Generic Directive name: ASCII letter followed by ASCII alphanumerics, `-`, or `_`.
+pub fn parse_directive_name(src: &str) -> Option<(&str, usize)> {
+    let bytes = src.as_bytes();
+    if !bytes.first().is_some_and(u8::is_ascii_alphabetic) { return None; }
+    let len = bytes.iter().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')).count();
+    Some((&src[..len], len))
 }
 
 /// A leading Pandoc-style raw attribute `{=format}`: the name is one or more ASCII alphanumerics, `-`, or `_`. Returns the name and bytes consumed.

@@ -38,7 +38,7 @@ pub use entity::decode_entities;
 pub use highlight::highlight_md;
 pub use inline::{InlineData, InlineNode};
 pub use inline_spans::{SourceNode, TemplateSpan, source_nodes, template_tokens};
-pub use render::{plain, render_block, render_inlines};
+pub use render::{plain, plain_blocks, render_block, render_inlines};
 pub use template::{TemplateToken, TokenKind};
 pub use wikitext::{parse as parse_wikitext, wiki2gfm, wiki2mdhtml};
 pub use wrap::wrap_md;
@@ -109,13 +109,12 @@ impl Default for Options {
     }
 }
 
-pub fn parse(src: &str, options: &Options) -> Document { block::parse_document(src, options, None) }
+pub fn parse(src: &str, options: &Options) -> Document { block::parse_document(src, options, None, Vec::new()) }
 /// Parse a document and return its original Markdown slice for each top-level block, in document order.
 pub fn parse_spanned<'a>(src: &'a str, options: &Options) -> (Document, Vec<&'a str>) {
-    let mut ranges = Vec::new();
-    let doc = block::parse_document(src, options, Some(&mut ranges));
-    let starts = line::line_offsets(src);
-    (doc, ranges.iter().map(|r| &src[starts[r.start]..starts[r.end]]).collect())
+    let mut slices = Vec::new();
+    let doc = block::parse_document(src, options, Some(&mut slices), Vec::new());
+    (doc, slices)
 }
 pub fn block_spans(src: &str, options: &Options) -> Vec<BlockSpan> { block::parse_block_spans(src, options) }
 

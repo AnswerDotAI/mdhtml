@@ -1,5 +1,5 @@
 //! Map parsed inline units back to their original bytes across container prefixes and line endings.
-use crate::block::{BlockData, BlockSpan, HtmlPart, Parsed, Region, SpanMode, Standalone, Trace, TraceLevel, parse_source, scan_raw_html};
+use crate::block::{BlockData, BlockSpan, HtmlPart, Parsed, Region, Source, SpanMode, Standalone, Trace, TraceLevel, parse_source, scan_raw_html};
 use crate::inline::{InlineContext, InlineData, InlineNode, inline_nodes};
 use crate::{Options, TemplateForm, TemplateToken};
 use std::cmp::Reverse;
@@ -9,25 +9,16 @@ use std::ops::Range;
 pub enum SourceNode { Block { span: BlockSpan, range: Range<usize> }, Inline(InlineNode) }
 
 impl SourceNode {
-    fn range(&self) -> &Range<usize> { match self { Self::Block { range, .. } => range, Self::Inline(node) => &node.range } }
+    pub fn range(&self) -> Range<usize> { match self { Self::Block { range, .. } => range.clone(), Self::Inline(node) => node.range.clone() } }
+    pub fn kind(&self) -> &'static str { match self { Self::Block { span, .. } => span.data.kind(), Self::Inline(node) => node.data.kind() } }
 }
 
-/// Physical lines and byte offsets in the original input, including CRLF line endings.
-pub(crate) struct LineMap<'s> { pub lines: Vec<&'s str>, pub starts: Vec<usize> }
-
-impl<'s> LineMap<'s> {
-    pub fn new(src: &'s str) -> Self {
-        let starts = crate::line::line_offsets(src);
-        let lines = starts.windows(2).map(|pair| src[pair[0]..pair[1]].trim_end_matches(['\n', '\r'])).collect();
-        Self { lines, starts }
-    }
-    pub fn line_end(&self, i: usize) -> usize { self.starts[i] + self.lines[i].len() }
-
+impl Source<'_> {
     fn markers(&self, trace: Trace) -> impl Iterator<Item = TemplateSpan> {
         trace.standalone.into_iter().map(move |Standalone { line, group, depth, form, token }| {
             let start = self.starts[line];
             let range = start + trace.content_starts[line]..start + self.lines[line].trim_end().len();
-            TemplateSpan { token, range, extent: start..self.starts[line + 1], form, line: line + 1, depth, group }
+            TemplateSpan { token, range, extent: self.bytes(line, line + 1), form, line: line + 1, depth, group }
         })
     }
 
@@ -82,10 +73,9 @@ impl<'a> UnitMap<'a> {
 /// Every inline node of `src` in document order, with byte ranges into `src`. A construct's range may cross a container prefix; a text run never includes one.
 pub fn inline_spans(src: &str, options: &Options) -> Vec<InlineNode> {
     let parsed = parse_source(src, options, TraceLevel::Full, SpanMode::None);
-    let map = LineMap::new(src);
     let mut out = Vec::new();
-    visit_inlines(src, options, &parsed, &map, |node, _| out.push(node));
-    out.extend(map.markers(parsed.trace).filter(|t| t.token.form == TemplateForm::Auto).map(TemplateSpan::into_inline));
+    visit_inlines(src, options, &parsed, |node, _| out.push(node));
+    out.extend(parsed.source.markers(parsed.trace).filter(|t| t.token.form != TemplateForm::Block).map(TemplateSpan::into_inline));
     out.sort_by_key(|node| (node.range.start, Reverse(node.range.end)));
     out
 }
@@ -93,20 +83,20 @@ pub fn inline_spans(src: &str, options: &Options) -> Vec<InlineNode> {
 /// Every block and inline source construct from one parser trace, parents first. Whole-line block ranges include the trailing line ending.
 pub fn source_nodes(src: &str, options: &Options) -> Vec<SourceNode> {
     let mut parsed = parse_source(src, options, TraceLevel::Full, SpanMode::All);
-    let map = LineMap::new(src);
+    let map = &parsed.source;
     let mut nodes = Vec::new();
     for span in std::mem::take(&mut parsed.trace.spans) {
-        let range = map.starts[span.start]..map.starts[span.end];
+        let range = map.bytes(span.start, span.end);
         nodes.push(SourceNode::Block { span, range });
     }
-    visit_inlines(src, options, &parsed, &map, |node, _| nodes.push(SourceNode::Inline(node)));
+    visit_inlines(src, options, &parsed, |node, _| nodes.push(SourceNode::Inline(node)));
     for t in map.markers(parsed.trace) {
         if t.token.form == TemplateForm::Block {
             let span = BlockSpan { start: t.line - 1, end: t.line, depth: t.depth, attrs: None, data: BlockData::Template(t.token) };
             nodes.push(SourceNode::Block { span, range: t.extent });
         } else { nodes.push(SourceNode::Inline(t.into_inline())); }
     }
-    nodes.sort_by_key(|node| (node.range().start, Reverse(node.range().end)));
+    nodes.sort_by_key(|node| { let r = node.range(); (r.start, Reverse(r.end)) });
     nodes
 }
 
@@ -121,11 +111,11 @@ pub struct TemplateSpan {
 pub fn template_tokens(src: &str, options: &Options) -> Vec<TemplateSpan> {
     if !options.templates.iter().any(|d| src.contains(&d.open)) { return Vec::new(); }
     let parsed = parse_source(src, options, TraceLevel::Full, SpanMode::None);
-    let map = LineMap::new(src);
+    let map = &parsed.source;
     let mut out = Vec::new();
-    visit_inlines(src, options, &parsed, &map, |InlineNode { range, depth, data, .. }, parent| {
+    visit_inlines(src, options, &parsed, |InlineNode { range, depth, data, .. }, parent| {
         let InlineData::Template(token) = data else { return };
-        let line = map.starts.partition_point(|&start| start <= range.start);
+        let line = map.line_at(range.start) + 1;
         let left = map.starts[line - 1];
         let right = map.starts[map.starts.partition_point(|&start| start < range.end)];
         let extent = if src[left..range.start].trim().is_empty() && src[range.end..right].trim().is_empty() { left..right } else { range.clone() };
@@ -142,9 +132,9 @@ impl TemplateSpan {
     fn into_inline(self) -> InlineNode { InlineNode { range: self.range, content: None, depth: 0, data: InlineData::Template(self.token) } }
 }
 
-fn visit_inlines(src: &str, options: &Options, parsed: &Parsed, map: &LineMap<'_>, mut emit: impl FnMut(InlineNode, usize)) {
+fn visit_inlines(src: &str, options: &Options, parsed: &Parsed<'_>, mut emit: impl FnMut(InlineNode, usize)) {
     let ctx = InlineContext::new(options, &parsed.link_defs, &parsed.footnote_defs);
-    for (unit, html) in map.units(&parsed.trace) {
+    for (unit, html) in parsed.source.units(&parsed.trace) {
         if html && options.templates.is_empty() { continue; }
         let (text, umap) = UnitMap::new(src, &unit);
         if html {

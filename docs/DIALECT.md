@@ -635,7 +635,7 @@ A configured opener takes precedence over other inline syntax in Markdown prose.
 
 In a raw HTML block, fields can occur in the text between tags, even inside a `pre` or `code` element. Comments and the insides of recognized tags stay literal. In `<div title="a > {{x}}">{{y}}</div>`, only `y` is a field. Unsupported tags are ordinary text. Template languages cannot change their delimiters within the source.
 
-HTML uses the `operation` encoder callback. GFM, Typst/PDF and DOCX use `tmpl(node)`. The fields are `syntax`, `action`, `name`, `args`, `content` and `form`. Each argument holds blocks. `content` selects one argument by index. GFM calls the renderer once per operation. Without a renderer, it shows the operation's MDHTML `template` element as code. It does not reconstruct the source delimiters. Ambiguous marked and unmarked template content remains opaque HTML.
+HTML uses the `operation` encoder callback. GFM, Typst/PDF and DOCX use `tmpl(node)`. The fields are `syntax`, `action`, `name`, `args`, `content` and `form`. Each argument holds blocks, and Python projections also include its plain `text`. `content` selects one argument by index. GFM calls the renderer once per operation. Without a renderer, it shows the operation's MDHTML `template` element as code. It does not reconstruct the source delimiters. Ambiguous marked and unmarked template content remains opaque HTML.
 
 ### Filling sections
 
@@ -658,6 +658,12 @@ A variable replaces the token itself. For example, `> {{name}}` retains the quot
 
 Missing or null fields leave their markers in place for later filling. Known fields inside an unresolved section can still expand. The filler interprets tokens inside a substituted value in the current scope. A section cannot start in one value and end in another.
 
+### Previewing filled fields
+
+Python's `preview_md` and JavaScript's `previewMd` parse the same Markdown that `fill_md` and `fillMd` produce. The MDHTML preview labels nearby text with `span[data-field]`. A label marks the start of a value, not its extent. It can move or be absent when a field supplies syntax, such as the number in `{{n}}. Payment`.
+
+In the [grants example](#filling-sections), `#grants` labels the start of the list once. Each item can have its own `client.name` and `amount` labels. For an empty list, `^grants` labels “No grants.” Omitted sections have no label. If `grants` is missing, the unresolved markers remain `template` elements like any other unfilled token.
+
 ### MediaWiki instructions
 
 The wikitext importer uses the same carrier for semantic MediaWiki calls. The operation vocabulary is `mediawiki:parameter`, `mediawiki:transclude`, `mediawiki:function`, `mediawiki:magic`, and `mediawiki:invoke`. `data-name` holds the parameter, template, function, magic-word, or module name. Arguments remain in source order as inert child elements; a named argument also has `data-name`:
@@ -672,6 +678,18 @@ The wikitext importer uses the same carrier for semantic MediaWiki calls. The op
 Argument content is recursively parsed, so nested links and calls retain MDHTML meaning. No expansion occurs. A call whose result supplies partial wikitext syntax cannot be represented as an instruction in place; the importer preserves the whole affected construct as raw `wikitext` data instead. File and image links become image nodes carrying their original MediaWiki source for downstream URL and media policy.
 
 `wiki2mdhtml` parses headings, paragraphs, emphasis, lists, links, math, references, simple rectangular tables and common literal HTML into `Document` nodes. Comments, category links, behavior switches and media remain identifiable for downstream cleanup. If a complete table cannot become a structured table, the importer keeps its text and parses links and templates inside it. Extension blocks and unsupported block HTML remain raw `wikitext`. Rust's `wiki2gfm` writes the resulting document as GitHub Markdown.
+
+### Generic directives
+
+Inline text directives (`:name{attrs}` and `:name[label]{attrs}`) produce semantic operations using the same `<template data-op>` carrier with `data-op="directive:text"`. A directive name starts with an ASCII letter followed by ASCII letters, digits, `-`, or `_`. A colon immediately preceded by another colon is ignored, so `::name{...}` and `:::` fenced divs stay unchanged.
+
+Directives require a trailing attribute block (`{}` or a valid `#id`, `.class`, or `key=value` list) so prose colons such as `:hover` or `:8080` stay literal text. An optional `[label]` is parsed as inline Markdown and stored at `args[0]` with `data-content` (`content = 0`). `#id`, space-joined `.class`, and `key=value` pairs become named `data-arg` children:
+
+```html
+<template data-op="directive:text" data-name="codex-file-citation"><div data-arg data-name="path">/tmp/report.xlsx</div><div data-arg data-name="sheet">Sheet1</div></template>
+```
+
+Render directives in HTML with `callbacks={'operation': ...}` and in GitHub Markdown, Typst, or Word with `tmpl(node)`. Unhandled directives remain inert template elements in HTML. `inlines` and `rewrite` report directives as `directive` with `name`, and `wrap_md` keeps directives unbroken across lines.
 
 ## HTML template elements
 

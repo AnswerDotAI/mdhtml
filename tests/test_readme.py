@@ -24,3 +24,7 @@ def test_notebook_readme(tmp_path):
     assert all(value not in text for value in ('secret_setup', 'other_secret', 'skip_exec', '#|', 'data:image', 'attachment:'))
     png, = set(images.iterdir()) - {images/'stale.png'}
     assert (images/'stale.png').read_bytes() == b'old' and f'README_files/{png.name}' in text and png.read_bytes() == b64decode(PNG_B64)
+    keep_nb = mk_dlg(tmp_path, [Message('---\nnot frontmatter', msg_type=sraw), Message('# Body', msg_type=snote)])
+    keep_out = tmp_path/'KEEP.md'
+    run_cli(['mdhtml-readme', keep_nb, '--out', str(keep_out)])
+    assert 'not frontmatter' in keep_out.read_text()

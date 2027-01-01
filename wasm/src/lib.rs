@@ -2,7 +2,7 @@
 
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
-use mdhtml::fill::{FillValue, fill_md};
+use mdhtml::fill::{FillValue, fill_md, preview_md};
 use mdhtml::{Options, TemplateDelimiter, check_templates, parse, render};
 use std::ptr::slice_from_raw_parts_mut;
 
@@ -40,7 +40,7 @@ impl FillValue for Value {
 impl Value {
     fn text(self, field: &str) -> Result<String, String> {
         let buffer = unsafe { string(self, field.as_ptr(), field.len()) };
-        if buffer == 0 { return Err(String::new()); } // JavaScript rethrows the callback exception.
+        if buffer == 0 { return Err(String::new()); } // JavaScript rethrows the formatter's exception.
         Ok(unsafe { take((buffer >> 32) as *mut u8, buffer as usize) })
     }
     fn option(self, key: &str, default: &str) -> Result<String, String> { self.get(key)?.map_or_else(|| Ok(default.into()), |v| v.text("")) }
@@ -63,7 +63,8 @@ fn process(src: &str, args: Value) -> Result<String, String> {
     check_templates(&templates)?;
     let options = Options { math: args.option("math", "brackets")?.parse()?, templates, ..Options::default() };
     if let Some(data) = args.get("data")? {
-        let filled = fill_md(src, data, &options, |name, value| value.text(name))?;
+        let fill = if args.get("preview")?.is_some() { preview_md } else { fill_md };
+        let filled = fill(src, data, &options, |name: &str, value: &Value| value.text(name))?;
         for warning in filled.warnings { send(&warning); }
         return Ok(filled.text);
     }
@@ -77,11 +78,6 @@ fn process(src: &str, args: Value) -> Result<String, String> {
 pub extern "C" fn alloc(len: usize) -> *mut u8 { Box::into_raw(vec![0u8; len].into_boxed_slice()).cast() }
 
 unsafe fn take(ptr: *mut u8, len: usize) -> String { unsafe { String::from_utf8_unchecked(Box::from_raw(slice_from_raw_parts_mut(ptr, len)).into_vec()) } }
-
-/// # Safety
-/// Takes ownership of a UTF-8 buffer from `alloc`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn can_mark_inline(ptr: *mut u8, len: usize) -> bool { mdhtml::fill::can_mark_inline(&unsafe { take(ptr, len) }) }
 
 /// Emit warnings followed by the result or error message. Returns true on error.
 ///

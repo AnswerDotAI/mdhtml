@@ -41,8 +41,9 @@ def mustache_text(
 
 
 def mustache_code(
-    node: dict, # Semantic operation dict (`action`, `name`)
-) -> str:       # Markdown inline code span wrapping `mustache_text(node)`
+    node: dict, # Semantic operation dict (`syntax`, `action`, `name`)
+) -> str | None:# Markdown inline code span wrapping `mustache_text(node)`, or `None` for non-Mustache operations
     "Render a semantic Mustache operation as a literal Markdown code span."
+    if node['syntax'] != 'mustache': return None
     return code_span(mustache_text(node))
 

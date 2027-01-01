@@ -5,7 +5,7 @@ use std::ops::Range;
 use crate::{Options, TemplateSpan, TokenKind, template_tokens};
 
 /// Can a preview wrap this single-line Markdown value in an inline element?
-pub fn can_mark_inline(text: &str) -> bool { !text.contains(['\r', '\n']) && crate::block::one_paragraph(text, &Options::default()) }
+pub fn can_mark_inline(text: &str) -> bool { !text.contains(['\n', '\r']) && crate::block::one_paragraph(text, &Options::default()) }
 
 /// Access to the host's values. Lookup and formatting need not convert the whole input to a common data format.
 pub trait FillValue: Clone {
@@ -27,12 +27,29 @@ pub struct Filled {
     pub used: HashSet<String>,
 }
 
-/// Expand the delimiters in options.templates. Unresolved markers stay in the source. Render each substituted value with filled(name, value).
+/// Expand the delimiters in options.templates. Unresolved markers stay in the source. Format each substituted value with filled(name, value).
 pub fn fill_md<V: FillValue>(src: &str, data: V, options: &Options, filled: impl FnMut(&str, &V) -> Result<String, V::Error>) -> Result<Filled, V::Error> {
-    let mut fill = Fill { options, frames: vec![data], filled, result: Filled::default(), missing: Vec::new() };
+    expand(src, data, options, filled, None)
+}
+
+/// Render the filled Markdown to MDHTML, labelling the first available text of each field or included section with a data-field span.
+pub fn preview_md<V: FillValue>(src: &str, data: V, options: &Options, filled: impl FnMut(&str, &V) -> Result<String, V::Error>) -> Result<Filled, V::Error> {
+    let mut fields = Vec::new();
+    let mut result = expand(src, data, options, filled, Some(&mut fields))?;
+    let doc = crate::block::parse_document(&result.text, options, None, fields);
+    result.warnings.extend(doc.diagnostics.iter().map(ToString::to_string));
+    result.text = crate::render(&doc);
+    Ok(result)
+}
+
+fn expand<V: FillValue>(
+    src: &str, data: V, options: &Options, filled: impl FnMut(&str, &V) -> Result<String, V::Error>, fields: Option<&mut Vec<Field>>
+) -> Result<Filled, V::Error> {
+    let mut fill = Fill { options, frames: vec![data], filled, result: Filled::default(), missing: Vec::new(), fields };
     fill.render(src, "", 0)?;
-    if !fill.missing.is_empty() { fill.result.warnings.push(format!("fields not in values: {}", fill.missing.join(", "))); }
-    Ok(fill.result)
+    let Fill { mut result, missing, .. } = fill;
+    if !missing.is_empty() { result.warnings.push(format!("fields not in values: {}", missing.join(", "))); }
+    Ok(result)
 }
 
 fn note(notes: &mut Vec<String>, warning: String) { if !notes.contains(&warning) { notes.push(warning); } }
@@ -67,7 +84,9 @@ impl<'a> Source<'a> {
     }
 }
 
-struct Fill<'a, V, F> { options: &'a Options, frames: Vec<V>, filled: F, result: Filled, missing: Vec<String> }
+pub(crate) struct Field { pub at: usize, pub name: String }
+
+struct Fill<'a, V, F> { options: &'a Options, frames: Vec<V>, filled: F, result: Filled, missing: Vec<String>, fields: Option<&'a mut Vec<Field>> }
 
 impl<V: FillValue, F: FnMut(&str, &V) -> Result<String, V::Error>> Fill<'_, V, F> {
     fn resolve(&mut self, path: &str) -> Result<Option<V>, V::Error> {
@@ -91,6 +110,19 @@ impl<V: FillValue, F: FnMut(&str, &V) -> Result<String, V::Error>> Fill<'_, V, F
         if source.tokens.is_empty() { self.result.text.push_str(src); return Ok(()); }
         if depth >= 10 { return Err(V::error(format!("substitution depth cap hit at field '{name}': possible loop in values"))); }
         self.section(&source, 0..source.tokens.len(), 0, depth)
+    }
+
+    /// Keep one output position per variable or nonempty section. Nested names at the same position stay in outer-to-inner order.
+    fn named(&mut self, t: &TemplateSpan, write: impl FnOnce(&mut Self) -> Result<(), V::Error>) -> Result<(), V::Error> {
+        let Some(fields) = &self.fields else { return write(self); };
+        let (slot, start) = (fields.len(), self.result.text.len());
+        write(self)?;
+        let visible = self.result.text[start..].trim_start();
+        if (t.token.kind == TokenKind::Var || !visible.is_empty()) && let Some(fields) = &mut self.fields {
+            let prefix = match t.token.kind { TokenKind::Open => "#", TokenKind::OpenInverted => "^", _ => "" };
+            fields.insert(slot, Field { at: self.result.text.len() - visible.len(), name: format!("{prefix}{}", t.token.name) });
+        }
+        Ok(())
     }
 
     fn section(&mut self, source: &Source<'_>, range: Range<usize>, nesting: usize, depth: usize) -> Result<(), V::Error> {
@@ -119,23 +151,24 @@ impl<V: FillValue, F: FnMut(&str, &V) -> Result<String, V::Error>> Fill<'_, V, F
             let Some(stop) = stop else {
                 self.result.text.push_str(&src[pos..t.range.start]);
                 let text = (self.filled)(name, &value)?;
-                self.render(&text, name, depth + 1)?;
+                self.named(t, |fill| fill.render(&text, name, depth + 1))?;
                 pos = t.range.end;
                 continue;
             };
             self.result.text.push_str(&src[pos..t.extent.start]);
             pos = tokens[stop].extent.end;
-            let truthy = value.is_truthy()?;
-            if t.token.kind == TokenKind::OpenInverted { if !truthy { self.section(source, i..stop, nesting + 1, depth)?; } }
-            else if truthy {
-                let mut expand = |item| -> Result<(), V::Error> {
-                    self.frames.push(item);
-                    self.section(source, i..stop, nesting + 1, depth)?;
-                    self.frames.pop();
+            let (truthy, inverted) = (value.is_truthy()?, t.token.kind == TokenKind::OpenInverted);
+            self.named(t, |fill| {
+                if truthy == inverted { return Ok(()); }
+                if inverted { return fill.section(source, i..stop, nesting + 1, depth); }
+                let mut expand = |item| {
+                    fill.frames.push(item);
+                    fill.section(source, i..stop, nesting + 1, depth)?;
+                    fill.frames.pop();
                     Ok(())
                 };
-                if let Some(items) = value.items() { for item in items { expand(item)?; } } else { expand(value.clone())?; }
-            }
+                if let Some(mut items) = value.items() { items.try_for_each(expand) } else { expand(value.clone()) }
+            })?;
             i = stop + 1;
         }
         self.result.text.push_str(&src[pos..end]);

@@ -2,7 +2,8 @@
 """
 # - order: 9
 # - title: Browser viewer CLI (viewmd)
-import json
+import json, os
+from html import escape
 from pathlib import Path
 from typing import Annotated
 
@@ -45,6 +46,44 @@ def _head_section(path):
     return t
 
 
+def _cite_text(args, label, path):
+    text = label or (Path(path).name if path else "file")
+    if start := args.get("line_range_start") or args.get("line"):
+        end = args.get("line_range_end", "")
+        text += f":{start}-{end}" if end and end != start else f":{start}"
+    elif lines := args.get("lines"): text += f":{lines}"
+    sheet, rng, pg = args.get("sheet", ""), args.get("range", ""), args.get("page", "")
+    loc = [x for x in (f"{sheet}!{rng}" if sheet and rng else sheet or rng, f"p. {pg}" if pg else "") if x]
+    return f"{text} ({', '.join(loc)})" if loc else text
+
+
+def _codex_directive(node, base):
+    if node["syntax"] != "directive" or node["name"] not in ("codex-file-citation", "codex-followup"): return None
+    args = {a["name"]: a["text"] for a in node["args"] if a["name"]}
+    label = node["args"][node["content"]]["text"] if node["content"] is not None else ""
+    in_link = node.get("in_link", False)
+    if node["name"] == "codex-file-citation":
+        path = args.get("path", "").strip()
+        text = _cite_text(args, label, path)
+        resolved = Path(os.path.abspath(base / Path(path).expanduser())) if path else None
+        meta = ", ".join(args[k] for k in ("artifact_kind", "purpose") if args.get(k))
+        tip = f"{resolved} ({meta})" if resolved and meta else str(resolved or meta)
+        tattr = f' title="{escape(tip, quote=True)}"' if tip else ""
+        if resolved and not in_link:
+            href, copy = escape(resolved.as_uri(), quote=True), escape(str(resolved), quote=True)
+            btn = f'<button class="vm-cite-copy" type="button" data-copy="{copy}" title="Copy path" aria-label="Copy path">&#x29c9;</button>'
+            out = f'<span class="vm-cite"><a href="{href}" target="_blank"{tattr}>{escape(text)}</a>{btn}</span>'
+        else: out = f'<span class="vm-cite"{tattr}>{escape(text)}</span>'
+    else:
+        prompt = args.get("prompt", "")
+        text = label or prompt or "Follow up"
+        if prompt and not in_link:
+            p = escape(prompt, quote=True)
+            out = f'<button class="vm-followup" type="button" data-copy="{p}" title="{p}">{escape(text)}</button>'
+        else: out = f'<span class="vm-followup">{escape(text)}</span>'
+    return f"<p>{out}</p>\n" if node["form"] == "block" else out
+
+
 @call_parse(pos=['file'])
 @delegates(parse_args)
 def main(
@@ -70,9 +109,10 @@ def main(
     else:
         text = read_src(file)
         if fill: text = instantiate(text, strict=False, math=math)
+    base = Path(os.path.abspath(file)).parent if file and file != "-" else Path.cwd()
     doc = parse_md(text, implicit_figures=implicit_figures, frontmatter=frontmatter, templates=MUSTACHE, **kwargs).map_text(dashes)
     title,html = _render(file, doc, hl, inline=True, warnings=getattr(text, 'warnings', ()), code_wrap=code_wrap,
-        callbacks={'operation': mustache_pill},
+        callbacks={'operation': lambda n, h: mustache_pill(n, h) or _codex_directive(n, base)},
         auto_ids=auto_ids, refs=refs, number_headings=number_headings, toc=True, cite_style=cite_style)
     res = page(html + _assets(hl), hl=hl, title=title, preview=refs != RefsMode.resolve,
         head=[f'<link rel="stylesheet" href="{ANSWERUI_CSS}">', *(_head_section(f) for f in head or ())])
