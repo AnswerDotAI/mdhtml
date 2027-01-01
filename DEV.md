@@ -44,7 +44,7 @@ The repository is a Cargo workspace with one published crate and one binding cra
 
 `py/` is `mdhtml-py`, the PyO3 glue that `python/mdhtml/` imports as `mdhtml._native`. The build uses `manifest-path` in `pyproject.toml`.
 
-`wasm/mdhtml.js` loads `mdhtml-wasm` without the Rust `dom` feature. Its default export, `init`, supplies the module's host functions. Each synchronous `md2mdhtml` or `fillMd` call keeps the options and data in JavaScript. Rust reads selected properties and list items through those functions. Strings cross as UTF-8 through buffers from `alloc`. The module's `run` entry point sends warnings followed by the result or an error message. The loader throws a `RangeError` for invalid options.
+`wasm/mdhtml.js` loads `mdhtml-wasm` without the Rust `dom` feature. Its default export, `init`, supplies the module's host functions. Each synchronous `md2mdhtml`, `fillMd` or `previewMd` call keeps the options and data in JavaScript. Rust reads selected properties and list items through those functions. Strings cross as UTF-8 through buffers from `alloc`. The module's `run` entry point sends warnings followed by the result or an error message. The loader throws a `RangeError` for invalid options.
 
 `renderInto` compares each top-level node's HTML with the previous render for that element. The page can highlight or typeset the inserted nodes without changing that comparison. The browser parses the MDHTML for insertion.
 
@@ -99,7 +99,7 @@ The Python adapter imports fastpylight lazily. It passes inner spans from `highl
 
 ## Render callbacks
 
-`Document.mdhtml(callbacks=...)` and `mdhtml2html(..., callbacks=...)` use the same child-first Rust encoder. The finished HTML hook receives a third argument, `in_link`, which Python exposes in the callback node. Python receives the semantic dictionary and the node's default markup. Returning `None` keeps the default. Replacements pass through verbatim, without HTML parsing or further processing. Operation operands are inert. Image alt is plain text. Figure bodies and captions are independent structured fields.
+`Document.mdhtml(callbacks=...)` and `mdhtml2html(..., callbacks=...)` use the same child-first Rust encoder. The shared hook receives a third argument, `in_link`, which Python exposes in the callback node. Python receives the semantic dictionary and the node's default markup. Returning `None` keeps the default. Replacements pass through verbatim, without HTML parsing or further processing. Operation operands are inert. Image alt is plain text. Figure bodies and captions are independent structured fields.
 
 ## Template tokens
 
@@ -107,7 +107,9 @@ Configured delimiters are recognized by `src/template.rs`. The block parser isol
 
 `template_tokens(src, options)` reads one source trace. Each `TemplateSpan` records the exact UTF-8 byte range to replace, the extent to omit for a section marker, its placement (`inline`, `block` or `row`) and its source group. Compare groups within a single parse. See [Filling sections](docs/DIALECT.md#filling-sections) for the scope rules.
 
-`mdhtml::fill::fill_md` pairs section markers in source order and writes the expanded Markdown. Each binding implements `FillValue` to look up keys and iterate lists without copying the input into a Rust value tree. The formatter receives the original value. The result contains text, warnings and the top-level keys used. Python's `mdhtml.fill` handles strict mode, unused keys, YAML, notebook selection and code execution. JavaScript reports warnings for the supplied fragment. Neither binding renders HTML to locate fields.
+`mdhtml::fill::fill_md` pairs section markers in source order and writes Markdown. Each binding implements `FillValue` to look up keys and iterate lists without copying the input into a Rust value tree. The `filled` formatter receives the original value. The result includes warnings and the top-level keys used. Python's `mdhtml.fill` handles strict mode, unused keys, YAML, notebook selection and code execution.
+
+`mdhtml::fill::preview_md` also records the name and starting byte of each substitution and included section. The parser uses these positions to label nearby text with spans. Only the MDHTML output contains the annotations. Neither binding needs a DOM to locate fields.
 
 ## Source rewriting
 
@@ -115,7 +117,7 @@ The block parser records the source ranges of the text it keeps. A paragraph can
 
 `rewrite` visits the block and inline nodes from `source_nodes` in source order. Each node has a UTF-8 byte range. PyO3 uses the same metadata as `blocks` and `inlines`. Block ranges include container prefixes and the terminating newline. The parser records each standalone template token once. For rewriting, an `auto` token covers its exact spelling and a `block` token covers its whole line, including when the marker appears between table rows. Replacing a parent skips its descendants. `rewrite` inserts replacements without reindenting or serializing them.
 
-`parse_source` normalizes CR/LF and blanks recognized frontmatter lines once for rendering and every trace consumer. Original physical line positions remain intact; highlighting uses the recognized metadata extent without recognizing or masking it again. Trace-only parses do not finalize an unused semantic AST or parse prose for it.
+The block parser and its trace consumers share one `Source` per input. It records each physical line and its starting byte offset. Parsing starts after any frontmatter, preserving the original line numbers. Highlighting reuses the frontmatter slice. Trace-only parses skip semantic document construction.
 
 `wrap_md(src, width, options)` uses the same options for block and inline parsing. It reflows each paragraph within its source range, using the container's continuation prefix. It splits words at whitespace outside inline atoms and keeps paragraphs containing multiline atoms unchanged.
 

@@ -1,8 +1,10 @@
 import os
+from pathlib import Path
 
 import pytest
 
-from mdhtml import TemplateDelimiter, blocks, fill_md, mdhtml2dom, md2dom, md2gfm, mdhtml2html, mdhtml2gfm, md2mdhtml, ops, wiki2mdhtml
+from mdhtml import (TemplateDelimiter, blocks, fill_md, import_mdhtml, inlines, mdhtml2dom, md2dom, md2gfm,
+    mdhtml2html, mdhtml2gfm, md2mdhtml, ops, parse_md, wiki2mdhtml, wrap_md)
 from helpers import assert_html, mk_dlg, run_cli
 
 
@@ -238,7 +240,7 @@ def test_template_delimiters_lower_to_semantic_inert_dom():
     template = doc.children[0].children[1]
     assert template.name == "template"
     assert template.attrs['data-name'] == "<b>& name"
-    assert seen == [(dict(type="operation", attrs={}, syntax="mustache", action="value", name="<b>& name", args=[], content=None, form="inline"),
+    assert seen == [(dict(type="operation", attrs={}, syntax="mustache", action="value", name="<b>& name", args=[], content=None, form="inline", in_link=False),
         '<template data-op="mustache:value" data-name="&lt;b&gt;&amp; name"></template>')]
 
 
@@ -263,7 +265,7 @@ def test_template_delimiter_forms_and_block_spans():
     assert_html(md2mdhtml("Before {{ title }} after", templates=block), "<p>Before {{ title }} after</p>")
     assert_html(md2mdhtml("{{ title }}", templates=block, callbacks={"operation": lambda node, default: seen.append(node)}),
         '<template data-op="mustache:value" data-name="title"></template>')
-    assert seen == [dict(type="operation", attrs={}, syntax="mustache", action="value", name="title", args=[], content=None, form="block")]
+    assert seen == [dict(type="operation", attrs={}, syntax="mustache", action="value", name="title", args=[], content=None, form="block", in_link=False)]
     assert blocks("{{ title }}", templates=auto) == [dict(type="template_token", start=0, end=1,
         syntax="mustache", form="block", body=" title ", kind="var", name="title", inverted=False, depth=0)]
 
@@ -303,7 +305,7 @@ def test_templates_in_raw_html_blocks():
     seen = []
     md2mdhtml("<table>\n<tr><td>{{who}}</td></tr>\n</table>\n", templates=delimiters,
         callbacks={"operation": lambda node, default: seen.append(node) or "<b>W</b>"})
-    assert seen == [dict(type="operation", attrs={}, syntax="mustache", action="value", name="who", args=[], content=None, form="inline")]
+    assert seen == [dict(type="operation", attrs={}, syntax="mustache", action="value", name="who", args=[], content=None, form="inline", in_link=False)]
     h2 = md2mdhtml("<table>\n<tr><td>{{who}}</td></tr>\n</table>\n", templates=delimiters,
         callbacks={"operation": lambda node, default: "<b>W</b>"})
     assert "<td><b>W</b></td>" in h2                                          # callback replacement lands in the cell
@@ -884,3 +886,53 @@ def test_view_notebook_frontmatter(tmp_path):
     run_cli(['viewmd', source], env=dict(os.environ, HOME=str(tmp_path), BROWSER='/usr/bin/true'))
     html = (tmp_path/'.cache/md2html/doc.html').read_text()
     assert '<span class="heading-number">(a)</span> B' in html
+
+
+def test_generic_directives():
+    from mdhtml.mustache import MUSTACHE, mustache_code
+    src = (
+        'See :codex-file-citation{path="/tmp/1. Start Here/Weekly Counts.xlsx" purpose="source" '
+        'artifact_kind="workbook" sheet="Sheet1" range="A1:O6"} and :note[See *this*^[oops]]{#n1 .a .b k="v"} and :ping{}.\n\n'
+        '::: box\nkeep div\n:::\n\n'
+        'Literal :hover :8080 ::toc{} std::vec{a=1} \\:esc{a=1} :foo[bar] :foo[bar]{invalid} :foo[link](https://example.com).\n'
+    )
+    doc = parse_md(src)
+    assert import_mdhtml(doc.mdhtml()).blocks == doc.blocks and not doc.footnotes
+    p0 = doc.blocks[0]['children']
+    cite = p0[1]
+    assert (cite['type'], cite['syntax'], cite['action'], cite['name'], cite['content']) == (
+        'operation', 'directive', 'text', 'codex-file-citation', None)
+    assert {a['name']: a['text'] for a in cite['args']} == dict(
+        path='/tmp/1. Start Here/Weekly Counts.xlsx', purpose='source', artifact_kind='workbook', sheet='Sheet1', range='A1:O6')
+    note = p0[3]
+    assert note['content'] == 0 and note['args'][0]['text'] == 'See this' and note['args'][0]['content'][0]['children'][1]['type'] == 'emph'
+    assert [(a['name'], a['text']) for a in note['args'][1:]] == [('id', 'n1'), ('class', 'a b'), ('k', 'v')]
+    assert (p0[5]['name'], p0[5]['args']) == ('ping', [])
+    assert doc.blocks[1]['type'] == 'div' and doc.blocks[1]['attrs'] == {'class': 'box'}
+    lit = doc.blocks[2]['children']
+    assert any(n['type'] == 'link' and n['url'] == 'https://example.com' for n in lit)
+    assert not any(n['type'] == 'operation' for n in lit)
+    assert [n['name'] for n in inlines(src) if n['type'] == 'directive'] == ['codex-file-citation', 'note', 'ping']
+    wrapped = wrap_md('See :codex-file-citation{path="/tmp/1. Start Here/Weekly Counts.xlsx"} now.\n', width=25)
+    assert ':codex-file-citation{path="/tmp/1. Start Here/Weekly Counts.xlsx"}' in wrapped
+    assert mustache_code(cite) is None
+    assert md2gfm('Hi {{who}} :codex-file-citation{path="/tmp/a.xlsx"}!\n', templates=MUSTACHE, tmpl=mustache_code) == 'Hi `{{who}}` !\n'
+
+
+def test_view_codex_directives(tmp_path):
+    md = tmp_path/'notes.md'
+    xlsx = '/tmp/1. Start Here/Weekly Counts.xlsx'
+    md.write_text(
+        f'Check :codex-file-citation{{path="{xlsx}" purpose="source" artifact_kind="workbook" sheet="Sheet1" range="A1:O6"}},\n'
+        ':codex-file-citation[filename.ts]{line_range_start=10 line_range_end=25 path="src/filename.ts"},\n'
+        '[in :codex-file-citation{path="a.py"}](https://example.com),\n'
+        ':codex-followup[Refactor code]{prompt="Refactor -- fast"} and {{who}}.\n'
+    )
+    run_cli(['viewmd', md], env=dict(os.environ, HOME=str(tmp_path), BROWSER='/usr/bin/true'))
+    html = (tmp_path/'.cache/md2html/notes.html').read_text()
+    assert f'href="{Path(xlsx).as_uri()}"' in html and 'Weekly Counts.xlsx (Sheet1!A1:O6)</a>' in html
+    assert f'data-copy="{xlsx}"' in html and f'title="{xlsx} (workbook, source)"' in html
+    assert f'href="{(tmp_path/"src/filename.ts").as_uri()}"' in html and 'filename.ts:10-25</a>' in html
+    assert '<a href="https://example.com">in <span class="vm-cite"' in html
+    assert 'class="vm-followup" type="button" data-copy="Refactor -- fast"' in html and '>Refactor code</button>' in html
+    assert '<span class="tmpl-tok tmpl-var">{{who}}</span>' in html

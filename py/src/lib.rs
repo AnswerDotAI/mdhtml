@@ -13,7 +13,8 @@ use std::collections::{HashMap, HashSet};
 
 use mdhtml::ast::{Attr, Block, Document, Footnote, Inline};
 use mdhtml::{
-    BlockData, BlockSpan, Fence, InlineData, InlineNode, Options, SourceNode, TemplateDelimiter, TemplateToken, plain, render as render_document, resolve,
+    BlockData, BlockSpan, Fence, InlineData, InlineNode, Options, SourceNode, TemplateDelimiter, TemplateToken, plain, plain_blocks, render as render_document,
+    resolve,
 };
 
 /// Set `key: value` pairs on a dict.
@@ -29,9 +30,6 @@ fn nodes<'py, T>(items: impl IntoIterator<Item = T>, node: impl FnMut(T) -> PyRe
 #[derive(Clone)]
 #[pyclass(frozen, from_py_object)]
 struct TemplateArg(TemplateDelimiter);
-
-/// Frontmatter key/value pairs in source order.
-type Meta = Vec<(String, String)>;
 
 /// Immutable semantic document parsed from `md`, MediaWiki, or MDHTML, shared by all exporters.
 #[pyclass(frozen, name = "Document", module = "mdhtml._native")]
@@ -69,13 +67,13 @@ impl PyDocument {
     /// Return a copy with URLs rewritten by `rewrite(url, is_image)` (return `None` to keep a URL unchanged).
     fn map_urls(&self, rewrite: &Bound<'_, PyAny>) -> PyResult<Self> {
         let mut doc = self.doc.clone();
-        doc.map_urls(&mut |url, image| rewrite.call1((url, image))?.extract::<Option<String>>())?;
+        doc.try_map_urls(|url, image| rewrite.call1((url, image))?.extract::<Option<String>>())?;
         Ok(Self { doc })
     }
     /// Return a copy with plain text replaced by `rewrite(text)` before numbering, heading ids and navigation. Return `None` to keep a text run.
     fn map_text(&self, rewrite: &Bound<'_, PyAny>) -> PyResult<Self> {
         let mut doc = self.doc.clone();
-        doc.map_text(&mut |text| rewrite.call1((text,))?.extract::<Option<String>>())?;
+        doc.try_map_text(|text| rewrite.call1((text,))?.extract::<Option<String>>())?;
         Ok(Self { doc })
     }
     /// Build a `ReferenceIndex` for this document without mutating or baking it.
@@ -113,13 +111,13 @@ impl PyDocument {
     fn mdhtml(&self, py: Python<'_>, callbacks: Option<&Bound<'_, PyDict>>) -> PyResult<String> {
         let Some(callbacks) = callbacks else { return Ok(render_document(&self.doc)); };
         let error = RefCell::new(None);
-        let hook = |node: EncodeNode<'_>, default: &str| {
-            py_callback(py, callbacks, node, default, None).map_err(|e| {
+        let hook = |node: EncodeNode<'_>, default: &str, in_link: bool| {
+            py_callback(py, callbacks, node, default, in_link).map_err(|e| {
                 *error.borrow_mut() = Some(e);
                 "Python callback raised".into()
             })
         };
-        let result = mdhtml::render::encode_document_with(&self.doc, &hook, true);
+        let result = mdhtml::render::encode_document_with(&self.doc, &hook);
         if let Some(error) = error.into_inner() { return Err(error); }
         result.map_err(vr)
     }
@@ -188,7 +186,7 @@ impl PyReferenceIndex {
 
 /// The flat `meta` pairs of a leading frontmatter block, by the dialect's rule, without parsing the document: `[]` when it opens with none.
 #[pyfunction]
-fn frontmatter_meta(src: &str) -> Meta { frontmatter::meta(src) }
+fn frontmatter_meta(src: &str) -> Vec<(&str, &str)> { frontmatter::meta(src) }
 
 /// Split leading YAML frontmatter from `src`, returning `(payload, body)` with normalized `\n` line endings.
 #[pyfunction]
@@ -354,12 +352,12 @@ impl mdhtml::fill::FillValue for Value<'_> {
 
 #[pyfunction]
 fn fill_md(
-    markdown: &str, data: Bound<'_, PyDict>, math: &str, templates: Option<&Bound<'_, PyAny>>, filled: Option<&Bound<'_, PyAny>>
+    markdown: &str, data: Bound<'_, PyDict>, math: &str, templates: Option<&Bound<'_, PyAny>>, filled: Option<&Bound<'_, PyAny>>, preview: bool
 ) -> PyResult<(String, Vec<String>, HashSet<String>)> {
     let options = source_options(math, templates)?;
-    let result = mdhtml::fill::fill_md(markdown, Value(data.into_any()), &options, |name, value| match filled {
-        Some(f) => f.call1((name, &value.0))?.extract(), None => value.0.str()?.extract()
-    })?;
+    let filled = |name: &str, value: &Value<'_>| match filled { Some(f) => f.call1((name, &value.0))?.extract(), None => value.0.str()?.extract() };
+    let fill = if preview { mdhtml::fill::preview_md } else { mdhtml::fill::fill_md };
+    let result = fill(markdown, Value(data.into_any()), &options, filled)?;
     Ok((result.text, result.warnings, result.used))
 }
 
@@ -400,11 +398,7 @@ fn source_nodes<'py>(
     let options = source_options(math, templates)?;
     if kinds.as_ref().is_some_and(HashSet::is_empty) { return Ok(Vec::new()); }
     let spans = guard(py, "parsing markdown source nodes", || mdhtml::source_nodes(markdown, &options))?;
-    let kept: Vec<_> = spans.iter().filter(|n| {
-        kinds.as_ref().is_none_or(|ks| {
-            ks.contains(match n { SourceNode::Block { span, .. } => span.data.kind(), SourceNode::Inline(n) => n.data.kind() })
-        })
-    }).collect();
+    let kept: Vec<_> = spans.iter().filter(|n| kinds.as_ref().is_none_or(|ks| ks.contains(n.kind()))).collect();
     let offsets = CharOffsets::for_spans(markdown, &kept);
     nodes(kept, |node| match node {
         SourceNode::Block { span, range } => block_span_node(py, span, offsets.at(range.start), offsets.at(range.end)),
@@ -429,6 +423,7 @@ fn inline_span_node<'py>(py: Python<'py>, node: &InlineNode, markdown: &str, off
             set!(d, form: "inline", source: &markdown[node.range.clone()]);
             template_fields(&d, token)?;
         }
+        InlineData::Directive { name } => { set!(d, name: name); }
         InlineData::FootnoteRef { label } => { set!(d, label: label); }
         InlineData::Autolink { url } => { set!(d, url: url); }
         _ => {}
@@ -684,7 +679,8 @@ impl<'py> NodeExport<'_, 'py> {
         Ok(d)
     }
     fn operation(&self, op: &Operation, form: &str, columns: Option<usize>) -> PyResult<Bound<'py, PyDict>> {
-        let args = nodes(&op.args, |arg| Ok(dict!(self.py, name: &arg.name, content: Self::raw(self.py).blocks(&arg.content)?)))?;
+        let args =
+            nodes(&op.args, |arg| Ok(dict!(self.py, name: &arg.name, content: Self::raw(self.py).blocks(&arg.content)?, text: plain_blocks(&arg.content))))?;
         let d = dict!(self.py, type: "operation", form: form, attrs: PyDict::new(self.py), syntax: &op.syntax, action: &op.action, name: &op.name, content: op.content, args: args);
         if let Some(columns) = columns { set!(d, columns: columns); }
         Ok(d)
@@ -695,7 +691,7 @@ fn reference_node<'py>(py: Python<'py>, item: &Reference) -> PyResult<Bound<'py,
     Ok(dict!(py, target: &item.target, tokens: &item.tokens, prefix: &item.prefix, suffix: &item.suffix))
 }
 
-fn py_callback(py: Python<'_>, callbacks: &Bound<'_, PyDict>, node: EncodeNode<'_>, default: &str, in_link: Option<bool>) -> PyResult<Option<String>> {
+fn py_callback(py: Python<'_>, callbacks: &Bound<'_, PyDict>, node: EncodeNode<'_>, default: &str, in_link: bool) -> PyResult<Option<String>> {
     let kind = match &node { EncodeNode::Block(b) => block_kind(b), EncodeNode::Inline(i) => inline_kind(i), EncodeNode::Operation(..) => "operation" };
     let Some(cb) = callbacks.get_item(kind)? else { return Ok(None); };
     let exp = NodeExport::raw(py);
@@ -703,7 +699,7 @@ fn py_callback(py: Python<'_>, callbacks: &Bound<'_, PyDict>, node: EncodeNode<'
         EncodeNode::Block(block) => exp.block(block)?, EncodeNode::Inline(inline) => exp.inline(inline)?,
         EncodeNode::Operation(op, form, columns) => exp.operation(op, form, columns)?
     };
-    if let Some(in_link) = in_link { set!(dict, in_link: in_link); }
+    set!(dict, in_link: in_link);
     cb.call1((dict, default))?.extract()
 }
 
@@ -761,8 +757,7 @@ fn export_html(
             Ok(result.map(|(tokens, data)| if tokens { Highlighted::Tokens(data) } else { Highlighted::Html(data) }))
         }
     });
-    let encode =
-        callbacks.map(|cbs| move |node: EncodeNode<'_>, default: &str, in_link: bool| py_callback(py, cbs, node, default, Some(in_link)).map_err(stash));
+    let encode = callbacks.map(|cbs| move |node: EncodeNode<'_>, default: &str, in_link: bool| py_callback(py, cbs, node, default, in_link).map_err(stash));
     let opts = HtmlExportOptions { hl_lang: hl_lang.as_ref().map(|f| f as _), code_wrap: code_wrap.as_ref().map(|f| f as _),
         hl_fn: hl_fn.as_ref().map(|f| f as _), encode_hook: encode.as_ref().map(|f| f as _), ..options() };
     let result = export_document(&document.doc, &opts);

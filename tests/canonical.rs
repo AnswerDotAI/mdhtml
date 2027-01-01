@@ -1,3 +1,4 @@
+use mdhtml::ast::{Attr, Block, Document, Footnote, Inline};
 #[cfg(feature = "dom")] use mdhtml::export_html::export_html;
 use mdhtml::export_html::{HlMode, HtmlExportOptions, export_document};
 #[cfg(feature = "dom")] use mdhtml::import::from_mdhtml;
@@ -41,6 +42,8 @@ fn panel_titles_and_nested_panels() {
     assert!(html.contains("<header>Outer</header>"));
     assert!(html.contains("<header>Inner</header>"));
     assert!(!html.contains("<h2") && !html.contains("<h3"));
+    let spans = mdhtml::block_spans("::: callout-note\n[^a]: Note\n\n## Title\n:::\n", &Options { nested_spans: true, ..Default::default() });
+    assert!(spans.iter().any(|s| matches!(&s.data, BlockData::PanelTitle { text, .. } if text == "Title")));
 }
 
 #[test]
@@ -79,6 +82,14 @@ fn html_export_highlights_markdown_without_a_python_highlighter() {
     let (html, warnings) = export_document(&doc, &HtmlExportOptions { hl: Some(HlMode::Spans), ..Default::default() }).unwrap();
     assert!(html.contains("<code class=\"language-python\">x = 1\n</code>") && html.contains("hl-markup-heading"));
     assert_eq!(warnings.len(), 1);
+    let hl = mdhtml::highlight_md("---\n# note: foo\n  sub: bar\ntitle: ok\n...\n", "hl-");
+    assert!(
+        !hl.contains("attribute\"># note:") && !hl.contains("attribute\">  sub:") && hl.contains("attribute\">title:") && hl.contains("special\">...</span>")
+    );
+    let tbl = parse("| A | B |\n|---|---|\n| 1 | 2 |\n{: width=\"inf\" style=\"\" colwidths=\"1fr 1fr\"}\n\n```md\n# H\n```\n", &Options::default());
+    let (html, _) = export_document(&tbl, &HtmlExportOptions { hl: Some(HlMode::Spans), hl_lang: Some(&|_, _| Ok(None)), ..Default::default() }).unwrap();
+    assert!(html.contains("width=\"inf\"") && !html.contains("infpx") && html.contains("style=\"table-layout:fixed;width:100%\""), "{html}");
+    assert!(!html.contains("language-md") && !html.contains("hl-markup-heading"), "{html}");
 }
 
 #[test]
@@ -93,9 +104,10 @@ fn diagnostics_are_structured_in_rust() {
     assert_eq!(table.diagnostics.len(), 1);
     assert_eq!(table.diagnostics[0].line, Some(4));
 
-    let notes = parse("See[^n]\n\n[^n]: First\n\n    [^n]: Second\n\n[^n]: Third ^[ghost]", &Options::default());
-    assert!(render(&notes).contains("First") && notes.footnotes.len() == 1);
-    assert!(notes.diagnostics.iter().any(|d| d.code == "duplicate-footnote"));
+    let notes =
+        parse("See[^n] [x]\n\n[^n]: First\n\n    [^n]: Second\n\n[^n]: Third ^[ghost]\n\n    [x]: /evil\n\n    <div>x</div><!-- open\n", &Options::default());
+    assert!(render(&notes).contains("First") && render(&notes).contains("[x]</p>") && notes.footnotes.len() == 1);
+    assert!(notes.diagnostics.iter().any(|d| d.code == "duplicate-footnote") && !notes.diagnostics.iter().any(|d| d.code == "unclosed"));
 }
 
 #[test]
@@ -149,6 +161,14 @@ fn borrowed_block_matches_standalone_document() {
             assert_eq!(mdhtml::render_block(block), render(&standalone), "{source}");
         }
     }
+    let fig = Block::Figure { attrs: Default::default(), caption: vec![Inline::Text("Cap".into())], number: None,
+        body: vec![Block::Paragraph { attrs: Attr::with_class("box"), children: vec![Inline::Text("x".into())] }] };
+    assert!(!mdhtml::render_block(&fig).contains("\n\n<figcaption>"));
+    let gap = Document { blocks: vec![Block::Paragraph {
+        attrs: Default::default(),
+        children: vec![Inline::FootnoteRef { label: "missing".into() }, Inline::FootnoteRef { label: "b".into() }],
+    }], footnotes: vec![Footnote { label: "b".into(), blocks: Block::prose(vec![Inline::Text("Ok".into())]) }], ..Default::default() };
+    assert!(render(&gap).contains("<li value=\"2\" id=\"fn-b\">"));
 }
 
 #[test]
@@ -159,7 +179,7 @@ fn selectable_blocks_keep_their_source_and_share_footnotes() {
     let (doc, sources) = mdhtml::parse_spanned(&source, &Options::default());
     assert_eq!(sources, [container, replication]);
 
-    let (parts, endnotes) = mdhtml::render::encode_document_parts_with(&doc, &|_, _| Ok(None), true).unwrap();
+    let (parts, endnotes) = mdhtml::render::encode_document_parts_with(&doc, &|_, _, _| Ok(None)).unwrap();
     assert_eq!(parts.len(), sources.len());
     assert!(parts[0].starts_with("<div title=\"A &amp; B\">\n<p>Café") && parts[0].contains(">1</a>") && parts[0].ends_with("</div>\n"));
     assert!(parts[1].split_once(">2</a>").unwrap().1.contains(">1</a>"));
@@ -184,7 +204,7 @@ summary: |
 "#;
     let source = format!("{header}\n# Body\n");
     let document = parse(&source, &Options::default());
-    assert_eq!(document.meta()[0], ("title".into(), "001".into()));
+    assert_eq!(document.meta()[0], ("title", "001"));
     let (payload, body) = mdhtml::frontmatter::split(&source);
     assert!(payload.contains("- Alice\n") && payload.contains("  Second line.\n"));
     assert_eq!(body, "\n# Body\n");
@@ -355,7 +375,14 @@ fn inline_and_list_edge_cases() {
         (r#"![a](/i "t"){src="/j" alt="b" title="u" width="9"}"#, "<p><img src=\"/i\" alt=\"a\" title=\"t\" width=\"9\" /></p>\n"),
         (r##"[@s, p. 1]{href="#x" data-ref="x" data-suffix="x" .c}"##, "<p><a href=\"#s\" data-ref=\"\" data-suffix=\", p. 1\" class=\"c\"></a></p>\n"),
         (r#"[@a; @b]{data-refs="x" .c}"#, "<p><span data-refs class=\"c\"><a href=\"#a\" data-ref=\"\"></a><a href=\"#b\" data-ref=\"\"></a></span></p>\n"),
+        (r#"<a href="/x">[@sec-a]{.c}</a>"#, "<p><a href=\"/x\"><span class=\"c\">@sec-a</span></a></p>\n"),
+        ("<code><span>x</code>", "<p><code>&lt;span&gt;x</code></p>\n"),
     ] { assert_eq!(mdhtml::md2mdhtml(src, &options), want, "{src}"); }
+    let quoted = mdhtml::block_spans("> [a]: /u\n> Hello\n", &Options { nested_spans: true, ..Default::default() });
+    assert_eq!((quoted[1].data.kind(), quoted[1].start, quoted[1].end), ("paragraph", 1, 2));
+    for src in ["    code\n[a]: /u\n", "Term\n: def\n[a]: /u\n"] {
+        assert!(mdhtml::block_spans(src, &options).iter().any(|s| matches!(s.data, BlockData::LinkRef)), "{src:?}");
+    }
 }
 
 #[test]
@@ -364,12 +391,16 @@ fn table_columns_frontmatter_deflist_and_fence_spans() {
     #[cfg(feature = "dom")]
     {
         let table = from_mdhtml(r#"<table><tr><td colspan="1000000000" rowspan="2">a</td></tr><tr><td>b</td></tr></table>"#);
-        let mdhtml::Block::Table { head, rows, foot, .. } = &table.blocks[0] else { panic!("expected table") };
+        let Block::Table { head, rows, foot, .. } = &table.blocks[0] else { panic!("expected table") };
         assert_eq!(mdhtml::ast::table_columns(head, rows, foot), 1_000_000_001);
+        let mut tdoc = from_mdhtml("<table><tr class=\"unnumbered\"><td><h2>Skip</h2></td></tr></table><h2>Keep</h2>");
+        let bake = mdhtml::resolve::BakeOptions { number_headings: Some(mdhtml::resolve::NumberHeadings::parse("decimal").unwrap()), ..Default::default() };
+        mdhtml::resolve::bake_document(&mut tdoc, &bake).unwrap();
+        assert!(render(&tdoc).contains("<h2>Skip</h2>") && render(&tdoc).contains("<span class=\"heading-number\">1.</span> Keep"));
     }
 
     assert_eq!(mdhtml::frontmatter::split("---\rtitle: CR\r---\rbody"), ("title: CR\r", "body"));
-    assert_eq!(mdhtml::frontmatter::meta("---\rtitle: CR\r---\r"), vec![("title".into(), "CR".into())]);
+    assert_eq!(mdhtml::frontmatter::meta("---\rtitle: CR\r---\r"), vec![("title", "CR")]);
 
     assert_eq!(mdhtml::md2mdhtml("T\n: d1\n{: .a}\n", &options), "<dl class=\"a\">\n<dt>T</dt>\n<dd>d1</dd>\n</dl>\n");
     assert_eq!(mdhtml::md2mdhtml("T\n: d1\n{: .a}\n: d2\n", &options), "<dl class=\"a\">\n<dt>T</dt>\n<dd>d1</dd>\n</dl>\n<p>: d2</p>\n");
@@ -385,9 +416,7 @@ fn table_columns_frontmatter_deflist_and_fence_spans() {
     assert!(matches!(open.data, BlockData::Code { fence: Some(Fence { start: 13, end: None }), .. }));
 
     let cr_src = "a\r*b*\r\n# H\r\n";
-    let slices: Vec<_> = mdhtml::source_nodes(cr_src, &options).into_iter().map(|n| match n {
-        mdhtml::SourceNode::Block { span, range } => (span.data.kind(), &cr_src[range]), mdhtml::SourceNode::Inline(i) => (i.data.kind(), &cr_src[i.range])
-    }).collect();
+    let slices: Vec<_> = mdhtml::source_nodes(cr_src, &options).into_iter().map(|n| (n.kind(), &cr_src[n.range()])).collect();
     assert_eq!(slices, [("paragraph", "a\r*b*\r\n"), ("text", "a"), ("emph", "*b*"), ("text", "b"), ("heading", "# H\r\n"), ("text", "H")]);
 }
 
@@ -415,6 +444,19 @@ fn def_markers_container_blanks_and_gfm_spacing() {
         let doc = parse(src, &Options { implicit_figures: true, ..Options::default() });
         let gfm = export_gfm(&doc, &gfm_opts).unwrap();
         assert!(!gfm.contains("\n\n\n"), "{src:?} -> {gfm:?}");
+    }
+    for src in ["1. a\n\n>\n\n1. b\n", "1. a\n\n```{python}\nx = 1\n```\n\n2. b\n", "::: box\n1. a\n:::\n\n1. b\n"] {
+        assert!(mdhtml::render_gfm(&parse(src, &options)).contains("<!-- -->\n\n"), "{src:?}");
+    }
+    assert_eq!(mdhtml::render_gfm(&parse("*a)*<x-foo>b</x-foo>", &options)), "<em>a)</em>b\n");
+    assert_eq!(mdhtml::render_gfm(&parse("`a`<code>b*c</code>", &options)), "`a`<code>b&#42;c</code>\n");
+    assert!(mdhtml::render_gfm(&parse("> ::: {.callout-my*note*}\n> Body\n> :::\n", &options)).contains(r"**My\*note\***"));
+    #[cfg(feature = "dom")]
+    {
+        let dl_gfm = mdhtml::render_gfm(&from_mdhtml("<ol><li>a</li></ol><dl><dt>T</dt><dd><ol><li>b</li></ol></dd></dl><ol><li>c</li></ol>"));
+        assert_eq!(dl_gfm, "1. a\n\n**T**\n\n1. b\n\n<!-- -->\n\n1. c\n");
+        let fig_gfm = mdhtml::render_gfm(&from_mdhtml("<figure><ol><li>a</li></ol></figure><ol><li>b</li></ol>"));
+        assert_eq!(fig_gfm, "1. a\n\n<!-- -->\n\n1. b\n");
     }
 }
 

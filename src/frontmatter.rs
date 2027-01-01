@@ -9,10 +9,22 @@
 pub fn extent(src: &str) -> Option<usize> { scan_extent(src).map(|e| e.body_start) }
 
 /// Flat `meta` pairs from a leading frontmatter block in source order, or empty when absent.
-pub fn meta(src: &str) -> Vec<(String, String)> { scan_extent(src).map_or_else(Vec::new, |e| parse_meta(&src[e.payload_start..e.payload_end])) }
+pub fn meta(src: &str) -> Vec<(&str, &str)> { parse_meta(split(src).0) }
 
 /// The recognized YAML payload without fences and the remaining document. Without frontmatter, returns an empty payload and the original source.
 pub fn split(src: &str) -> (&str, &str) { scan_extent(src).map_or(("", src), |e| (&src[e.payload_start..e.payload_end], &src[e.body_start..])) }
+
+pub(crate) fn is_fence(line: &str) -> bool { matches!(line.trim_end(), "---" | "...") }
+
+/// Byte offset just past the colon of a top-level flat metadata key on `line`, if any.
+pub(crate) fn key_end(line: &str) -> Option<usize> {
+    if line.starts_with([' ', '\t']) { return None; }
+    let t = line.trim_end();
+    if t.is_empty() || t.starts_with('#') { return None; }
+    let colon = mapping_colon(t)?;
+    let key = t[..colon].trim_end();
+    (!key.is_empty() && well_shaped_key(key)).then_some(colon + 1)
+}
 
 struct Extent { payload_start: usize, payload_end: usize, body_start: usize }
 
@@ -33,36 +45,30 @@ fn scan_extent(src: &str) -> Option<Extent> {
     while let Some((line, next)) = next_line(src, pos) {
         let payload_end = pos;
         pos = next;
-        let t = line.trim_end();
-        if t == "---" || t == "..." { return mapping.then_some(Extent { payload_start, payload_end, body_start: pos }); }
-        let t = t.trim();
+        if is_fence(line) { return mapping.then_some(Extent { payload_start, payload_end, body_start: pos }); }
+        let t = line.trim();
         if t.is_empty() || t.starts_with('#') { continue; }
         if !mapping {
-            mapping_pair(t)?;
+            let colon = mapping_colon(t)?;
+            if t[..colon].trim_end().is_empty() { return None; }
             mapping = true;
         }
     }
     None
 }
 
-fn parse_meta(payload: &str) -> Vec<(String, String)> {
+fn parse_meta(payload: &str) -> Vec<(&str, &str)> {
     let mut meta = Vec::new();
     let mut pos = 0;
     while let Some((line, next)) = next_line(payload, pos) {
         pos = next;
-        if line.starts_with([' ', '\t']) { continue; }
-        let t = line.trim();
-        if t.is_empty() || t.starts_with('#') { continue; }
-        if let Some((k, v)) = mapping_pair(t) && well_shaped_key(k) { meta.push((k.to_string(), unquote(v).to_string())); }
+        if let Some(end) = key_end(line) { meta.push((line[..end - 1].trim_end(), unquote(line[end..].trim()))); }
     }
     meta
 }
 
-fn mapping_pair(line: &str) -> Option<(&str, &str)> {
-    let colon = line.char_indices().find(|&(i, c)| c == ':' && line[i + 1..].chars().next().is_none_or(char::is_whitespace))?.0;
-    let key = line[..colon].trim_end();
-    if key.is_empty() { return None; }
-    Some((key, line[colon + 1..].trim()))
+fn mapping_colon(line: &str) -> Option<usize> {
+    line.char_indices().find(|&(i, c)| c == ':' && line[i + 1..].chars().next().is_none_or(char::is_whitespace)).map(|(i, _)| i)
 }
 
 fn well_shaped_key(k: &str) -> bool {

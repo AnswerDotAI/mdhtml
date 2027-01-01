@@ -1,12 +1,13 @@
 //! Shared reference grammar, numbering, raw-payload decoding, and target resolution.
 
+use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::mem;
 
 use base64::Engine;
 
 use crate::Diagnostic;
-use crate::ast::{AssignedNumber, Attr, BibliographyEntry, Block, Content, Document, Inline, NodeMut, Panel, Reference};
+use crate::ast::{AssignedNumber, Attr, BibliographyEntry, Block, Child, ChildMut, Document, Inline, NodeMut, Panel, Reference};
 
 /// Heading numbering disabled or specified as validated `(lvlText, numFmt)` pairs.
 #[derive(Clone, Debug)]
@@ -58,8 +59,6 @@ pub struct BakeOptions {
 impl Default for BakeOptions {
     fn default() -> Self { Self { reftypes: None, number_headings: None, refs: RefsMode::Resolve, links: true, cite_style: None } }
 }
-
-fn meta_value<'a>(meta: &'a [(String, String)], key: &str) -> Option<&'a str> { meta.iter().rev().find(|(k, _)| k == key).map(|(_, value)| value.as_str()) }
 
 /// The built-in `{lvlText: numFmt}` heading numbering schemes, in level order. Level 0 is the h1 document title: its empty lvlText shows no number, and bumping it resets every level below (Word's own rule), so `%2` is the h2 counter and a file holding several documents, each opening with an h1, numbers each of them from 1.
 pub fn schemes() -> Vec<(&'static str, Vec<(String, String)>)> {
@@ -388,13 +387,13 @@ impl<'a> Scan<'a> {
     fn new(
         document: &'a Document, reftypes: Option<HashMap<String, (String, String)>>, explicit: Option<NumberHeadings>, auto: bool, cite_style: Option<CiteStyle>
     ) -> Result<Self, String> {
-        let meta = if cite_style.is_none() || explicit.is_none() { document.meta() } else { Vec::new() };
-        let cite_style = match cite_style {
-            Some(style) => style, None => meta_value(&meta, "cite_style").map(CiteStyle::parse).transpose()?.unwrap_or_default()
-        };
+        let meta = LazyCell::new(|| document.meta());
+        // The last value for a key wins
+        let default = |key| meta.iter().rev().find(|&&(k, _)| k == key).map(|&(_, v)| v);
+        let cite_style = match cite_style { Some(style) => style, None => default("cite_style").map(CiteStyle::parse).transpose()?.unwrap_or_default() };
         let requested = match explicit {
             Some(NumberHeadings::Scheme(scheme)) => Some(NumberHeadings::scheme(scheme)?), Some(option) => Some(option),
-            None => meta_value(&meta, "number_headings").map(NumberHeadings::parse).transpose()?
+            None => default("number_headings").map(NumberHeadings::parse).transpose()?
         };
         let mut scan =
             Self { index: ReferenceIndex::empty(reftypes, requested), references: Vec::new(), note_order: HashMap::new(), entries: 0, errors: Vec::new() };
@@ -442,12 +441,12 @@ impl<'a> Scan<'a> {
                     self.errors.push("a bibliography requires one definition list, with one identified author term per entry".into());
                     continue;
                 }
-                Block::List { items, .. } => { for item in items { self.blocks(&item.blocks, unnumbered || is_unnumbered(&item.attrs)); } continue; }
                 _ => {}
             }
-            for content in block.contents() {
-                match content { Content::Inlines(items) => self.inlines(items), Content::Blocks(items) => self.blocks(items, unnumbered) }
-            }
+            block.visit(|child| match child {
+                Child::Attr(_) => {} Child::Inlines(items) => self.inlines(items),
+                Child::Blocks(items, scopes) => self.blocks(items, unnumbered || scopes.iter().any(|a| is_unnumbered(a)))
+            });
         }
     }
 
@@ -488,27 +487,47 @@ pub fn bake_document(document: &mut Document, opts: &BakeOptions) -> Result<(), 
 fn prepare_with(document: &mut Document, opts: &BakeOptions, citations_only: bool) -> Result<ReferenceIndex, String> {
     let scan = Scan::new(document, opts.reftypes.clone(), opts.number_headings.clone(), opts.refs != RefsMode::Ids, opts.cite_style)?;
     if opts.refs == RefsMode::Resolve { for reference in &scan.references { scan.index.checked(reference)?; } }
-    let headings = match &scan.index.number_headings { Some(NumberHeadings::Scheme(scheme)) => Some(HeadingNums::new(scheme.clone())), _ => None };
-    let mut baker = Baker { index: scan.index, opts, headings, counts: HashMap::new() };
-    let order = scan.note_order;
-    document.footnotes.sort_by_key(|note| order[&note.label]);
+    let Scan { index, note_order, .. } = scan;
+    let headings = match &index.number_headings { Some(NumberHeadings::Scheme(scheme)) => Some(HeadingNums::new(scheme.clone())), _ => None };
+    document.footnotes.sort_by_key(|note| note_order[&note.label]);
+    let mut baker = Baker { index, opts, headings, counts: HashMap::new() };
     baker.number_blocks(&mut document.blocks, false);
     for note in &mut document.footnotes { baker.number_blocks(&mut note.blocks, false); }
-    resolve_references(document, &baker.index, opts, citations_only)?;
+    lower_document(document, &baker.index, opts, citations_only)?;
     Ok(baker.index)
 }
 
-fn resolve_references(document: &mut Document, index: &ReferenceIndex, opts: &BakeOptions, citations_only: bool) -> Result<(), String> {
+fn lower_bibliography(attrs: &mut Attr, entries: &mut Vec<BibliographyEntry>, index: &ReferenceIndex) -> Block {
+    let mut attrs = mem::take(attrs);
+    attrs.push_class("bibliography-entries");
+    let children = mem::take(entries).into_iter().flat_map(|entry| {
+        let number = entry.attrs.id.as_ref().and_then(|id| index.targets.get(id)).and_then(|target| target.number.as_ref());
+        let children = number.map(|number| vec![Inline::Text(format!("{} ", number.display))]).unwrap_or_default();
+        let marker = Inline::Span { attrs: entry.attrs, children };
+        let mut body = entry.body;
+        if let Some(Block::Paragraph { children, .. }) = body.first_mut() { children.insert(0, marker); }
+        else { body.insert(0, Block::Paragraph { attrs: Attr::default(), children: vec![marker] }); }
+        body
+    }).collect();
+    Block::Div { attrs, children }
+}
+
+fn lower_document(document: &mut Document, index: &ReferenceIndex, opts: &BakeOptions, citations_only: bool) -> Result<(), String> {
     let mut warnings = Vec::new();
-    document.transform(&mut |node| {
-        let NodeMut::Inline(inline) = node else { return Ok(()); };
-        if let Inline::Reference { attrs, items } = inline {
-            if citations_only && !items.iter().any(|r| index.targets.get(&r.target).is_some_and(|t| t.kind == TargetKind::Citation)) { return Ok(()); }
-            let (mut children, messages) = index.resolve(items, opts.refs, opts.links)?;
-            warnings.extend(messages);
-            *inline = if attrs.is_empty() && children.len() == 1 { children.pop().unwrap() } else { Inline::Span { attrs: mem::take(attrs), children } };
+    document.transform(&mut |node| match node {
+        NodeMut::Block(block) => {
+            if let Block::Bibliography { attrs, entries } = block && opts.refs != RefsMode::Ids { *block = lower_bibliography(attrs, entries, index); }
+            Ok(())
         }
-        Ok::<_, String>(())
+        NodeMut::Inline(inline) => {
+            if let Inline::Reference { attrs, items } = inline {
+                if citations_only && !items.iter().any(|r| index.targets.get(&r.target).is_some_and(|t| t.kind == TargetKind::Citation)) { return Ok(()); }
+                let (mut children, messages) = index.resolve(items, opts.refs, opts.links)?;
+                warnings.extend(messages);
+                *inline = if attrs.is_empty() && children.len() == 1 { children.pop().unwrap() } else { Inline::Span { attrs: mem::take(attrs), children } };
+            }
+            Ok::<_, String>(())
+        }
     })?;
     document.diagnostics.extend(warnings.into_iter().map(|w| Diagnostic::warning("reference", w)));
     Ok(())
@@ -542,30 +561,18 @@ impl Baker<'_> {
             let unnumbered = unnumbered || block.attrs().is_some_and(is_unnumbered);
             match block {
                 Block::Heading { attrs, level, number, .. } => {
-                    let assigned = self.headings.as_mut().filter(|_| !unnumbered).and_then(|numbers| numbers.assign(usize::from(*level) - 1));
+                    let assigned = self.headings.as_mut().filter(|_| !unnumbered)
+                        .and_then(|numbers| usize::from(*level).checked_sub(1).and_then(|lvl| numbers.assign(lvl)));
                     self.assigned(attrs, number, assigned);
                 }
                 Block::Figure { attrs, caption, number, .. } => self.captioned(TargetKind::Figure, attrs, caption, number),
                 Block::Table { attrs, caption, number, .. } => self.captioned(TargetKind::Table, attrs, caption, number),
                 Block::Math { attrs, number, .. } => self.captioned(TargetKind::Equation, attrs, &[], number),
-                Block::Bibliography { attrs, entries } if self.opts.refs != RefsMode::Ids => {
-                    let mut attrs = mem::take(attrs);
-                    attrs.push_class("bibliography-entries");
-                    let children = mem::take(entries).into_iter().flat_map(|entry| {
-                        let number = entry.attrs.id.as_ref().and_then(|id| self.index.targets.get(id)).and_then(|target| target.number.as_ref());
-                        let children = number.map(|number| vec![Inline::Text(format!("{} ", number.display))]).unwrap_or_default();
-                        let marker = Inline::Span { attrs: entry.attrs, children };
-                        let mut body = entry.body;
-                        if let Some(Block::Paragraph { children, .. }) = body.first_mut() { children.insert(0, marker); }
-                        else { body.insert(0, Block::Paragraph { attrs: Attr::default(), children: vec![marker] }); }
-                        body
-                    }).collect();
-                    *block = Block::Div { attrs, children };
-                }
-                Block::List { items, .. } => { for item in items { self.number_blocks(&mut item.blocks, unnumbered || is_unnumbered(&item.attrs)); } continue; }
                 _ => {}
             }
-            for content in block.contents_mut() { if let Content::Blocks(items) = content { self.number_blocks(items, unnumbered); } }
+            block.visit_mut(|child| {
+                if let ChildMut::Blocks(items, scopes) = child { self.number_blocks(items, unnumbered || scopes.iter().any(|a| is_unnumbered(a))); }
+            });
         }
     }
 }

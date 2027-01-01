@@ -1,6 +1,6 @@
 //! Fast hierarchical Markdown chunking, following the existing Wikipedia pipeline's H2, H3, H4, then paragraph passes.
 
-use crate::block::{BlockData, parse_block_spans};
+use crate::block::{BlockData, SpanMode, TraceLevel, parse_source};
 use crate::{Block, Document, Options};
 use std::mem;
 use std::ops::Range;
@@ -91,15 +91,14 @@ fn start_penalty(start: ChunkStart) -> usize {
 struct BlockBoundary { range: Range<usize>, start: ChunkStart }
 
 fn block_boundaries(source: &str, options: &Options) -> Vec<BlockBoundary> {
-    let spans = parse_block_spans(source, options);
+    let parsed = parse_source(source, options, TraceLevel::Spans, SpanMode::TopLevel);
+    let spans = parsed.trace.spans;
     if spans.is_empty() { return vec![BlockBoundary { range: 0..source.len(), start: initial_start(source) }]; }
-    let offsets = crate::line::line_offsets(source);
     let mut result: Vec<BlockBoundary> = Vec::with_capacity(spans.len());
-    for span in spans.iter().filter(|span| span.depth == 0) {
+    for span in spans {
         let start = if let BlockData::Heading { level, .. } = span.data { ChunkStart::Heading(level) } else { ChunkStart::Body };
-        let offset = offsets[span.start];
-        let end = offsets[span.end];
-        if result.last().is_none_or(|b| b.range.start != offset) { result.push(BlockBoundary { range: offset..end, start }); }
+        let range = parsed.source.bytes(span.start, span.end);
+        if result.last().is_none_or(|b| b.range.start != range.start) { result.push(BlockBoundary { range, start }); }
     }
     if result[0].range.start != 0 { result.insert(0, BlockBoundary { range: 0..result[0].range.start, start: initial_start(source) }); }
     result

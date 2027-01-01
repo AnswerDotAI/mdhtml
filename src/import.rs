@@ -38,9 +38,9 @@ fn import_blocks(blocks: &mut Vec<Block>, state: &mut Imports) {
             let dom = parse_fragment(raw.trim_end_matches('\n'), "body");
             blocks.extend(Importer { dom: &dom, state }.blocks(DOCUMENT));
         } else {
-            for content in block.contents_mut() {
-                match content { Content::Blocks(children) => import_blocks(children, state), Content::Inlines(items) => import_inlines(items) }
-            }
+            block.visit_mut(|child| match child {
+                ChildMut::Blocks(children, _) => import_blocks(children, state), ChildMut::Inlines(items) => import_inlines(items), ChildMut::Attr(_) => {}
+            });
             blocks.push(block);
         }
     }

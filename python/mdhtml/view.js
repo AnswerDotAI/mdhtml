@@ -33,11 +33,13 @@ const io = new IntersectionObserver(es => es.forEach(e => {
 document.querySelectorAll('h1[id],h2[id],h3[id]').forEach(h => { if (links.has(h.id)) io.observe(h); });
 
 document.addEventListener('click', e => {
-    const b = e.target.closest('.vm-copy');
+    const b = e.target.closest('.vm-copy, [data-copy]');
     if (!b) return;
-    navigator.clipboard.writeText(b.parentElement.querySelector('code').textContent);
-    b.textContent = 'Copied';
-    setTimeout(() => b.textContent = 'Copy', 1200);
+    navigator.clipboard.writeText(b.dataset.copy ?? b.parentElement.querySelector('code').textContent);
+    b.dataset.lbl ??= b.textContent;
+    b.textContent = b.classList.contains('vm-cite-copy') ? '\u2713' : 'Copied';
+    clearTimeout(b._t);
+    b._t = setTimeout(() => b.textContent = b.dataset.lbl, 1200);
 });
 
 const SKIP = el => el.matches('nav.toc, .vm-controls, script, style');

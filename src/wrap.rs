@@ -6,11 +6,10 @@ use crate::inline::{InlineContext, wrap_points};
 pub fn wrap_md(src: &str, width: Option<usize>, options: &Options) -> String {
     assert!(width.is_none_or(|n| n > 0), "width must be positive");
     let crlf = src.contains("\r\n");
-    let source = src.replace("\r\n", "\n").replace('\r', "\n");
-    let parsed = parse_source(&source, options, TraceLevel::Full, SpanMode::None);
+    let parsed = parse_source(src, options, TraceLevel::Full, SpanMode::None);
     let ctx = InlineContext::new(options, &parsed.link_defs, &parsed.footnote_defs);
-    let trailing_newline = source.ends_with('\n');
-    let mut lines: Vec<String> = source.split_terminator('\n').map(str::to_string).collect();
+    let trailing_newline = src.ends_with(['\n', '\r']);
+    let mut lines: Vec<String> = parsed.source.lines.into_iter().map(str::to_string).collect();
     for region in parsed.trace.regions.into_iter().rev() {
         let Region::Paragraph { start, end, prefix } = region else { continue; };
         let contents: Vec<&str> = (start..end).map(|line| &lines[line][parsed.trace.content_starts[line]..]).collect();

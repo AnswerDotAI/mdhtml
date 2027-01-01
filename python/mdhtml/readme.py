@@ -7,6 +7,7 @@ Uses the notebook's stored outputs as found (nothing executes), drops `#| hide` 
 import sys, tomllib
 from pathlib import Path
 
+from fastcore.nbio import cell_frontmatter
 from fastcore.script import call_parse
 from fastcore.xtras import take_lines
 
@@ -15,7 +16,6 @@ from aihist.hist import dlg2md
 from aidialog.ipynb import read_ipynb
 
 from .md import md2gfm
-from ._native import frontmatter_meta
 
 __all__ = ["main"]
 
@@ -48,8 +48,8 @@ def main(
     out = Path(out) if out else root/"README.md"
     ms = [m for m in read_ipynb(file).messages if not m.has_directive("hide")]
     meta = {}
-    if ms and ms[0].msg_type == sraw and ms[0].content.startswith("---"):
-        meta = dict(frontmatter_meta(ms[0].content))
+    if ms and ms[0].msg_type == sraw and (fm := cell_frontmatter(ms[0].content, strvals=True)):
+        meta = fm
         ms = ms[1:]
     for m in ms: m.content = take_lines(m.content, r"^#\|", drop=True).lstrip("\n")
     imgdir = out.parent/f"{out.stem}_files"

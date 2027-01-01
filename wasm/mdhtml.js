@@ -48,9 +48,10 @@ const env = {
     emit(ptr, len) { active.output.push(read(ptr, len)); },
 };
 
-function run(src, args, filled) {
+function run(src, options = {}, fill) {
+    const { math = 'brackets', templates = fill ? MUSTACHE : [], filled } = options;
     const previous = active, output = [];
-    active = { values: [args], output, filled };
+    active = { values: [{ math, templates, ...fill }], output, filled };
     try {
         const failed = wasm.run(...pass(src));
         if ('error' in active) throw active.error;
@@ -61,19 +62,20 @@ function run(src, args, filled) {
 }
 
 /** Return MDHTML and call onWarning(message) for each Markdown diagnostic. Invalid options throw a RangeError. */
-export function md2mdhtml(src, { math = 'brackets', templates = [], onWarning } = {}) {
-    const { text, warnings } = run(src, { math, templates });
-    for (const warning of warnings) onWarning?.(warning);
+export function md2mdhtml(src, options = {}) {
+    const { text, warnings } = run(src, options);
+    for (const warning of warnings) options.onWarning?.(warning);
     return text;
 }
 
-/** Fill a Markdown template and return { text, warnings }. `filled(name, value)` can format each substitution as Markdown. */
-export function fillMd(src, data, { math = 'brackets', templates = MUSTACHE, filled } = {}) {
-    return run(src, { math, templates, data }, filled);
-}
+/** Fill a Markdown template and return { text, warnings }. `filled(name, value)` can format each value as Markdown. */
+export function fillMd(src, data, options) { return run(src, options, { data }); }
 
-/** True for single-line Markdown prose that a preview can wrap in an inline element. */
-export function canMarkInline(text) { return !!wasm.can_mark_inline(...pass(text)); }
+/** Fill and render a template with the same options as `fillMd`. Return { html, warnings }. The HTML has `data-field` labels beside filled content. */
+export function previewMd(src, data, options) {
+    const { text: html, warnings } = run(src, options, { data, preview: true });
+    return { html, warnings };
+}
 
 /** Display unresolved Mustache fields and section markers in one element returned by `renderInto`. */
 export function mustachePills(root) {

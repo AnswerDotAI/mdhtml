@@ -16,7 +16,7 @@
 use crate::Options;
 use crate::block::{BlockData, HtmlPart, SpanMode, SyntaxScope, TraceLevel, parse_source, scan_raw_html};
 use crate::inline::{InlineContext, InlineData, inline_nodes};
-use crate::inline_spans::{LineMap, UnitMap};
+use crate::inline_spans::UnitMap;
 use crate::render::escape_text;
 use std::ops::Range;
 
@@ -38,8 +38,8 @@ pub fn highlight_md(src: &str, prefix: &str) -> String {
     let src = src.replace("\r\n", "\n").replace('\r', "\n");
     let mut spans: Vec<(usize, usize, &'static str)> = Vec::new();
     let parsed = parse_source(&src, &options, TraceLevel::Full, SpanMode::All);
-    if parsed.frontmatter_len > 0 { style_frontmatter(&src[..parsed.frontmatter_len], &mut spans); }
-    let map = LineMap::new(&src);
+    let map = &parsed.source;
+    style_frontmatter(map.frontmatter, &mut spans);
     let mut prefixes = parsed.trace.content_starts.clone();
     for r in &parsed.trace.syntax {
         let offset = map.starts[r.line];
@@ -102,7 +102,7 @@ fn scan_unit(src: &str, segments: &[(usize, usize)], html: bool, ctx: &InlineCon
             D::Code { .. } => style(node.range, RAW),
             D::Link { .. } | D::Image { .. } => style(node.target(), LINK),
             D::Autolink { .. } | D::Xref { .. } | D::FootnoteRef { .. } => style(node.range, LINK),
-            D::Attrs { .. } | D::Template(_) => style(node.range, ATTR),
+            D::Attrs { .. } | D::Template(_) | D::Directive { .. } => style(node.range, ATTR),
             D::Comment => style(node.range, COMMENT),
             D::Raw { format, .. } => {
                 let brace = node.range.end - format.len() - "{=}".len();
@@ -114,13 +114,12 @@ fn scan_unit(src: &str, segments: &[(usize, usize)], html: bool, ctx: &InlineCon
     }
 }
 
-/// `---` fences as punctuation, `key:` heads as attribute, values plain.
+/// `---`/`...` fences as punctuation, top-level `key:` heads as attribute, comments and values plain.
 fn style_frontmatter(fm: &str, spans: &mut Vec<(usize, usize, &'static str)>) {
     let mut off = 0;
     for line in fm.lines() {
-        let t = line.trim();
-        if t.chars().all(|c| c == '-') && t.len() >= 3 { spans.push((off, off + line.len(), PUNCT)); }
-        else if let Some(colon) = line.find(':') { spans.push((off, off + colon + 1, ATTR)); }
+        if crate::frontmatter::is_fence(line) { spans.push((off, off + line.len(), PUNCT)); }
+        else if let Some(end) = crate::frontmatter::key_end(line) { spans.push((off, off + end, ATTR)); }
         off += line.len() + 1;
     }
 }

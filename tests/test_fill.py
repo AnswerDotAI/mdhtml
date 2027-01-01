@@ -1,6 +1,6 @@
 import pytest
 
-from mdhtml.fill import instantiate, fill_md, tokens
+from mdhtml.fill import instantiate, fill_md, preview_md, tokens
 from mdhtml.mustache import MUSTACHE
 from helpers import run_cli
 
@@ -26,6 +26,9 @@ Signed {{when}}.
 """
     values = dict(company=dict(name='Sam & Co'), who='Zoë', grants=[dict(date='α', shares='10'), dict(date='β', shares='20')], paid=False)
     partial = fill_md(source, values, strict=False)
+    preview = preview_md(source, values)
+    assert preview.count('data-field="shares"') == 2 and preview.count('data-field="#grants"') == 1
+    assert 'data-field="^paid"' in preview and 'data-name="when"' in preview and preview.warnings
     assert 'Café — Sam & Co' in partial and 'Dear Zoë,' in partial
     assert '| α | 10 | Sam & Co |\n| β | 20 | Sam & Co |' in partial and 'Payment is pending.' in partial
     assert 'Signed {{when}}.' in partial and partial.warnings
@@ -58,6 +61,15 @@ def test_list_and_tree_rules():
     unknown = fill_md('Bad {{!note}}.', {}, strict=False)
     assert unknown == 'Bad {{!note}}.' and unknown.warnings
     with pytest.raises(ValueError): fill_md('Bad {{!note}}.', {})
+
+
+def test_preview_keeps_markdown():
+    src = "Contact {{user}}@example.com\n\n1. Deposit\n{{n}}. Payment\n\n- [{{done}}] Submit\n\n{{terms}}"
+    values = dict(user='Sam', n='{{number}}', number=2, done='x', terms='\n{{heading}}', heading='# Terms')
+    preview = preview_md(src, values)
+    assert 'href="mailto:Sam@example.com"' in preview
+    assert preview.count('<li>') == 3 and 'checked="checked"' in preview
+    assert '<h1>' in preview and 'data-field="heading"' in preview and 'data-field="terms"' in preview
 
 
 def test_source_scopes():

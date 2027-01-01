@@ -74,10 +74,15 @@ pub struct Document {
 pub(crate) enum NodeMut<'a> { Block(&'a mut Block), Inline(&'a mut Inline) }
 
 impl Document {
-    pub fn meta(&self) -> Vec<(String, String)> { crate::frontmatter::meta(&self.frontmatter) }
+    pub fn meta(&self) -> Vec<(&str, &str)> { crate::frontmatter::meta(&self.frontmatter) }
 
     /// Rewrite nonempty link and image URLs in actual document content, not instruction operands.
-    pub fn map_urls<E>(&mut self, rewrite: &mut impl FnMut(&str, bool) -> Result<Option<String>, E>) -> Result<(), E> {
+    pub fn map_urls(&mut self, mut rewrite: impl FnMut(&str, bool) -> Option<String>) {
+        let Ok(()) = self.try_map_urls(|url, image| Ok::<_, std::convert::Infallible>(rewrite(url, image)));
+    }
+
+    /// Fallible version of [`Self::map_urls`].
+    pub fn try_map_urls<E>(&mut self, mut rewrite: impl FnMut(&str, bool) -> Result<Option<String>, E>) -> Result<(), E> {
         self.transform(&mut |node| {
             let (url, image) = match node {
                 NodeMut::Inline(Inline::Link { url, .. }) => (url, false),
@@ -94,14 +99,19 @@ impl Document {
     }
 
     /// Rewrite prose without changing code, math, image alt text or operation operands.
-    pub fn map_text<E>(&mut self, rewrite: &mut impl FnMut(&str) -> Result<Option<String>, E>) -> Result<(), E> {
+    pub fn map_text(&mut self, mut rewrite: impl FnMut(&str) -> Option<String>) {
+        let Ok(()) = self.try_map_text(|text| Ok::<_, std::convert::Infallible>(rewrite(text)));
+    }
+
+    /// Fallible version of [`Self::map_text`].
+    pub fn try_map_text<E>(&mut self, mut rewrite: impl FnMut(&str) -> Result<Option<String>, E>) -> Result<(), E> {
         self.transform(&mut |node| {
             if let NodeMut::Inline(Inline::Text(text)) = node && let Some(new) = rewrite(text)? { *text = new; }
             Ok(())
         })
     }
 
-    /// Transform visible content postorder; newly inserted content is not revisited.
+    /// Transform visible content: blocks preorder (revisiting newly inserted children), inlines postorder.
     pub(crate) fn transform<E>(&mut self, transform: &mut impl FnMut(NodeMut<'_>) -> Result<(), E>) -> Result<(), E> {
         fn inlines<E>(items: &mut [Inline], transform: &mut impl FnMut(NodeMut<'_>) -> Result<(), E>) -> Result<(), E> {
             for inline in items {
@@ -112,10 +122,10 @@ impl Document {
         }
         fn blocks<E>(items: &mut [Block], transform: &mut impl FnMut(NodeMut<'_>) -> Result<(), E>) -> Result<(), E> {
             for block in items {
-                for content in block.contents_mut() {
-                    match content { Content::Inlines(items) => inlines(items, transform)?, Content::Blocks(items) => blocks(items, transform)? }
-                }
                 transform(NodeMut::Block(block))?;
+                block.try_visit_mut(|child| match child {
+                    ChildMut::Inlines(items) => inlines(items, transform), ChildMut::Blocks(items, _) => blocks(items, transform), ChildMut::Attr(_) => Ok(())
+                })?;
             }
             Ok(())
         }
@@ -146,6 +156,20 @@ impl Operation {
         };
         Self { syntax, action: action.into(), name: if kind == TokenKind::Unknown { body.trim().into() } else { name }, args: Vec::new(), content: None }
     }
+
+    pub fn directive(name: String, label: Option<Vec<Inline>>, attrs: Attr) -> Self {
+        let mut args = Vec::new();
+        let content = label.map(|children| {
+            let blocks = if children.is_empty() { Vec::new() } else { vec![Block::Paragraph { attrs: Attr::default(), children }] };
+            args.push(OperationArg { name: None, content: blocks });
+            0
+        });
+        let text = |v: String| if v.is_empty() { Vec::new() } else { vec![Block::Paragraph { attrs: Attr::default(), children: vec![Inline::Text(v)] }] };
+        if let Some(id) = attrs.id { args.push(OperationArg { name: Some("id".into()), content: text(id) }); }
+        if !attrs.classes.is_empty() { args.push(OperationArg { name: Some("class".into()), content: text(attrs.classes.join(" ")) }); }
+        for (k, v) in attrs.pairs { args.push(OperationArg { name: Some(k), content: text(v) }); }
+        Self { syntax: "directive".into(), action: "text".into(), name, args, content }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -165,10 +189,15 @@ pub struct PanelTitle { pub attrs: Attr, pub children: Vec<Inline> }
 pub struct Panel { pub attrs: Attr, pub kind: String, pub disclosure: Disclosure, pub title: Option<PanelTitle>, pub body: Vec<Block> }
 
 impl Panel {
+    fn callout_kind(attrs: &Attr) -> Option<&str> {
+        attrs.pair("data-callout").or_else(|| attrs.classes.iter().find_map(|c| c.strip_prefix("callout-").filter(|k| !k.is_empty())))
+    }
+
+    pub fn is_panel(attrs: &Attr) -> bool { attrs.pair("data-panel").is_some() || Self::callout_kind(attrs).is_some() || attrs.has_class("details") }
+
     pub fn from_attrs(attrs: &Attr) -> Option<Self> {
-        let callout = attrs.pair("data-callout").or_else(|| attrs.classes.iter().find_map(|c| c.strip_prefix("callout-").filter(|k| !k.is_empty())));
-        let details = attrs.has_class("details");
-        if attrs.pair("data-panel").is_none() && callout.is_none() && !details { return None; }
+        let (callout, details) = (Self::callout_kind(attrs), attrs.has_class("details"));
+        if !Self::is_panel(attrs) { return None; }
         let disclosure = match attrs.pair("data-disclosure").or_else(|| match attrs.pair("collapse") {
             Some("true") => Some("closed"), Some("false") => Some("open"), _ => None
         }) {
@@ -219,15 +248,6 @@ pub fn bibliography_block(mut attrs: Attr, children: Vec<Block>) -> Block {
     match entries {
         Some(entries) => { attrs.classes.retain(|c| c != "bibliography"); Block::Bibliography { attrs, entries } } None => Block::Div { attrs, children }
     }
-}
-
-/// The items of the definition list that `bibliography_block` reads `entries` from.
-pub(crate) fn bibliography_items(entries: &[BibliographyEntry]) -> Vec<DefinitionItem> {
-    entries.iter().map(|entry| {
-        let mut attrs = entry.attrs.clone();
-        if let Some(year) = &entry.year { attrs.set_pair("year", year); }
-        DefinitionItem { terms: vec![DefinitionTerm { attrs, inlines: entry.author.clone() }], definitions: vec![entry.body.clone()] }
-    }).collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -301,51 +321,74 @@ pub enum Block {
     Script { lang: String, text: String }
 }
 
-/// One run of inlines or list of blocks held directly by a block.
-pub(crate) enum Content<I, B> { Inlines(I), Blocks(B) }
+/// One direct child or wrapper attribute of a block in document order (`li`, `tr`, `td`/`th`, panel title, term, bibliography entry).
+pub(crate) enum Child<'a, 's> { #[allow(dead_code)] Attr(&'s Attr), Inlines(&'a [Inline]), Blocks(&'a [Block], &'s [&'a Attr]) }
+
+pub(crate) enum ChildMut<'a, 's> { Attr(&'s mut Attr), Inlines(&'a mut Vec<Inline>), Blocks(&'a mut Vec<Block>, &'s [&'a Attr]) }
 
 macro_rules! block_accessors {
-    ($attrs:ident, $contents:ident, $iter:ident $(, $mut:tt)?) => {
+    ($attrs:ident, $walk:ident, $child:ident, $iter:ident $(, $mut:tt)?) => {
         pub fn $attrs(&$($mut)? self) -> Option<&$($mut)? Attr> {
             match self {
                 Self::Panel(panel) => Some(&$($mut)? panel.attrs), Self::Paragraph { attrs, .. } | Self::Heading { attrs, .. }
-                | Self::BlockQuote { attrs, .. } | Self::Element { attrs, .. } | Self::List { attrs, .. } | Self::DefinitionList { attrs, .. } | Self::Bibliography { attrs, .. }
-                | Self::CodeBlock { attrs, .. } | Self::ThematicBreak { attrs } | Self::Table { attrs, .. } | Self::Div { attrs, .. }
-                | Self::Math { attrs, .. } | Self::Figure { attrs, .. } => Some(attrs), _ => None
+                | Self::BlockQuote { attrs, .. } | Self::Element { attrs, .. } | Self::List { attrs, .. } | Self::DefinitionList { attrs, .. }
+                | Self::Bibliography { attrs, .. } | Self::CodeBlock { attrs, .. } | Self::ThematicBreak { attrs } | Self::Table { attrs, .. }
+                | Self::Div { attrs, .. } | Self::Math { attrs, .. } | Self::Figure { attrs, .. } => Some(attrs), _ => None
             }
         }
 
-        /// What this block holds directly, in document order. Operation operands are inert, so they are left out.
-        pub(crate) fn $contents(&$($mut)? self) -> Vec<Content<&$($mut)? Vec<Inline>, &$($mut)? Vec<Block>>> {
-            use Content::{Blocks, Inlines};
+        /// Visit direct children and wrapper attributes in document order without allocating. Operation operands are inert and omitted.
+        pub(crate) fn $walk<'a, E>(&'a $($mut)? self, mut f: impl FnMut($child<'a, '_>) -> Result<(), E>) -> Result<(), E> {
             match self {
-                Self::Paragraph { children, .. } | Self::Plain { children } | Self::Heading { children, .. } => {
-                    vec![Inlines(children)]
+                Self::Paragraph { children, .. } | Self::Plain { children } | Self::Heading { children, .. } => f($child::Inlines(children))?,
+                Self::Element { children, .. } | Self::BlockQuote { children, .. } | Self::Div { children, .. } => f($child::Blocks(children, &[]))?,
+                Self::Panel(panel) => {
+                    if let Some(title) = &$($mut)? panel.title { f($child::Attr(&$($mut)? title.attrs))?; f($child::Inlines(&$($mut)? title.children))?; }
+                    f($child::Blocks(&$($mut)? panel.body, &[]))?;
                 }
-                Self::Element { children, .. } | Self::BlockQuote { children, .. } | Self::Div { children, .. } => vec![Blocks(children)],
-                Self::Panel(panel) => panel.title.$iter().map(|title| Inlines(&$($mut)? title.children)).chain([Blocks(&$($mut)? panel.body)]).collect(),
-                Self::Figure { caption, body, .. } => vec![Blocks(body), Inlines(caption)],
+                Self::Figure { caption, body, .. } => { f($child::Blocks(body, &[]))?; f($child::Inlines(caption))?; }
                 Self::Table { caption, head, rows, foot, .. } => {
-                    let entries = head.$iter().chain(rows.$iter()).chain(foot.$iter());
-                    let cells = entries.filter_map(|entry| match entry { TableEntry::Row(row) => Some(row.cells.$iter()), _ => None }).flatten();
-                    std::iter::once(Inlines(caption)).chain(cells.map(|cell| Blocks(&$($mut)? cell.content))).collect()
+                    f($child::Inlines(caption))?;
+                    for entry in head.$iter().chain(rows).chain(foot) {
+                        let TableEntry::Row(row) = entry else { continue };
+                        f($child::Attr(&$($mut)? row.attrs))?;
+                        for cell in &$($mut)? row.cells {
+                            f($child::Attr(&$($mut)? cell.attrs))?;
+                            f($child::Blocks(&$($mut)? cell.content, &[&row.attrs, &cell.attrs]))?;
+                        }
+                    }
                 }
-                Self::List { items, .. } => items.$iter().map(|item| Blocks(&$($mut)? item.blocks)).collect(),
-                Self::DefinitionList { items, .. } => items.$iter().flat_map(|item| {
-                    item.terms.$iter().map(|term| Inlines(&$($mut)? term.inlines)).chain(item.definitions.$iter().map(Blocks))
-                }).collect(),
+                Self::List { items, .. } => {
+                    for item in items { f($child::Attr(&$($mut)? item.attrs))?; f($child::Blocks(&$($mut)? item.blocks, &[&item.attrs]))?; }
+                }
+                Self::DefinitionList { items, .. } => {
+                    for item in items {
+                        for term in &$($mut)? item.terms { f($child::Attr(&$($mut)? term.attrs))?; f($child::Inlines(&$($mut)? term.inlines))?; }
+                        for def in &$($mut)? item.definitions { f($child::Blocks(def, &[]))?; }
+                    }
+                }
                 Self::Bibliography { entries, .. } => {
-                    entries.$iter().flat_map(|entry| [Inlines(&$($mut)? entry.author), Blocks(&$($mut)? entry.body)]).collect()
+                    for entry in entries {
+                        f($child::Attr(&$($mut)? entry.attrs))?;
+                        f($child::Inlines(&$($mut)? entry.author))?;
+                        f($child::Blocks(&$($mut)? entry.body, &[]))?;
+                    }
                 }
-                _ => Vec::new(),
+                _ => {}
             }
+            Ok(())
         }
     };
 }
 
 impl Block {
-    block_accessors!(attrs, contents, iter);
-    block_accessors!(attrs_mut, contents_mut, iter_mut, mut);
+    block_accessors!(attrs, try_visit, Child, iter);
+    block_accessors!(attrs_mut, try_visit_mut, ChildMut, iter_mut, mut);
+
+    pub(crate) fn visit<'a>(&'a self, mut f: impl FnMut(Child<'a, '_>)) { let Ok(()) = self.try_visit(|c| { f(c); Ok::<_, std::convert::Infallible>(()) }); }
+    pub(crate) fn visit_mut<'a>(&'a mut self, mut f: impl FnMut(ChildMut<'a, '_>)) {
+        let Ok(()) = self.try_visit_mut(|c| { f(c); Ok::<_, std::convert::Infallible>(()) });
+    }
 
     pub fn prose(children: Vec<Inline>) -> Vec<Self> { vec![Self::Plain { children }] }
 }

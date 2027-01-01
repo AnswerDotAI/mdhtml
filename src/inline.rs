@@ -1,7 +1,10 @@
-use crate::ast::{Attr, Inline, Reference};
-use crate::attrs::{normalize_label, parse_braced_attr, parse_span_ial, raw_attr, scan_link_label, valid_link_label};
+use crate::ast::{Attr, Inline, Operation, Reference};
+use crate::attrs::{
+    normalize_label, parse_braced_attr, parse_directive_attrs, parse_directive_name, parse_span_ial, raw_attr, scan_link_label, valid_link_label,
+};
 use crate::block::{OpenTag, comment_end, is_void_html_tag, parse_close_tag, parse_open_tag};
 use crate::entity::{decode_escaped, push_entity};
+use crate::fill::Field;
 use crate::scan::{FailedScan, bounded_prefix, find_unescaped};
 use crate::template::{TemplateScan, TemplateToken};
 use crate::{Block, Footnote, MathMode, Options};
@@ -15,17 +18,13 @@ use std::ops::Range;
 pub(crate) struct LinkRef { pub url: String, pub title: Option<String>, pub attrs: Attr }
 
 pub struct InlineContext<'a> {
-    pub options: &'a Options, pub link_defs: &'a HashMap<String, LinkRef>, pub footnote_defs: &'a HashSet<String>, pub notes: RefCell<Vec<Footnote>>,
-    /// Where the scan reports each construct, if anyone wants them.
-    trace: Option<&'a RefCell<Trace>>,
+    pub options: &'a Options, pub link_defs: &'a HashMap<String, LinkRef>, pub footnote_defs: &'a HashSet<String>, pub notes: RefCell<Vec<Footnote>>
 }
 
 impl<'a> InlineContext<'a> {
     pub(crate) fn new(options: &'a Options, link_defs: &'a HashMap<String, LinkRef>, footnote_defs: &'a HashSet<String>) -> Self {
-        Self { options, link_defs, footnote_defs, notes: RefCell::default(), trace: None }
+        Self { options, link_defs, footnote_defs, notes: RefCell::default() }
     }
-
-    pub(crate) fn scratch(&self) -> Self { Self::new(self.options, self.link_defs, self.footnote_defs) }
 }
 
 /// One inline node: a construct, or a run of plain text. Ranges are byte offsets into the source.
@@ -74,6 +73,7 @@ pub enum InlineData {
     FootnoteRef { label: String },
     Attrs { id: Option<String> },
     Template(TemplateToken),
+    Directive { name: String },
 }
 
 impl InlineData {
@@ -84,29 +84,29 @@ impl InlineData {
             Self::Superscript => "superscript", Self::Subscript => "subscript", Self::Link { .. } => "link", Self::Image { .. } => "image",
             Self::Span => "span", Self::Footnote => "footnote", Self::Code { .. } => "code", Self::Math { .. } => "math_inline",
             Self::Raw { .. } => "raw_inline", Self::Html => "html_inline", Self::Comment => "comment", Self::Autolink { .. } => "autolink",
-            Self::Xref { .. } => "xref", Self::FootnoteRef { .. } => "footnote_ref", Self::Attrs { .. } => "attrs", Self::Template(_) => "template_token"
-        }
-    }
-
-    /// What `item` is, for the kinds whose fields it holds in full. The only links it gets are autolinks.
-    fn of(item: &Inline) -> Self {
-        match item {
-            Inline::Emph { .. } => Self::Emph, Inline::Strong { .. } => Self::Strong, Inline::Strike { .. } => Self::Strike,
-            Inline::Highlight { .. } => Self::Highlight, Inline::Superscript { .. } => Self::Superscript, Inline::Subscript { .. } => Self::Subscript,
-            Inline::Code { text, .. } => Self::Code { text: text.clone() },
-            Inline::Raw { format, text } => Self::Raw { format: format.clone(), text: text.clone() },
-            Inline::Link { url, .. } => Self::Autolink { url: url.clone() }, Inline::FootnoteRef { label } => Self::FootnoteRef { label: label.clone() },
-            Inline::Html(tag) if tag.starts_with("<!--") => Self::Comment, Inline::Html(_) => Self::Html, _ => unreachable!()
+            Self::Xref { .. } => "xref", Self::FootnoteRef { .. } => "footnote_ref", Self::Attrs { .. } => "attrs", Self::Template(_) => "template_token",
+            Self::Directive { .. } => "directive"
         }
     }
 }
 
 struct Trace { text: Vec<bool>, nodes: Vec<(InlineNode, usize)>, wrapping: bool }
 
+impl Trace {
+    fn mark_opaque(&mut self, range: Range<usize>) { self.text[range].fill(false); }
+
+    fn record(&mut self, range: Range<usize>, content: Option<Range<usize>>, tag_start: usize, data: impl FnOnce() -> InlineData) {
+        let inner = content.clone().unwrap_or(range.end..range.end);
+        self.mark_opaque(range.start..inner.start);
+        self.mark_opaque(inner.end..range.end);
+        if !self.wrapping { self.nodes.push((InlineNode { range, content, depth: 0, data: data() }, tag_start)); }
+    }
+}
+
 fn scan(src: &str, ctx: &InlineContext<'_>, wrapping: bool) -> Trace {
-    let trace = RefCell::new(Trace { text: vec![true; src.len()], nodes: Vec::new(), wrapping });
-    parse_inner(src, &InlineContext { trace: Some(&trace), ..ctx.scratch() });
-    trace.into_inner()
+    let mut trace = Trace { text: vec![true; src.len()], nodes: Vec::new(), wrapping };
+    parse_inner(src, &InlineContext::new(ctx.options, ctx.link_defs, ctx.footnote_defs), Some(&mut trace), Vec::new());
+    trace
 }
 
 pub(crate) fn wrap_points(src: &str, ctx: &InlineContext<'_>) -> Vec<bool> { scan(src, ctx, true).text }
@@ -135,21 +135,20 @@ fn inline_url(src: &str, after: usize, max_parens: usize) -> Option<(Range<usize
     if src.as_bytes().get(after) != Some(&b'(') { return None; }
     let mut i = after + 1 + skip_link_space(&src[after + 1..]);
     if src.as_bytes().get(i) == Some(&b')') { return Some((i..i, String::new(), None, i + 1)); }
-    let (raw_url, consumed) = parse_link_destination(&src[i..], max_parens)?;
-    let url_start = i + (raw_url.as_ptr() as usize - src[i..].as_ptr() as usize);
-    let url_range = url_start..url_start + raw_url.len();
+    let (url, consumed) = parse_link_destination(&src[i..], max_parens)?;
+    let url_range = i + url.start..i + url.end;
     i += consumed;
     let space = skip_link_space(&src[i..]);
     i += space;
     let title = if src.as_bytes().get(i) == Some(&b')') { None } else {
         if space == 0 { return None; }
-        let (title, rest) = parse_link_title(&src[i..])?;
-        i = src.len() - rest.len();
+        let (title, used) = parse_link_title(&src[i..])?;
+        i += used;
         i += skip_link_space(&src[i..]);
         if src.as_bytes().get(i) != Some(&b')') { return None; }
         Some(decode_escaped(title)).filter(|x| !x.is_empty())
     };
-    Some((url_range, decode_escaped(raw_url), title, i + 1))
+    Some((url_range.clone(), decode_escaped(&src[url_range]), title, i + 1))
 }
 
 /// The definition that `label` refers to, through the `[id]` or `[]` at `after` if there is one, and that second pair's length.
@@ -160,18 +159,18 @@ fn link_reference<'a>(src: &str, label: &str, after: usize, ctx: &InlineContext<
     Some((ctx.link_defs.get(&normalize_label(key))?, used))
 }
 
-pub fn parse_inlines(src: &str, ctx: &InlineContext<'_>) -> Vec<Inline> { live_inlines(parse_inner(src, ctx)) }
+pub(crate) fn parse_inlines(src: &str, ctx: &InlineContext<'_>, fields: Vec<Field>) -> Vec<Inline> { live_inlines(parse_inner(src, ctx, None, fields)) }
 
 /// Whether an image, attributes included, is all of `src`.
 pub(crate) fn lone_image(src: &str, options: &Options) -> bool {
     let src = src.trim();
     let (link_defs, footnote_defs) = Default::default();
-    src.starts_with("![") && matches!(parse_inlines(src, &InlineContext::new(options, &link_defs, &footnote_defs))[..], [Inline::Image { .. }])
+    src.starts_with("![") && matches!(parse_inlines(src, &InlineContext::new(options, &link_defs, &footnote_defs), Vec::new())[..], [Inline::Image { .. }])
 }
 
 /// A paragraph's inlines, and what the alt text of an image that starts it holds.
-pub(crate) fn paragraph_inlines(src: &str, ctx: &InlineContext<'_>) -> (Vec<Inline>, Option<ImageDraft>) {
-    let mut nodes = parse_inner(src, ctx);
+pub(crate) fn paragraph_inlines(src: &str, ctx: &InlineContext<'_>, fields: Vec<Field>) -> (Vec<Inline>, Option<ImageDraft>) {
+    let mut nodes = parse_inner(src, ctx, None, fields);
     let image = nodes.iter_mut().find(|node| node.alive).and_then(|node| node.image.take());
     (live_inlines(nodes), image)
 }
@@ -184,25 +183,39 @@ fn caption_plain(items: &[Inline], notes: &[Footnote]) -> String {
     })
 }
 
-fn parse_inner(src: &str, ctx: &InlineContext<'_>) -> Vec<Node> {
-    if src.is_empty() { return Vec::new(); }
-    if plain_text_fast_path(src, ctx) { return vec![Node::new(Inline::Text(src.to_string()))]; }
-    let mut scanner = InlineScanner { src, ctx, nodes: Vec::new(), delimiters: Vec::new(), brackets: Vec::new(), text: String::new(),
+pub(crate) fn field_span(name: String, children: Vec<Inline>) -> Inline {
+    let mut attrs = Attr::default();
+    attrs.set_pair("data-field", name);
+    Inline::Span { attrs, children }
+}
+
+fn parse_inner(src: &str, ctx: &InlineContext<'_>, trace: Option<&mut Trace>, fields: Vec<Field>) -> Vec<Node> {
+    if src.is_empty() && fields.is_empty() { return Vec::new(); }
+    if fields.is_empty() && plain_text_fast_path(src, ctx) { return vec![Node::new(Inline::Text(src.to_string()))]; }
+    let mut scanner = InlineScanner { src, ctx, trace, nodes: Vec::new(), delimiters: Vec::new(), brackets: Vec::new(), text: String::new(), names: Vec::new(),
         next_note: ctx.notes.borrow().len() + 1, tags: Vec::new(), pairing: Pairing::default(), failed: FailedScan::default(),
         templates: TemplateScan::new(src, &ctx.options.templates) };
     let mut i = 0;
-    while i < src.len() { i = scanner.step(i); }
+    let mut fields = fields.into_iter().peekable();
+    while i < src.len() {
+        while let Some(field) = fields.next_if(|field| field.at <= i) {
+            scanner.flush_text();
+            scanner.names.push(field.name);
+        }
+        i = scanner.step(i);
+    }
     scanner.flush_text();
     while let Some((at, open)) = scanner.tags.pop() { scanner.close_tag(at, open, src.len()); }
     while let Some(bracket) = scanner.brackets.pop() { scanner.add_notes(bracket.notes); }
     scanner.process_delimiters(0);
+    for name in scanner.names.into_iter().chain(fields.map(|f| f.name)) { scanner.nodes.push(Node::new(field_span(name, vec![]))); }
     scanner.nodes
 }
 
 fn plain_text_fast_path(src: &str, ctx: &InlineContext<'_>) -> bool {
     let options = ctx.options;
     let markup = src.contains(['\n', '`', '\\', '<', '*', '_', '&', '@', '~', '^']) || ["==", "](", "][", "]{"].iter().any(|s| src.contains(s))
-        || match options.math {
+        || (src.contains(':') && src.contains('{')) || match options.math {
             MathMode::Dollars => src.contains('$'), _ => false
         } || options.bare_autolinks && (src.contains("://") || src.contains("www.")) || options.templates.iter().any(|d| src.contains(&d.open));
     !markup && ctx.link_defs.is_empty()
@@ -215,74 +228,88 @@ fn forms_link(item: &Inline) -> bool {
 #[derive(Default)]
 struct Pairing { start: usize, next: usize, bottom: [[[usize; 3]; 2]; 4] }
 
-struct InlineScanner<'a> {
-    src: &'a str, ctx: &'a InlineContext<'a>, nodes: Vec<Node>, delimiters: Vec<Delimiter>, brackets: Vec<Bracket>, text: String, next_note: usize,
-    tags: Vec<(usize, OpenTag)>, pairing: Pairing, failed: FailedScan, templates: TemplateScan<'a>
+enum BracketMatch {
+    Target { url: String, title: Option<String>, attrs: Attr, url_range: Option<Range<usize>> }, Reference(Vec<Reference>), Span(Attr), Note, Directive(Attr)
 }
 
-impl InlineScanner<'_> {
+struct InlineScanner<'a, 't> {
+    src: &'a str, ctx: &'a InlineContext<'a>, trace: Option<&'t mut Trace>, nodes: Vec<Node>, delimiters: Vec<Delimiter>, brackets: Vec<Bracket>, text: String,
+    names: Vec<String>, next_note: usize, tags: Vec<(usize, OpenTag)>, pairing: Pairing, failed: FailedScan, templates: TemplateScan<'a>
+}
+
+impl InlineScanner<'_, '_> {
     /// Scan the construct or character at `i`, and return the offset after it.
     fn step(&mut self, i: usize) -> usize {
-        let (src, ctx) = (self.src, self.ctx);
-        let ch = next_char(src, i);
-        let literal = self.tags.iter().any(|(_, open)| literal_body(&open.tag, &open.attrs));
-        if !literal && ch != '`' && !ctx.options.templates.is_empty() && let Some((token, next)) = self.templates.token_at(i) {
-            self.flush_text();
+        let ch = next_char(self.src, i);
+        if self.tags.iter().any(|(_, open)| literal_body(&open.tag, &open.attrs)) { return self.step_literal(i, ch); }
+        if ch != '`' && !self.ctx.options.templates.is_empty() && let Some((token, next)) = self.templates.token_at(i) {
             self.emit(i..next, None, || InlineData::Template(token.clone()));
-            self.push_inline(Inline::Operation(token.into()));
-            return next;
+            return self.push_atom(next, Inline::Operation(token.into()));
         }
+        if let Some(next) = self.step_markup(i, ch) { return next; }
+        if self.ctx.options.bare_autolinks && !self.in_label() && !self.in_anchor() && let Some((url, text, next)) = bare_autolink(self.src, i) {
+            return self.push_autolink(i..next, url, text);
+        }
+        self.push_char(i, ch)
+    }
+
+    fn step_literal(&mut self, i: usize, ch: char) -> usize {
         match ch {
-            '<' => return self.angle(i, literal).unwrap_or_else(|| self.push_char(i, ch)),
-            '&' => {
-                if let Some(len) = push_entity(&src[i..], &mut self.text) { return i + len; }
-                if literal { return self.push_char(i, ch); }
+            '<' => self.angle(i, true).unwrap_or_else(|| self.push_char(i, ch)),
+            '&' => push_entity(&self.src[i..], &mut self.text).map_or_else(|| self.push_char(i, ch), |len| i + len), _ => self.push_char(i, ch)
+        }
+    }
+
+    fn step_markup(&mut self, i: usize, ch: char) -> Option<usize> {
+        let (src, ctx) = (self.src, self.ctx);
+        match ch {
+            '<' => Some(self.angle(i, false).unwrap_or_else(|| self.push_char(i, ch))),
+            '&' => push_entity(&src[i..], &mut self.text).map(|len| i + len),
+            '`' => Some(self.push_code(i)),
+            ':' => self.push_directive(i),
+            '^' if starts(src, i, "^[") => Some(self.push_bracket(BracketKind::Note, i)),
+            '^' => {
+                let (item, next) = script_at(src, i)?;
+                self.emit(i..next, Some(i + 1..next - 1), || InlineData::Superscript);
+                Some(self.push_span(next, item))
             }
-            _ if literal => return self.push_char(i, ch),
-            '`' => return self.push_code(i),
-            '^' if starts(src, i, "^[") => return self.push_bracket(BracketKind::Note, i),
-            '^' => { if let Some((item, next)) = script_at(src, i) { return self.push_span(i..next, Some(i + 1..next - 1), item); } }
-            '[' => {
-                if let Some((label, next)) = footnote_ref(src, i, ctx) && !self.in_anchor() {
-                    return self.push_atom(i..next, None, Inline::FootnoteRef { label });
-                }
-                return self.push_bracket(BracketKind::Label, i);
-            }
-            '!' if starts(src, i, "![") && footnote_ref(src, i + 1, ctx).is_none() => return self.push_bracket(BracketKind::Image, i),
-            ']' => { self.flush_text(); return self.resolve_bracket(i).unwrap_or_else(|| self.push_char(i, ch)); }
+            '[' => Some(if let Some((label, next)) = footnote_ref(src, i, ctx) && !self.in_anchor() {
+                self.emit(i..next, None, || InlineData::FootnoteRef { label: label.clone() });
+                self.push_atom(next, Inline::FootnoteRef { label })
+            } else { self.push_bracket(BracketKind::Label, i) }),
+            '!' if starts(src, i, "![") && footnote_ref(src, i + 1, ctx).is_none() => Some(self.push_bracket(BracketKind::Image, i)),
+            ']' => { self.flush_text(); Some(self.resolve_bracket(i).unwrap_or_else(|| self.push_char(i, ch))) }
             '~' => {
-                if let Some((item, next)) = script_at(src, i) { return self.push_span(i..next, Some(i + 1..next - 1), item); }
+                if let Some((item, next)) = script_at(src, i) {
+                    self.emit(i..next, Some(i + 1..next - 1), || InlineData::Subscript);
+                    return Some(self.push_span(next, item));
+                }
                 let len = count_char_run(src, i, '~');
-                if len == 1 { return self.push_char(i, ch); }
-                return self.push_delimiter_run(i, ch, len);
+                Some(if len == 1 { self.push_char(i, ch) } else { self.push_delimiter_run(i, ch, len) })
             }
             '*' | '_' | '=' => {
                 let len = count_char_run(src, i, ch);
-                if len == 1 && ch == '=' { return self.push_char(i, ch); }
-                return self.push_delimiter_run(i, ch, len);
+                Some(if len == 1 && ch == '=' { self.push_char(i, ch) } else { self.push_delimiter_run(i, ch, len) })
             }
             '\\' | '$' => {
                 if let Some((delimiter, tex, next)) = math_at(src, i, ctx.options.math, &mut self.failed) {
-                    self.flush_text();
                     self.emit(i..next, None, || InlineData::Math { delimiter, tex: tex.into() });
-                    self.push_inline(Inline::Math { attrs: Attr::default(), tex: tex.into() });
-                    return self.attach_attrs(self.nodes.len() - 1, next).0;
+                    return Some(self.push_span(next, Inline::Math { attrs: Attr::default(), tex: tex.into() }));
                 }
-                if ch == '\\' {
-                    if let Some(next) = src[i + 1..].chars().next() {
-                        if next == '\n' {
-                            self.flush_text();
-                            self.push_inline(Inline::HardBreak);
-                            return i + 2;
-                        }
-                        if is_escapable(next) {
-                            if ctx.options.math == MathMode::On && matches!(next, '[' | ']' | '(' | ')') { self.text.push('\\'); }
-                            self.text.push(next);
-                            return i + 2;
-                        }
+                if ch != '\\' { return None; }
+                if let Some(next) = src[i + 1..].chars().next() {
+                    if next == '\n' {
+                        self.flush_text();
+                        self.push_inline(Inline::HardBreak);
+                        return Some(i + 2);
                     }
-                    return self.push_char(i, ch);
+                    if is_escapable(next) {
+                        if ctx.options.math == MathMode::On && matches!(next, '[' | ']' | '(' | ')') { self.text.push('\\'); }
+                        self.text.push(next);
+                        return Some(i + 2);
+                    }
                 }
+                Some(self.push_char(i, ch))
             }
             '\n' => {
                 let literal_spaces = src[..i].len() - src[..i].trim_end_matches(' ').len();
@@ -290,14 +317,10 @@ impl InlineScanner<'_> {
                 self.text.truncate(self.text.len() - literal_spaces.min(trailing));
                 self.flush_text();
                 self.push_inline(Inline::SoftBreak);
-                return i + 1;
+                Some(i + 1)
             }
-            _ => {}
+            _ => None,
         }
-        if ctx.options.bare_autolinks && !self.in_label() && let Some((item, next)) = bare_autolink(src, i) && !self.in_anchor() {
-            return self.push_atom(i..next, None, item);
-        }
-        self.push_char(i, ch)
     }
 
     fn in_anchor(&self) -> bool { self.tags.iter().any(|(_, open)| open.tag == "a") }
@@ -305,19 +328,25 @@ impl InlineScanner<'_> {
     fn angle(&mut self, i: usize, literal: bool) -> Option<usize> {
         // Keep repeated opening angles without a closing '>' linear.
         let src = bounded_prefix(&self.src[i..], MAX_HTML_INLINE);
-        if !literal && !self.in_anchor() && let Some((item, n)) = angle_link(src) { return Some(self.push_atom(i..i + n, None, item)); }
-        if let Some(n) = comment_end(src) { return Some(self.push_atom(i..i + n, None, Inline::Html(src[..n].into()))); }
-        self.flush_text();
+        if !literal && !self.in_anchor() && let Some((url, text, n)) = angle_link(src) { return Some(self.push_autolink(i..i + n, url, text)); }
+        if !literal && let Some(n) = comment_end(src) {
+            self.emit(i..i + n, None, || InlineData::Comment);
+            return Some(self.push_atom(i + n, Inline::Html(src[..n].into())));
+        }
         if let Some((tag, n)) = parse_close_tag(src) {
+            self.flush_text();
             let (first, open) = self.tags.pop_if(|(_, open)| open.tag == tag)?;
             self.emit(i..i + n, None, || InlineData::Html);
             self.close_tag(first, open, i);
             return Some(i + n);
         }
+        if literal { return None; }
+        self.flush_text();
         let mut open = parse_open_tag(src)?;
         if open.tag == "template" {
             let (raw, n) = crate::block::inline_template(&self.src[i..], open);
-            return Some(self.push_atom(i..i + n, None, Inline::Html(raw)));
+            self.emit(i..i + n, None, || InlineData::Html);
+            return Some(self.push_atom(i + n, Inline::Html(raw)));
         }
         open.end += i;
         let end = open.end;
@@ -333,7 +362,7 @@ impl InlineScanner<'_> {
         while let Some(bracket) = self.brackets.pop_if(|b| b.node >= first) { self.add_notes(bracket.notes); }
         let children = self.take_children(first, true);
         let item = html_inline(&open.tag, open.attrs, children, std::convert::identity, |c| crate::render::plain(&c));
-        if let Some(trace) = self.ctx.trace && matches!(item, Inline::Code { .. } | Inline::Math { .. }) { trace.borrow_mut().text[open.end..end].fill(false); }
+        if let Some(trace) = self.trace.as_deref_mut() && matches!(item, Inline::Code { .. } | Inline::Math { .. }) { trace.mark_opaque(open.end..end); }
         self.push_inline(item);
     }
 
@@ -345,11 +374,19 @@ impl InlineScanner<'_> {
     }
     fn push_char(&mut self, i: usize, ch: char) -> usize { self.text.push(ch); i + ch.len_utf8() }
 
+    fn labelled(&mut self, text: String) -> Inline { self.names.drain(..).rev().fold(Inline::Text(text), |item, name| field_span(name, vec![item])) }
+
     fn flush_text(&mut self) {
-        if !self.text.is_empty() {
-            let text = mem::take(&mut self.text);
-            self.push_inline(Inline::Text(text));
-        }
+        if self.text.is_empty() { return; }
+        let text = mem::take(&mut self.text);
+        if self.names.is_empty() || text.trim().is_empty() { return self.push_inline(Inline::Text(text)); }
+        let word = text.trim_start();
+        let start = text.len() - word.len();
+        let end = start + word.find(char::is_whitespace).unwrap_or(word.len());
+        if start != 0 { self.push_inline(Inline::Text(text[..start].into())); }
+        let marked = self.labelled(text[start..end].into());
+        self.push_inline(marked);
+        if end < text.len() { self.push_inline(Inline::Text(text[end..].into())); }
     }
 
     fn push_inline(&mut self, item: Inline) {
@@ -357,19 +394,22 @@ impl InlineScanner<'_> {
         self.nodes.push(Node::new(item));
     }
 
-    /// Append `item`, parsed from `range`, and any attributes that follow it. Returns the offset after both.
-    fn push_span(&mut self, range: Range<usize>, content: Option<Range<usize>>, item: Inline) -> usize {
-        let end = self.push_atom(range, content, item);
-        self.attach_attrs(self.nodes.len() - 1, end).0
-    }
+    /// Append `item`, which ends at `end`, and any attributes that follow it. Returns the offset after both.
+    fn push_span(&mut self, end: usize, item: Inline) -> usize { self.push_atom(end, item); self.attach_attrs(self.nodes.len() - 1, end).0 }
 
-    /// Append `item`, parsed from `range`, leaving any attributes that follow it as text. Returns the offset after it.
-    fn push_atom(&mut self, range: Range<usize>, content: Option<Range<usize>>, item: Inline) -> usize {
-        let end = range.end;
+    /// Append `item`, which ends at `end`, leaving any attributes that follow it as text. Returns `end`.
+    fn push_atom(&mut self, end: usize, item: Inline) -> usize {
         self.flush_text();
-        self.emit(range, content, || InlineData::of(&item));
         self.push_inline(item);
         end
+    }
+
+    fn push_autolink(&mut self, range: Range<usize>, url: String, text: String) -> usize {
+        self.emit(range.clone(), None, || InlineData::Autolink { url: url.clone() });
+        self.flush_text();
+        let label = self.labelled(text);
+        self.push_inline(Inline::Link { attrs: Attr::default(), children: vec![label], url, title: None });
+        range.end
     }
 
     fn push_code(&mut self, i: usize) -> usize {
@@ -378,20 +418,17 @@ impl InlineScanner<'_> {
             self.text.push_str(&self.src[i..i + len]);
             return i + len;
         };
-        let Some((format, n)) = raw_attr(&self.src[next..]) else { return self.push_span(i..next, None, Inline::Code { attrs: Attr::default(), text }); };
-        self.push_atom(i..next + n, None, Inline::Raw { format: format.to_string(), text })
+        if let Some((format, n)) = raw_attr(&self.src[next..]) {
+            self.emit(i..next + n, None, || InlineData::Raw { format: format.into(), text: text.clone() });
+            return self.push_atom(next + n, Inline::Raw { format: format.into(), text });
+        }
+        self.emit(i..next, None, || InlineData::Code { text: text.clone() });
+        self.push_span(next, Inline::Code { attrs: Attr::default(), text })
     }
 
-    fn emit(&self, range: Range<usize>, content: Option<Range<usize>>, data: impl FnOnce() -> InlineData) {
-        let Some(trace) = self.ctx.trace else { return; };
-        let mut trace = trace.borrow_mut();
-        let inner = content.clone().unwrap_or(range.end..range.end);
-        trace.text[range.start..inner.start].fill(false);
-        trace.text[inner.end..range.end].fill(false);
-        if !trace.wrapping {
-            let tag_start = self.tags.last().map_or(0, |(_, open)| open.end);
-            trace.nodes.push((InlineNode { range, content, depth: 0, data: data() }, tag_start));
-        }
+    fn emit(&mut self, range: Range<usize>, content: Option<Range<usize>>, data: impl FnOnce() -> InlineData) {
+        let tag_start = self.tags.last().map_or(0, |(_, open)| open.end);
+        if let Some(trace) = self.trace.as_deref_mut() { trace.record(range, content, tag_start, data); }
     }
 
     fn push_delimiter_run(&mut self, start: usize, ch: char, len: usize) -> usize {
@@ -410,12 +447,26 @@ impl InlineScanner<'_> {
         end
     }
 
+    fn push_directive(&mut self, i: usize) -> Option<usize> {
+        if prev_char(self.src, i) == ':' { return None; }
+        let (name, n) = parse_directive_name(&self.src[i + 1..])?;
+        let after = i + 1 + n;
+        if let Some((attrs, m)) = parse_directive_attrs(&self.src[after..]) {
+            let name = name.to_string();
+            self.emit(i..after + m, None, || InlineData::Directive { name: name.clone() });
+            return Some(self.push_atom(after + m, Inline::Operation(Operation::directive(name, None, attrs))));
+        }
+        if self.src.as_bytes().get(after) != Some(&b'[') { return None; }
+        self.flush_text();
+        self.push_inline(Inline::Text(self.src[i..after].into()));
+        Some(self.push_bracket(BracketKind::Directive, after))
+    }
+
     fn push_bracket(&mut self, kind: BracketKind, start: usize) -> usize {
         self.flush_text();
-        let label_start = start + kind.marker().len();
-        self.brackets.push(Bracket { node: self.nodes.len(), kind, label_start, contains_link: false, notes: Vec::new() });
+        self.brackets.push(Bracket { node: self.nodes.len(), kind, start, contains_link: false, notes: Vec::new() });
         self.push_inline(Inline::Text(kind.marker().into()));
-        label_start
+        start + kind.marker().len()
     }
 
     /// Keep `notes` with the open bracket around them, which decides whether they show, or with the document when there is none.
@@ -436,7 +487,7 @@ impl InlineScanner<'_> {
 
     fn mark_link(&mut self) {
         for b in self.brackets.iter_mut().rev() {
-            if b.kind != BracketKind::Label || b.contains_link { break; }
+            if !matches!(b.kind, BracketKind::Label | BracketKind::Directive) || b.contains_link { break; }
             b.contains_link = true;
         }
     }
@@ -444,69 +495,79 @@ impl InlineScanner<'_> {
     /// Close the last open bracket at `close`. Returns the offset after the construct, or `None` when the brackets are only text.
     fn resolve_bracket(&mut self, close: usize) -> Option<usize> {
         let opener = self.brackets.pop_if(|b| self.tags.last().is_none_or(|(at, _)| b.node >= *at))?;
-        let item = self.bracket_item(&opener, close);
-        let Some((mut item, next, url_range)) = item else { self.add_notes(opener.notes); return None; };
-        let reference = matches!(item, Inline::Reference { .. });
-        if forms_link(&item) {
-            if opener.contains_link || self.in_anchor() { self.add_notes(opener.notes); return None; }
-            self.mark_link();
-        }
-        let children = self.take_children(opener.node + 1, !reference);
-        let mut notes = opener.notes;
-        match &mut item {
-            Inline::Link { children: dst, .. } | Inline::Span { children: dst, .. } => *dst = children,
-            Inline::Image { alt, .. } => {
-                *alt = caption_plain(&children, &notes);
-                self.nodes[opener.node].image = Some(ImageDraft { caption: children, notes: mem::take(&mut notes) });
+        let nested_link = opener.contains_link || self.in_anchor();
+        let Some((matched, next)) = self.match_bracket(&opener, close, nested_link) else { self.add_notes(opener.notes); return None; };
+        let children = self.take_children(opener.node + 1, !matches!(matched, BracketMatch::Reference(_)));
+        let (range, content) = (opener.start..next, opener.start + opener.kind.marker().len()..close);
+        let (mut notes, mut refs) = (opener.notes, None);
+        let item = match matched {
+            BracketMatch::Target { url, title, attrs, url_range } => {
+                // A direct link stays whole; a reference link can break in its label.
+                if url_range.is_some() && let Some(trace) = self.trace.as_deref_mut() && trace.wrapping { trace.mark_opaque(content.clone()); }
+                if opener.kind == BracketKind::Image {
+                    let alt = caption_plain(&children, &notes);
+                    self.nodes[opener.node].image = Some(ImageDraft { caption: children, notes: mem::take(&mut notes) });
+                    self.emit(range.clone(), Some(content), || InlineData::Image { alt: alt.clone(), url: url.clone(), title: title.clone(), url_range });
+                    Inline::Image { attrs, alt, url, title }
+                } else {
+                    self.mark_link();
+                    self.emit(range.clone(), Some(content), || InlineData::Link { url: url.clone(), title: title.clone(), url_range });
+                    Inline::Link { attrs, children, url, title }
+                }
             }
-            Inline::FootnoteRef { label } => {
-                *label = self.new_note_label();
+            BracketMatch::Reference(items) => {
+                self.mark_link();
+                notes.clear();
+                let kept = self.trace.as_deref().is_some_and(|trace| !trace.wrapping);
+                refs = Some(if kept { items.clone() } else { Vec::new() });
+                Inline::Reference { attrs: Attr::default(), items }
+            }
+            BracketMatch::Span(attrs) => {
+                self.emit(close + 1..next, None, || InlineData::Attrs { id: attrs.id.clone() });
+                self.emit(range.clone(), Some(content), || InlineData::Span);
+                Inline::Span { attrs, children }
+            }
+            BracketMatch::Note => {
+                self.mark_link();
+                let label = self.new_note_label();
                 notes.push(Footnote { label: label.clone(), blocks: vec![Block::Plain { children }] });
+                self.emit(range.clone(), Some(content), || InlineData::Footnote);
+                Inline::FootnoteRef { label }
             }
-            // A reference's text shows as written.
-            _ => notes.clear(),
-        }
+            BracketMatch::Directive(attrs) => {
+                notes.clear();
+                let prefix = &mut self.nodes[opener.node - 1];
+                prefix.alive = false;
+                let Inline::Text(text) = &prefix.inline else { unreachable!() };
+                let (name, start) = (text[1..].to_string(), opener.start - text.len());
+                self.emit(start..next, None, || InlineData::Directive { name: name.clone() });
+                Inline::Operation(Operation::directive(name, Some(children), attrs))
+            }
+        };
         self.add_notes(notes);
-        // A reference's own items, before its attributes add tokens to them.
-        let refs = if self.ctx.trace.is_some() && let Inline::Reference { items, .. } = &item { items.clone() } else { Vec::new() };
         self.nodes[opener.node].inline = item;
         let (end, tokens) = self.attach_attrs(opener.node, next);
-        let content = (!reference).then_some(opener.label_start..close);
-        // A direct link stays whole; a reference link can break in its label.
-        if url_range.is_some() && let Some(trace) = self.ctx.trace {
-            let mut trace = trace.borrow_mut();
-            if trace.wrapping { trace.text[opener.label_start..close].fill(false); }
-        }
-        self.emit(opener.label_start - opener.kind.marker().len()..next, content, || match &self.nodes[opener.node].inline {
-            Inline::Link { url, title, .. } => InlineData::Link { url: url.clone(), title: title.clone(), url_range },
-            Inline::Image { alt, url, title, .. } => InlineData::Image { alt: alt.clone(), url: url.clone(), title: title.clone(), url_range },
-            Inline::Span { .. } => InlineData::Span, Inline::FootnoteRef { .. } => InlineData::Footnote,
-            _ => InlineData::Xref { refs, tokens: (!tokens.is_empty()).then(|| tokens.join(" ")) }
-        });
+        if let Some(refs) = refs { self.emit(range, None, || InlineData::Xref { refs, tokens: (!tokens.is_empty()).then(|| tokens.join(" ")) }); }
         Some(end)
     }
 
-    /// What the brackets from `opener` to `close` make with the source after them, not yet holding its content, and the offset after it all.
-    fn bracket_item(&self, opener: &Bracket, close: usize) -> Option<(Inline, usize, Option<Range<usize>>)> {
+    /// Classify the brackets from `opener` to `close` with the following source, without mutating scanner state.
+    fn match_bracket(&self, opener: &Bracket, close: usize, nested_link: bool) -> Option<(BracketMatch, usize)> {
         let (src, after) = (self.src, close + 1);
-        if opener.kind == BracketKind::Note { return Some((Inline::FootnoteRef { label: String::new() }, after, None)); }
-        let label = &src[opener.label_start..close];
-        let image = opener.kind == BracketKind::Image;
-        let target = |attrs, url, title| {
-            if image { Inline::Image { attrs, alt: String::new(), url, title } } else { Inline::Link { attrs, children: Vec::new(), url, title } }
-        };
+        if opener.kind == BracketKind::Note { return (!nested_link).then_some((BracketMatch::Note, after)); }
+        if opener.kind == BracketKind::Directive && let Some((attrs, n)) = parse_directive_attrs(&src[after..]) {
+            return Some((BracketMatch::Directive(attrs), after + n));
+        }
+        let (label, image) = (&src[opener.start + opener.kind.marker().len()..close], opener.kind == BracketKind::Image);
+        let target = |attrs, url, title, url_range| BracketMatch::Target { url, title, attrs, url_range };
         if let Some((url_range, url, title, next)) = inline_url(src, after, self.ctx.options.max_link_paren_depth) {
-            return Some((target(Attr::default(), url, title), next, Some(url_range)));
+            return (image || !nested_link).then(|| (target(Attr::default(), url, title, Some(url_range)), next));
         }
-        if !image && !opener.contains_link && let Some(items) = ref_segs(label) {
-            return Some((Inline::Reference { attrs: Attr::default(), items }, after, None));
-        }
-        if !image && let Some((attrs, n)) = parse_braced_attr(&src[after..]) {
-            self.emit(after..after + n, None, || InlineData::Attrs { id: attrs.id.clone() });
-            return Some((Inline::Span { attrs, children: Vec::new() }, after + n, None));
-        }
-        let (definition, used) = link_reference(src, label, after, self.ctx)?;
-        Some((target(definition.attrs.clone(), definition.url.clone(), definition.title.clone()), after + used, None))
+        if !image && !nested_link && let Some(items) = ref_segs(label) { return Some((BracketMatch::Reference(items), after)); }
+        if !image && let Some((attrs, n)) = parse_braced_attr(&src[after..]) { return Some((BracketMatch::Span(attrs), after + n)); }
+        if !image && nested_link { return None; }
+        let (def, used) = link_reference(src, label, after, self.ctx)?;
+        Some((target(def.attrs.clone(), def.url.clone(), def.title.clone(), None), after + used))
     }
 
     /// Merge the attribute lists at `i` into `node`. Returns the offset after them, and what each `ref` among them gives a reference.
@@ -519,8 +580,8 @@ impl InlineScanner<'_> {
                 tokens.push(variant);
             }
             let Some(attrs) = item.attrs_mut() else { break };
-            if attr.id.is_some() { id = attr.id.clone(); }
             attrs.merge(&attr);
+            id = attr.id.or(id);
             next += n;
         }
         if next > i { self.emit(i..next, None, || InlineData::Attrs { id }); }
@@ -560,16 +621,16 @@ impl InlineScanner<'_> {
             mem::replace(&mut node.inline, Inline::SoftBreak)
         }).collect();
         let attrs = Attr::default();
-        let inline = match self.delimiters[closer].ch {
-            '=' => Inline::Highlight { attrs, children }, '~' => Inline::Strike { attrs, children }, _ if use_len == 2 => Inline::Strong { attrs, children },
-            _ => Inline::Emph { attrs, children }
+        let (inline, data) = match self.delimiters[closer].ch {
+            '=' => (Inline::Highlight { attrs, children }, InlineData::Highlight), '~' => (Inline::Strike { attrs, children }, InlineData::Strike),
+            _ if use_len == 2 => (Inline::Strong { attrs, children }, InlineData::Strong), _ => (Inline::Emph { attrs, children }, InlineData::Emph)
         };
         self.nodes[target] = Node::new(inline);
         self.trim_run(opener, use_len);
         self.trim_run(closer, use_len);
         let (start, end) = (self.delimiters[opener].pos + self.delimiters[opener].len, self.delimiters[closer].pos);
         self.delimiters[closer].pos += use_len;
-        self.emit(start..end + use_len, Some(start + use_len..end), || InlineData::of(&self.nodes[target].inline));
+        self.emit(start..end + use_len, Some(start + use_len..end), || data);
         for delimiter in &mut self.delimiters[opener + 1..closer] { delimiter.active = false; }
         Some(target)
     }
@@ -593,11 +654,13 @@ impl Node { fn new(inline: Inline) -> Self { Self { inline, alive: true, image: 
 pub(crate) struct ImageDraft { pub caption: Vec<Inline>, pub notes: Vec<Footnote> }
 
 #[derive(Clone, Copy, PartialEq)]
-enum BracketKind { Label, Image, Note }
+enum BracketKind { Label, Image, Note, Directive }
 
-impl BracketKind { fn marker(self) -> &'static str { match self { Self::Label => "[", Self::Image => "![", Self::Note => "^[" } } }
+impl BracketKind {
+    fn marker(self) -> &'static str { match self { Self::Label | Self::Directive => "[", Self::Image => "![", Self::Note => "^[" } }
+}
 
-struct Bracket { node: usize, kind: BracketKind, label_start: usize, contains_link: bool, notes: Vec<Footnote> }
+struct Bracket { node: usize, kind: BracketKind, start: usize, contains_link: bool, notes: Vec<Footnote> }
 
 struct Delimiter {
     node: usize,
@@ -636,7 +699,7 @@ fn is_flanking_punct(ch: char) -> bool {
     cp - start <= (e & 0x7ff)
 }
 
-fn delimiter_run_flags(ch: char, before: char, after: char) -> (bool, bool) {
+pub(crate) fn delimiter_run_flags(ch: char, before: char, after: char) -> (bool, bool) {
     let before_ws = before == '\0' || before.is_whitespace();
     let after_ws = after == '\0' || after.is_whitespace();
     let before_punct = is_flanking_punct(before);
@@ -644,20 +707,6 @@ fn delimiter_run_flags(ch: char, before: char, after: char) -> (bool, bool) {
     let left = !after_ws && (!after_punct || before_ws || before_punct);
     let right = !before_ws && (!before_punct || after_ws || after_punct);
     match ch { '_' => (left && (!right || before_punct), right && (!left || after_punct)), _ => (left, right) }
-}
-
-/// Whether the `delimiter`s at `start` and at the end of `src` would pair, with `after` next.
-pub(crate) fn delimiters_pair(src: &str, start: usize, delimiter: &str, after: char) -> bool {
-    let ch = delimiter.chars().next().unwrap();
-    let inner = &src[start + delimiter.len()..src.len() - delimiter.len()];
-    let (outside, first) = (src[..start].trim_end_matches(ch), inner.trim_start_matches(ch));
-    let last = inner.trim_end_matches(ch);
-    // A run of `*` can hold one `*` and one `**`. Any other mixture reads as something else.
-    let fits = |run: usize| run == 0 || ch == '*' && run + delimiter.len() == 3;
-    let escaped = |text: &str| usize::from(text.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1);
-    fits((start - outside.len()).saturating_sub(escaped(outside))) && fits((inner.len() - last.len()).saturating_sub(escaped(last)))
-        && delimiter_run_flags(ch, outside.chars().next_back().unwrap_or('\0'), first.chars().next().unwrap_or('\0')).0
-        && delimiter_run_flags(ch, last.chars().next_back().unwrap_or('\0'), after).1
 }
 
 fn delimiter_char_index(ch: char) -> usize { match ch { '*' => 0, '_' => 1, '~' => 2, _ => 3 } }
@@ -714,13 +763,15 @@ fn code_span(src: &str, i: usize) -> Option<(String, usize)> {
     let run = count_run(src.as_bytes(), i, b'`');
     let mut j = i + run;
     while j < src.len() {
-        if next_char(src, j) == '`' {
+        if src.as_bytes()[j] == b'`' {
             let close_run = count_run(src.as_bytes(), j, b'`');
-            if close_run != run { j += close_run; continue; }
-            let raw = &src[i + run..j];
-            let mut txt = raw.replace(['\n', '\t'], " ");
-            if txt.starts_with(' ') && txt.ends_with(' ') && txt.chars().any(|c| c != ' ') { txt = txt[1..txt.len() - 1].to_string(); }
-            return Some((txt, j + run));
+            if close_run == run {
+                let mut txt = src[i + run..j].replace(['\n', '\t'], " ");
+                if txt.starts_with(' ') && txt.ends_with(' ') && txt.chars().any(|c| c != ' ') { txt = txt[1..txt.len() - 1].to_string(); }
+                return Some((txt, j + run));
+            }
+            j += close_run;
+            continue;
         }
         j += next_char(src, j).len_utf8();
     }
@@ -728,8 +779,6 @@ fn code_span(src: &str, i: usize) -> Option<(String, usize)> {
 }
 
 const MAX_HTML_INLINE: usize = 1024;
-
-fn autolink(url: String, text: String) -> Inline { Inline::Link { attrs: Attr::default(), children: vec![Inline::Text(text)], url, title: None } }
 
 /// Where the scan of a bare URL from `i` stops: at whitespace, `<`, or a `]` whose `[` is not in the URL.
 fn bare_url_scan_end(src: &str, i: usize) -> usize {
@@ -740,21 +789,21 @@ fn bare_url_scan_end(src: &str, i: usize) -> usize {
     src.len()
 }
 
-fn angle_link(src: &str) -> Option<(Inline, usize)> {
+fn angle_link(src: &str) -> Option<(String, String, usize)> {
     let end = src.find('>')?;
     let inside = &src[1..end];
     let url = if is_scheme_url(inside) { inside.into() } else if is_email(inside) { format!("mailto:{inside}") } else { return None; };
-    Some((autolink(url, inside.into()), end + 1))
+    Some((url, inside.into(), end + 1))
 }
 
-fn bare_autolink(src: &str, i: usize) -> Option<(Inline, usize)> {
+fn bare_autolink(src: &str, i: usize) -> Option<(String, String, usize)> {
     if i > 0 && !is_boundary(prev_char(src, i)) { return None; }
     if let Some(scheme) = ["mailto:", "xmpp:"].into_iter().find(|s| starts_ignore_ascii_case(src, i, s)) {
         let start = i + scheme.len();
         let email = bare_email_prefix(bounded_autolink_word(src, start))?;
         let end = if scheme == "xmpp:" { trim_bare_url_end(src, i, bare_url_scan_end(src, start + email.len())) } else { start + email.len() };
         let url = if scheme == "xmpp:" { src[i..end].into() } else { format!("mailto:{email}") };
-        return Some((autolink(url, src[i..end].into()), end));
+        return Some((url, src[i..end].into(), end));
     }
     if preceded_by_angle_opener(src, i) { return None; }
     if starts(src, i, "http://") || starts(src, i, "https://") || starts(src, i, "ftp://") || starts(src, i, "www.") {
@@ -763,12 +812,12 @@ fn bare_autolink(src: &str, i: usize) -> Option<(Inline, usize)> {
         let text = &src[i..end];
         if !valid_bare_url_host(text) { return None; }
         let url = if text.starts_with("www.") { format!("http://{text}") } else { text.to_string() };
-        return Some((autolink(url, text.into()), end));
+        return Some((url, text.into(), end));
     }
     let word = bounded_autolink_word(src, i);
     if word.contains('@') {
         let trimmed = bare_email_prefix(word)?;
-        return Some((autolink(format!("mailto:{trimmed}"), trimmed.into()), i + trimmed.len()));
+        return Some((format!("mailto:{trimmed}"), trimmed.into(), i + trimmed.len()));
     }
     None
 }
@@ -841,14 +890,15 @@ fn trailing_entity_like(s: &str) -> Option<usize> {
 
 fn preceded_by_angle_opener(src: &str, i: usize) -> bool { src[..i].chars().rev().find(|ch| !ch.is_whitespace()).is_some_and(|ch| ch == '<') }
 
-pub(crate) fn parse_link_destination(s: &str, max_parens: usize) -> Option<(&str, usize)> {
+/// The link destination that starts `s`: its range without angle brackets, and its length with them.
+pub(crate) fn parse_link_destination(s: &str, max_parens: usize) -> Option<(Range<usize>, usize)> {
     if let Some(rest) = s.strip_prefix('<') {
         let mut esc = false;
         for (i, ch) in rest.char_indices() {
             if esc { esc = false; }
             else if ch == '\\' { esc = true; }
             else if matches!(ch, '\n' | '\r' | '<') { return None; }
-            else if ch == '>' { return Some((&rest[..i], i + 2)); }
+            else if ch == '>' { return Some((1..i + 1, i + 2)); }
         }
         return None;
     }
@@ -865,20 +915,19 @@ pub(crate) fn parse_link_destination(s: &str, max_parens: usize) -> Option<(&str
             depth -= 1;
         }
     }
-    (end > 0 && depth == 0).then_some((&s[..end], end))
+    (end > 0 && depth == 0).then_some((0..end, end))
 }
 
 fn skip_link_space(s: &str) -> usize { s.len() - s.trim_start_matches(is_link_space).len() }
 
 fn is_link_space(ch: char) -> bool { matches!(ch, ' ' | '\t' | '\n' | '\r') }
 
-fn parse_link_title(s: &str) -> Option<(&str, &str)> {
+/// The title that starts `s`, without its quotes, and its length with them.
+fn parse_link_title(s: &str) -> Option<(&str, usize)> {
     let close = match s.as_bytes().first()? { b'"' => '"', b'\'' => '\'', b'(' => ')', _ => return None };
     let rest = &s[1..];
     let mut esc = false;
-    for (i, ch) in rest.char_indices() {
-        if esc { esc = false; } else if ch == '\\' { esc = true; } else if ch == close { return Some((&rest[..i], &rest[i + 1..])); }
-    }
+    for (i, ch) in rest.char_indices() { if esc { esc = false; } else if ch == '\\' { esc = true; } else if ch == close { return Some((&rest[..i], i + 2)); } }
     None
 }
 
